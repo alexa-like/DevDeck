@@ -58,5 +58,5 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             app/build/outputs/apk/debug/app-debug.apk \
             --repo "$GITHUB_REPOSITORY" \
-            --title "ShellPilot $GITHUB_REF_NAME" \
+            --title "ShellPilot $GITHUB_REF_NAME · Built by Alex" \
             --notes "ShellPilot Android debug APK for testing. This build is debug-signed and is not intended for Play Store distribution."
