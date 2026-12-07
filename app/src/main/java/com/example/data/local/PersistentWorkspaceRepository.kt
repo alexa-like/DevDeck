@@ -147,6 +147,34 @@ class PersistentWorkspaceRepository(
       fresh
     }
 
+  suspend fun loadRecentChatSummaries(projects: List<ProjectContext>): List<com.example.domain.model.RecentChatSummary> =
+    withContext(ioDispatcher) {
+      val dbProjectsById = workspaceDao.getProjectsOnce().associateBy { it.id }
+      projects
+        .map { project ->
+          val msgs = workspaceDao.getMessagesForProjectOnce(project.id)
+          val firstUserPrompt = msgs.firstOrNull { !it.isAgent }?.body?.trim()
+          val lastMessage = msgs.lastOrNull()
+          val updatedAtMs = dbProjectsById[project.id]?.updatedAtMs ?: 0L
+          com.example.domain.model.RecentChatSummary(
+            projectId = project.id,
+            title =
+              if (!firstUserPrompt.isNullOrBlank()) {
+                "${project.name} · ${firstUserPrompt.take(40)}"
+              } else {
+                project.name
+              },
+            preview =
+              lastMessage?.body?.replace('\n', ' ')?.trim()?.take(84)
+                ?: "Workspace ready (${project.branch})",
+            timestampLabel = lastMessage?.timestampLabel ?: "READY",
+            messageCount = msgs.size,
+            updatedAtMs = updatedAtMs,
+          )
+        }
+        .sortedByDescending { it.updatedAtMs }
+    }
+
   override fun getAvailableProjects(): List<ProjectContext> =
     listOf(
       ProjectContext(

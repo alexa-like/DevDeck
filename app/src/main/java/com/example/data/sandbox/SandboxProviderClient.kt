@@ -5,6 +5,7 @@ import com.example.domain.model.CommandExecutionResult
 import com.example.domain.model.SandboxAdapterKind
 import com.example.domain.model.SandboxAuthScheme
 import com.example.domain.model.SandboxConnectionState
+import com.example.domain.model.SandboxUsageSnapshot
 import com.example.domain.model.SavedSandboxProviderConfig
 import com.example.domain.repository.KeyVaultRepository
 import java.util.concurrent.TimeUnit
@@ -15,6 +16,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -128,6 +130,141 @@ class SandboxProviderClient(
         throw IllegalStateException(
           "HTTP $lastCode (${provider.displayName}): ${lastSnippet.ifBlank { "Endpoint check failed" }}"
         )
+      }
+    }
+
+  suspend fun fetchUsageAndLimits(
+    provider: SavedSandboxProviderConfig,
+    activeSessionCommands: Int,
+    sessionDurationMs: Long,
+  ): Result<SandboxUsageSnapshot> =
+    withContext(ioDispatcher) {
+      runCatching {
+        if (provider.isLocalFallback) {
+          return@runCatching SandboxUsageSnapshot(
+            providerId = provider.providerId,
+            providerName = provider.displayName,
+            isSupportedByApi = false,
+            remainingCreditsLabel = "Local execution (no cloud credits used)",
+            rateLimitLabel = "Unlimited local session",
+            activeSessionCommands = activeSessionCommands,
+            sessionDurationMs = sessionDurationMs,
+            lastCheckedStatus = "Local / Docker fallback telemetry active",
+          )
+        }
+
+        val resolvedBaseUrl = (baseUrlOverride ?: provider.baseUrl).trim().trimEnd('/')
+        val primaryKey = keyVault.readSecret(provider.keystoreAlias).orEmpty().trim()
+        if (primaryKey.isEmpty() ||
+          !SecureKeyVault.isValidEndpointUrl(resolvedBaseUrl)
+        ) {
+          return@runCatching SandboxUsageSnapshot(
+            providerId = provider.providerId,
+            providerName = provider.displayName,
+            isSupportedByApi = false,
+            activeSessionCommands = activeSessionCommands,
+            sessionDurationMs = sessionDurationMs,
+            lastCheckedStatus = "Configure credentials to query provider usage & limits",
+          )
+        }
+
+        val secondaryKey =
+          if (provider.requiresSecondarySecret) {
+            provider.secondaryKeystoreAlias?.let { keyVault.readSecret(it) }.orEmpty().trim()
+          } else {
+            ""
+          }
+
+        val probePath =
+          when (provider.adapterKind) {
+            SandboxAdapterKind.E2B -> "/sandboxes"
+            SandboxAdapterKind.DAYTONA -> "/sandbox"
+            SandboxAdapterKind.MODAL -> "/v1/apps"
+            SandboxAdapterKind.CODESANDBOX -> "/v1/vm/sandboxes"
+            SandboxAdapterKind.GITPOD -> "/v1/environments"
+            SandboxAdapterKind.FLY_MACHINES -> "/v1/apps"
+            SandboxAdapterKind.RUNLOOP -> "/v1/devboxes"
+            SandboxAdapterKind.CODESPACES -> "/user/codespaces"
+            SandboxAdapterKind.NORTHFLANK -> "/v1/projects"
+            SandboxAdapterKind.CUSTOM_REST,
+            SandboxAdapterKind.DOCKER_LOCAL -> provider.testEndpointPath
+          }
+
+        val request =
+          buildAuthorizedRequest(
+            url = "$resolvedBaseUrl$probePath",
+            provider = provider,
+            primaryKey = primaryKey,
+            secondaryKey = secondaryKey,
+          ).get().build()
+
+        okHttpClient.newCall(request).execute().use { response ->
+          val bodyText = response.body?.string().orEmpty()
+          if (!response.isSuccessful) {
+            val errMsg = extractErrorMessage(bodyText).ifBlank { response.message }
+            throw IllegalStateException("HTTP ${response.code} (${provider.displayName}): $errMsg")
+          }
+
+          val remaining =
+            response.header("X-RateLimit-Remaining")
+              ?: response.header("RateLimit-Remaining")
+              ?: response.header("X-Ratelimit-Remaining")
+          val limit =
+            response.header("X-RateLimit-Limit")
+              ?: response.header("RateLimit-Limit")
+              ?: response.header("X-Ratelimit-Limit")
+          val rateLimitLabel =
+            when {
+              remaining != null && limit != null -> "$remaining / $limit remaining"
+              remaining != null -> "$remaining remaining"
+              limit != null -> "Limit: $limit"
+              else -> null
+            }
+
+          val creditsHeader =
+            response.header("X-Credits-Remaining")
+              ?: response.header("X-Balance-Remaining")
+          val jsonObj = runCatching { JSONObject(bodyText) }.getOrNull()
+          val jsonArray = if (jsonObj == null) runCatching { JSONArray(bodyText) }.getOrNull() else null
+
+          val creditsJson =
+            jsonObj?.let { obj ->
+              listOf("remaining_credits", "credits_remaining", "credits", "balance")
+                .firstNotNullOfOrNull { key ->
+                  if (obj.has(key) && !obj.isNull(key)) obj.opt(key)?.toString() else null
+                }
+            }
+          val creditsLabel = creditsHeader ?: creditsJson
+
+          val activeCount =
+            when {
+              jsonArray != null -> jsonArray.length()
+              jsonObj?.has("sandboxes") == true -> jsonObj.optJSONArray("sandboxes")?.length()
+              jsonObj?.has("items") == true -> jsonObj.optJSONArray("items")?.length()
+              jsonObj?.has("codespaces") == true -> jsonObj.optJSONArray("codespaces")?.length()
+              jsonObj?.has("devboxes") == true -> jsonObj.optJSONArray("devboxes")?.length()
+              jsonObj?.has("total_count") == true -> jsonObj.optInt("total_count")
+              else -> null
+            }
+
+          val apiSupported = rateLimitLabel != null || creditsLabel != null || activeCount != null
+          SandboxUsageSnapshot(
+            providerId = provider.providerId,
+            providerName = provider.displayName,
+            isSupportedByApi = apiSupported,
+            remainingCreditsLabel = creditsLabel,
+            rateLimitLabel = rateLimitLabel,
+            activeSandboxesCount = activeCount,
+            activeSessionCommands = activeSessionCommands,
+            sessionDurationMs = sessionDurationMs,
+            lastCheckedStatus =
+              if (apiSupported) {
+                "Synced from ${provider.displayName} API (HTTP ${response.code})"
+              } else {
+                "Connected (HTTP ${response.code}) · billing/limits headers not exposed by endpoint"
+              },
+          )
+        }
       }
     }
 

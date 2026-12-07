@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.auth.GitHubAuthManager
+import com.example.data.git.ExternalConnectorClient
 import com.example.data.git.GitHubRepositoryClient
 import com.example.data.llm.LiveAgentLlmClient
 import com.example.data.local.LocalWorkspaceFileRepository
@@ -20,6 +21,8 @@ import com.example.domain.agent.HitlDecision
 import com.example.domain.model.AgentLoopState
 import com.example.domain.model.AgentMessage
 import com.example.domain.model.AgentToolCall
+import com.example.domain.model.ExternalConnectorState
+import com.example.domain.model.ExternalConnectorType
 import com.example.domain.model.GitHubAuthState
 import com.example.domain.model.GitSyncAction
 import com.example.domain.model.MarketStreamMode
@@ -27,9 +30,13 @@ import com.example.domain.model.ModelTestStatus
 import com.example.domain.model.ProjectContext
 import com.example.domain.model.SandboxAdapterKind
 import com.example.domain.model.SandboxAuthScheme
+import com.example.domain.model.SandboxConnectionState
+import com.example.domain.model.SandboxUsageSnapshot
 import com.example.domain.model.SavedSandboxProviderConfig
+import com.example.domain.model.SettingsSection
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.WorkspaceFilePreview
+import com.example.domain.model.WorkspaceTab
 import com.example.presentation.shell.components.CUSTOM_SANDBOX_SELECTION_ID
 import com.example.domain.repository.AgentLlmClient
 import com.example.domain.repository.GitHubAuthPort
@@ -67,6 +74,7 @@ class MainViewModel(
   private val userPreferencesRepository: UserPreferencesRepository,
   private val llmClient: AgentLlmClient,
   private val sandboxProviderClient: SandboxProviderClient = SandboxProviderClient(keyVaultRepository),
+  private val externalConnectorClient: ExternalConnectorClient = ExternalConnectorClient(keyVaultRepository),
 ) : AndroidViewModel(application) {
 
   constructor(application: Application) : this(
@@ -88,6 +96,7 @@ class MainViewModel(
       )
     val gitAuthManager = GitHubAuthManager(application, keyVault, gitClient)
     val sandboxProviderClient = SandboxProviderClient(keyVault)
+    val externalConnectorClient = ExternalConnectorClient(keyVault)
     val sandboxTransport: SandboxTransport =
       SandboxTerminalClient(fileRepository, sandboxProviderClient = sandboxProviderClient)
     val marketStreamSource: MarketStreamSource = MarketStreamEngine()
@@ -123,6 +132,7 @@ class MainViewModel(
     userPreferencesRepository = deps.userPreferencesRepository,
     llmClient = deps.llmClient,
     sandboxProviderClient = deps.sandboxProviderClient,
+    externalConnectorClient = deps.externalConnectorClient,
   )
 
   private val initialProjects = workspaceRepository.getAvailableProjects()
@@ -130,6 +140,8 @@ class MainViewModel(
 
   @Volatile private var loadedMessagesProjectId: String? = null
   @Volatile private var hasUserModifiedTheme: Boolean = false
+  @Volatile private var hasUserModifiedAppearance: Boolean = false
+  @Volatile private var hasUserModifiedAccount: Boolean = false
   @Volatile private var hasUserModifiedTelemetry: Boolean = false
   @Volatile private var hasUserModifiedAlwaysAllow: Boolean = false
   @Volatile private var hasUserSelectedProject: Boolean = false
@@ -166,6 +178,13 @@ class MainViewModel(
           _uiState.update { current ->
             current.copy(
               themeMode = if (hasUserModifiedTheme) current.themeMode else prefs.themeMode,
+              accentPreset =
+                if (hasUserModifiedAppearance) current.accentPreset else prefs.accentPreset,
+              fontScale = if (hasUserModifiedAppearance) current.fontScale else prefs.fontScale,
+              chatBubbleStyle =
+                if (hasUserModifiedAppearance) current.chatBubbleStyle else prefs.chatBubbleStyle,
+              accountProfile =
+                if (hasUserModifiedAccount) current.accountProfile else prefs.accountProfile,
               sandboxEndpointUrl =
                 current.sandboxEndpointUrl.ifBlank { prefs.sandboxWssUrl },
               isMarketTelemetryEnabled =
@@ -176,10 +195,18 @@ class MainViewModel(
             )
           }
           refreshGitStatusInternal(targetProject.id)
+          refreshRecentChatsInternal(seededProjects)
         } else {
           _uiState.update { current ->
             current.copy(
               themeMode = if (hasUserModifiedTheme) current.themeMode else prefs.themeMode,
+              accentPreset =
+                if (hasUserModifiedAppearance) current.accentPreset else prefs.accentPreset,
+              fontScale = if (hasUserModifiedAppearance) current.fontScale else prefs.fontScale,
+              chatBubbleStyle =
+                if (hasUserModifiedAppearance) current.chatBubbleStyle else prefs.chatBubbleStyle,
+              accountProfile =
+                if (hasUserModifiedAccount) current.accountProfile else prefs.accountProfile,
               sandboxEndpointUrl =
                 current.sandboxEndpointUrl.ifBlank { prefs.sandboxWssUrl },
               isMarketTelemetryEnabled =
@@ -187,6 +214,7 @@ class MainViewModel(
                 else prefs.isMarketTelemetryEnabled,
             )
           }
+          refreshRecentChatsInternal(_uiState.value.projects)
         }
 
         if (!hasUserModifiedAlwaysAllow) {
@@ -198,6 +226,7 @@ class MainViewModel(
         } else {
           marketStreamSource.pauseStream()
         }
+        refreshSandboxUsageInternal(fetchRemote = false)
       } finally {
         startupReady.complete(Unit)
       }
@@ -216,6 +245,7 @@ class MainViewModel(
             activeProject = updatedActive,
           )
         }
+        refreshRecentChatsInternal(persistedProjects)
       }
       .launchIn(viewModelScope)
 
@@ -267,6 +297,7 @@ class MainViewModel(
             persistMessagesMutex.withLock {
               workspaceRepository.saveMessages(targetProjectId, msgs)
             }
+            refreshRecentChatsInternal(_uiState.value.projects)
           }
         }
       }
@@ -286,7 +317,26 @@ class MainViewModel(
 
     keyVaultRepository
       .observeKeySlots()
-      .onEach { slots -> _uiState.update { it.copy(keySlots = slots) } }
+      .onEach { slots ->
+        _uiState.update { state ->
+          val updatedConnectors =
+            state.externalConnectors.map { connector ->
+              val matchingSlot = slots.firstOrNull { it.alias == connector.type.keystoreAlias }
+              if (matchingSlot != null) {
+                connector.copy(
+                  isConfigured = matchingSlot.isConfigured,
+                  maskedTokenPreview = matchingSlot.maskedPreview,
+                )
+              } else {
+                connector
+              }
+            }
+          state.copy(
+            keySlots = slots,
+            externalConnectors = updatedConnectors,
+          )
+        }
+      }
       .launchIn(viewModelScope)
 
     keyVaultRepository
@@ -330,6 +380,7 @@ class MainViewModel(
         _uiState.update { it.copy(activeSandboxProviderId = activeId) }
         val active = _uiState.value.sandboxProviders.firstOrNull { it.providerId == activeId }
         sandboxTransport.setActiveSandboxProvider(active)
+        viewModelScope.launch { refreshSandboxUsageInternal(fetchRemote = false) }
       }
       .launchIn(viewModelScope)
 
@@ -364,7 +415,12 @@ class MainViewModel(
 
     sandboxTransport
       .observeIsCommandRunning()
-      .onEach { running -> _uiState.update { it.copy(isTerminalCommandRunning = running) } }
+      .onEach { running ->
+        _uiState.update { it.copy(isTerminalCommandRunning = running) }
+        if (!running) {
+          viewModelScope.launch { refreshSandboxUsageInternal(fetchRemote = false) }
+        }
+      }
       .launchIn(viewModelScope)
 
     marketStreamSource.telemetry
@@ -679,10 +735,12 @@ class MainViewModel(
       }
 
       is MainUiEvent.SelectKeySlot -> {
+        if (event.slot != null && rejectLockedKeyAction()) return
         _uiState.update { it.copy(selectedKeySlot = event.slot) }
       }
 
       is MainUiEvent.StoreByokKey -> {
+        if (rejectLockedKeyAction()) return
         viewModelScope.launch {
           val chars = event.secret.toCharArray()
           keyVaultRepository
@@ -705,6 +763,7 @@ class MainViewModel(
       }
 
       is MainUiEvent.RevokeByokKey -> {
+        if (rejectLockedKeyAction()) return
         viewModelScope.launch {
           keyVaultRepository
             .revokeKey(event.alias)
@@ -823,6 +882,7 @@ class MainViewModel(
       }
 
       is MainUiEvent.SaveProviderKey -> {
+        if (rejectLockedKeyAction()) return
         val provider =
           _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
         viewModelScope.launch {
@@ -851,6 +911,7 @@ class MainViewModel(
       }
 
       is MainUiEvent.SaveCustomProvider -> {
+        if (rejectLockedKeyAction()) return
         viewModelScope.launch {
           keyVaultRepository
             .saveCustomProvider(
@@ -897,6 +958,7 @@ class MainViewModel(
       }
 
       is MainUiEvent.DeleteCustomProvider -> {
+        if (rejectLockedKeyAction()) return
         viewModelScope.launch {
           keyVaultRepository
             .deleteCustomProvider(event.providerId)
@@ -1091,6 +1153,11 @@ class MainViewModel(
       }
 
       is MainUiEvent.SaveAndActivatePreconfiguredSandbox -> {
+        if ((event.primaryKey.isNotBlank() || event.secondaryKey.isNotBlank()) &&
+          rejectLockedKeyAction()
+        ) {
+          return
+        }
         val provider =
           _uiState.value.sandboxProviders.firstOrNull { it.providerId == event.providerId } ?: return
         viewModelScope.launch {
@@ -1148,6 +1215,7 @@ class MainViewModel(
       }
 
       is MainUiEvent.SaveAndActivateCustomSandbox -> {
+        if (event.apiKey.isNotBlank() && rejectLockedKeyAction()) return
         viewModelScope.launch {
           keyVaultRepository
             .saveCustomSandboxProvider(
@@ -1227,6 +1295,7 @@ class MainViewModel(
       }
 
       is MainUiEvent.RevokeSandboxProviderKey -> {
+        if (rejectLockedKeyAction()) return
         viewModelScope.launch {
           keyVaultRepository.revokeKey(event.provider.keystoreAlias)
           event.provider.secondaryKeystoreAlias?.let { keyVaultRepository.revokeKey(it) }
@@ -1241,6 +1310,7 @@ class MainViewModel(
       }
 
       is MainUiEvent.DeleteCustomSandboxProvider -> {
+        if (rejectLockedKeyAction()) return
         viewModelScope.launch {
           keyVaultRepository
             .deleteCustomSandboxProvider(event.providerId)
@@ -1263,12 +1333,14 @@ class MainViewModel(
       }
 
       is MainUiEvent.SetBiometricLockEnabled -> {
+        if (!event.enabled && rejectLockedKeyAction()) return
         viewModelScope.launch {
           keyVaultRepository.setBiometricLockEnabled(event.enabled)
         }
       }
 
       is MainUiEvent.SetVaultUnlocked -> {
+        _uiState.update { it.copy(isVaultUnlocked = event.unlocked) }
         keyVaultRepository.setVaultUnlocked(event.unlocked)
       }
 
@@ -1281,6 +1353,7 @@ class MainViewModel(
       }
 
       is MainUiEvent.SignOutGitHub -> {
+        if (rejectLockedKeyAction()) return
         viewModelScope.launch {
           gitHubAuthPort.signOut()
           _uiState.update {
@@ -1470,6 +1543,186 @@ class MainViewModel(
       is MainUiEvent.DraftPrWithAi -> {
         viewModelScope.launch {
           draftPrWithAiInternal(event.headBranch, event.baseBranch)
+        }
+      }
+
+      is MainUiEvent.OpenSettings -> {
+        _uiState.update {
+          it.copy(
+            isSettingsOpen = true,
+            activeSettingsSection = event.section,
+          )
+        }
+        if (event.section == SettingsSection.SANDBOX || event.section == null) {
+          viewModelScope.launch { refreshSandboxUsageInternal(fetchRemote = false) }
+        }
+      }
+
+      is MainUiEvent.CloseSettings -> {
+        _uiState.update {
+          it.copy(
+            isSettingsOpen = false,
+            activeSettingsSection = null,
+          )
+        }
+      }
+
+      is MainUiEvent.SelectSettingsSection -> {
+        _uiState.update { it.copy(activeSettingsSection = event.section) }
+        if (event.section == SettingsSection.SANDBOX) {
+          viewModelScope.launch { refreshSandboxUsageInternal(fetchRemote = false) }
+        }
+      }
+
+      is MainUiEvent.SetThemeMode -> {
+        hasUserModifiedTheme = true
+        _uiState.update { it.copy(themeMode = event.mode) }
+        viewModelScope.launch { userPreferencesRepository.setThemeMode(event.mode) }
+      }
+
+      is MainUiEvent.SetAccentPreset -> {
+        hasUserModifiedAppearance = true
+        _uiState.update { it.copy(accentPreset = event.preset) }
+        viewModelScope.launch { userPreferencesRepository.setAccentPreset(event.preset) }
+      }
+
+      is MainUiEvent.SetFontScale -> {
+        hasUserModifiedAppearance = true
+        _uiState.update { it.copy(fontScale = event.scale) }
+        viewModelScope.launch { userPreferencesRepository.setFontScale(event.scale) }
+      }
+
+      is MainUiEvent.SetChatBubbleStyle -> {
+        hasUserModifiedAppearance = true
+        _uiState.update { it.copy(chatBubbleStyle = event.style) }
+        viewModelScope.launch { userPreferencesRepository.setChatBubbleStyle(event.style) }
+      }
+
+      is MainUiEvent.UpdateAccountProfile -> {
+        hasUserModifiedAccount = true
+        _uiState.update {
+          it.copy(
+            accountProfile = event.profile,
+            vaultStatusMessage = "Saved operator profile.",
+          )
+        }
+        viewModelScope.launch { userPreferencesRepository.setAccountProfile(event.profile) }
+      }
+
+      is MainUiEvent.StartNewChat -> {
+        hasUserSelectedProject = true
+        viewModelScope.launch {
+          startupReady.await()
+          val nextIndex = _uiState.value.projects.size + 1
+          workspaceRepository
+            .createProject(
+              name = "chat-$nextIndex",
+              branch = "main",
+              sandboxImage = _uiState.value.activeProject.sandboxImage,
+            )
+            .onSuccess { created ->
+              _uiState.update {
+                it.copy(
+                  activeTab = WorkspaceTab.AGENT,
+                  isSettingsOpen = false,
+                )
+              }
+              switchToProject(created)
+            }
+            .onFailure { err ->
+              _uiState.update { it.copy(fileActionError = err.message) }
+            }
+        }
+      }
+
+      is MainUiEvent.DisconnectActiveSandbox -> {
+        viewModelScope.launch {
+          sandboxTransport.disconnect()
+          keyVaultRepository.setActiveSandboxProvider("docker_local")
+          _uiState.update {
+            it.copy(
+              sandboxEndpointUrl = "",
+              sandboxValidationMessage = "Disconnected active sandbox.",
+              sandboxValidationSuccess = null,
+              vaultStatusMessage = "Disconnected active sandbox environment.",
+            )
+          }
+          refreshSandboxUsageInternal(fetchRemote = false)
+        }
+      }
+
+      is MainUiEvent.RefreshSandboxUsage -> {
+        viewModelScope.launch { refreshSandboxUsageInternal(fetchRemote = true) }
+      }
+
+      is MainUiEvent.ConnectExternalTool -> {
+        if (event.tokenInput.isNotBlank() && rejectLockedKeyAction()) return
+        val connectorType = event.type
+        updateConnectorState(connectorType) {
+          it.copy(
+            isVerifying = true,
+            statusMessage = "Connecting ${connectorType.displayName}...",
+            verificationSuccess = null,
+          )
+        }
+        viewModelScope.launch {
+          val cleanInput = event.tokenInput.trim()
+          if (cleanInput.isNotEmpty()) {
+            val storeRes =
+              keyVaultRepository.storeKey(connectorType.keystoreAlias, cleanInput.toCharArray())
+            if (storeRes.isFailure) {
+              val msg = storeRes.exceptionOrNull()?.message ?: "Failed to store token."
+              updateConnectorState(connectorType) {
+                it.copy(
+                  isVerifying = false,
+                  statusMessage = msg,
+                  verificationSuccess = false,
+                )
+              }
+              return@launch
+            }
+          }
+
+          externalConnectorClient
+            .connectAndVerify(connectorType, cleanInput)
+            .onSuccess { verified ->
+              val latestMasked =
+                _uiState.value.keySlots
+                  .firstOrNull { it.alias == connectorType.keystoreAlias }
+                  ?.maskedPreview
+              updateConnectorState(connectorType) {
+                verified.copy(maskedTokenPreview = latestMasked ?: verified.maskedTokenPreview)
+              }
+              _uiState.update { it.copy(vaultStatusMessage = verified.statusMessage) }
+            }
+            .onFailure { err ->
+              updateConnectorState(connectorType) {
+                it.copy(
+                  isVerifying = false,
+                  statusMessage = err.message ?: "Connection failed.",
+                  verificationSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.DisconnectExternalTool -> {
+        if (rejectLockedKeyAction()) return
+        val connectorType = event.type
+        viewModelScope.launch {
+          keyVaultRepository.revokeKey(connectorType.keystoreAlias)
+          updateConnectorState(connectorType) {
+            ExternalConnectorState(
+              type = connectorType,
+              isConfigured = false,
+              statusMessage = "Disconnected ${connectorType.displayName} and revoked token.",
+              verificationSuccess = null,
+            )
+          }
+          _uiState.update {
+            it.copy(vaultStatusMessage = "Disconnected ${connectorType.displayName}.")
+          }
         }
       }
     }
@@ -1675,6 +1928,135 @@ class MainViewModel(
         )
       }
     }
+  }
+
+  private fun isVaultLockedForKeyAction(): Boolean {
+    val state = _uiState.value
+    return state.isBiometricLockEnabled && !state.isVaultUnlocked
+  }
+
+  private fun rejectLockedKeyAction(): Boolean {
+    if (!isVaultLockedForKeyAction()) return false
+    _uiState.update {
+      it.copy(
+        vaultStatusMessage = "Unlock Key Vault with biometrics / device PIN first.",
+      )
+    }
+    return true
+  }
+
+  private fun updateConnectorState(
+    type: ExternalConnectorType,
+    transform: (ExternalConnectorState) -> ExternalConnectorState,
+  ) {
+    _uiState.update { state ->
+      val updated =
+        state.externalConnectors.map { existing ->
+          if (existing.type == type) transform(existing) else existing
+        }
+      state.copy(externalConnectors = updated)
+    }
+  }
+
+  private suspend fun refreshRecentChatsInternal(projects: List<ProjectContext>) {
+    if (projects.isEmpty()) return
+    val summaries = workspaceRepository.loadRecentChatSummaries(projects)
+    _uiState.update { it.copy(recentChats = summaries) }
+  }
+
+  private suspend fun refreshSandboxUsageInternal(fetchRemote: Boolean) {
+    val state = _uiState.value
+    val activeProvider =
+      state.sandboxProviders.firstOrNull { it.providerId == state.activeSandboxProviderId }
+        ?: state.sandboxProviders.firstOrNull { it.isLocalFallback }
+    val (cmdCount, durationMs) = sandboxTransport.currentSessionStats()
+
+    if (activeProvider == null) {
+      _uiState.update {
+        it.copy(
+          sandboxUsage =
+            SandboxUsageSnapshot(
+              providerId = state.activeSandboxProviderId,
+              providerName = "Docker / Local Execution",
+              isSupportedByApi = false,
+              activeSessionCommands = cmdCount,
+              sessionDurationMs = durationMs,
+              lastCheckedStatus = "Local session stats updated",
+            )
+        )
+      }
+      return
+    }
+
+    if (!fetchRemote) {
+      _uiState.update { current ->
+        val prev = current.sandboxUsage
+        current.copy(
+          sandboxUsage =
+            SandboxUsageSnapshot(
+              providerId = activeProvider.providerId,
+              providerName = activeProvider.displayName,
+              isSupportedByApi = prev?.takeIf { it.providerId == activeProvider.providerId }?.isSupportedByApi ?: false,
+              remainingCreditsLabel =
+                prev?.takeIf { it.providerId == activeProvider.providerId }?.remainingCreditsLabel
+                  ?: if (activeProvider.isLocalFallback) "Local execution (no cloud credits used)" else null,
+              rateLimitLabel =
+                prev?.takeIf { it.providerId == activeProvider.providerId }?.rateLimitLabel
+                  ?: if (activeProvider.isLocalFallback) "Unlimited local session" else null,
+              activeSandboxesCount =
+                prev?.takeIf { it.providerId == activeProvider.providerId }?.activeSandboxesCount,
+              activeSessionCommands = cmdCount,
+              sessionDurationMs = durationMs,
+              lastCheckedStatus =
+                prev?.takeIf { it.providerId == activeProvider.providerId }?.lastCheckedStatus
+                  ?: if (activeProvider.isLocalFallback) {
+                    "Local / Docker execution active"
+                  } else {
+                    "Tap Refresh to query ${activeProvider.displayName} credits & rate limits"
+                  },
+            )
+        )
+      }
+      return
+    }
+
+    _uiState.update { current ->
+      current.copy(
+        sandboxUsage =
+          (current.sandboxUsage ?: SandboxUsageSnapshot(activeProvider.providerId, activeProvider.displayName))
+            .copy(
+              isLoading = true,
+              activeSessionCommands = cmdCount,
+              sessionDurationMs = durationMs,
+            )
+      )
+    }
+
+    sandboxProviderClient
+      .fetchUsageAndLimits(
+        provider = activeProvider,
+        activeSessionCommands = cmdCount,
+        sessionDurationMs = durationMs,
+      )
+      .onSuccess { snapshot ->
+        _uiState.update { it.copy(sandboxUsage = snapshot) }
+      }
+      .onFailure { err ->
+        _uiState.update { current ->
+          current.copy(
+            sandboxUsage =
+              SandboxUsageSnapshot(
+                providerId = activeProvider.providerId,
+                providerName = activeProvider.displayName,
+                isSupportedByApi = false,
+                activeSessionCommands = cmdCount,
+                sessionDurationMs = durationMs,
+                isLoading = false,
+                lastCheckedStatus = "Usage check failed: ${err.message ?: "Network error"}",
+              )
+          )
+        }
+      }
   }
 
   override fun onCleared() {

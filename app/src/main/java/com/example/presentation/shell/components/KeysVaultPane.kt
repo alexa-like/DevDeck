@@ -592,7 +592,7 @@ fun KeysVaultPane(
 }
 
 @Composable
-private fun GitHubAuthSectionCard(
+internal fun GitHubAuthSectionCard(
   authState: GitHubAuthState,
   gitSyncState: GitWorkspaceSyncState,
   commitMessage: String,
@@ -830,7 +830,7 @@ private fun GitHubAuthSectionCard(
   }
 }
 
-private tailrec fun Context.findFragmentActivity(): FragmentActivity? =
+internal tailrec fun Context.findFragmentActivity(): FragmentActivity? =
   when (this) {
     is FragmentActivity -> this
     is ContextWrapper -> baseContext.findFragmentActivity()

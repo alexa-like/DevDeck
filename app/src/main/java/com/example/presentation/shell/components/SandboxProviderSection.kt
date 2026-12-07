@@ -20,6 +20,8 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
@@ -85,6 +87,9 @@ fun SandboxProviderSection(
   onActivateProvider: (providerId: String) -> Unit,
   onRevokeSandboxKey: (provider: SavedSandboxProviderConfig) -> Unit,
   onDeleteCustomSandbox: (providerId: String) -> Unit,
+  onDisconnectActiveSandbox: () -> Unit = {},
+  isKeyActionLocked: Boolean = false,
+  onRequestBiometricUnlock: (() -> Unit) -> Unit = { it() },
   modifier: Modifier = Modifier,
 ) {
   val isCreatingCustom = selectedSandboxProviderId == CUSTOM_SANDBOX_SELECTION_ID
@@ -337,6 +342,38 @@ fun SandboxProviderSection(
         }
       }
 
+      if (isKeyActionLocked && (showCustomFields || activeConfig?.isLocalFallback != true)) {
+        Surface(
+          shape = MaterialTheme.shapes.extraSmall,
+          color = ShellTheme.colors.surfaceSubtle,
+          border = BorderStroke(1.dp, ShellTheme.colors.dangerAccent),
+          tonalElevation = 0.dp,
+          shadowElevation = 0.dp,
+          modifier =
+            Modifier.fillMaxWidth()
+              .testTag("sandbox_biometric_gate_banner")
+              .clickable { onRequestBiometricUnlock {} },
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Fingerprint,
+              contentDescription = null,
+              tint = ShellTheme.colors.dangerAccent,
+              modifier = Modifier.size(16.dp),
+            )
+            Text(
+              text = "Vault locked · Authenticate to view, add, edit, or revoke sandbox keys",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+          }
+        }
+      }
+
       // Simple credential input: only API Key (+ secondary auth field if required, e.g., Modal Token Secret)
       val showKeyRow = showCustomFields || activeConfig?.isLocalFallback != true
       if (showKeyRow) {
@@ -350,7 +387,13 @@ fun SandboxProviderSection(
             else activeConfig?.primaryKeyLabel ?: "API Key"
           OutlinedTextField(
             value = primaryKeyInput,
-            onValueChange = { primaryKeyInput = it },
+            onValueChange = { next ->
+              if (isKeyActionLocked) {
+                onRequestBiometricUnlock { primaryKeyInput = next }
+              } else {
+                primaryKeyInput = next
+              }
+            },
             label = {
               Text(
                 if (activeConfig?.isConfigured == true && !isCreatingCustom) {
@@ -362,15 +405,23 @@ fun SandboxProviderSection(
             },
             singleLine = true,
             visualTransformation =
-              if (revealPrimary) VisualTransformation.None else PasswordVisualTransformation(),
+              if (revealPrimary && !isKeyActionLocked) VisualTransformation.None
+              else PasswordVisualTransformation(),
             trailingIcon = {
               IconButton(
-                onClick = { revealPrimary = !revealPrimary },
-                modifier = Modifier.minimumInteractiveComponentSize(),
+                onClick = {
+                  if (isKeyActionLocked) {
+                    onRequestBiometricUnlock { revealPrimary = true }
+                  } else {
+                    revealPrimary = !revealPrimary
+                  }
+                },
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("sandbox_toggle_key_visibility"),
               ) {
                 Icon(
                   imageVector =
-                    if (revealPrimary) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    if (revealPrimary && !isKeyActionLocked) Icons.Outlined.VisibilityOff
+                    else Icons.Outlined.Visibility,
                   contentDescription = "Toggle sandbox key visibility",
                 )
               }
@@ -449,7 +500,13 @@ fun SandboxProviderSection(
       if (!showCustomFields && activeConfig?.requiresSecondarySecret == true) {
         OutlinedTextField(
           value = secondaryKeyInput,
-          onValueChange = { secondaryKeyInput = it },
+          onValueChange = { next ->
+            if (isKeyActionLocked) {
+              onRequestBiometricUnlock { secondaryKeyInput = next }
+            } else {
+              secondaryKeyInput = next
+            }
+          },
           label = {
             val secLabel = activeConfig.secondaryKeyLabel ?: "Secondary Secret"
             Text(
@@ -462,15 +519,23 @@ fun SandboxProviderSection(
           },
           singleLine = true,
           visualTransformation =
-            if (revealSecondary) VisualTransformation.None else PasswordVisualTransformation(),
+            if (revealSecondary && !isKeyActionLocked) VisualTransformation.None
+            else PasswordVisualTransformation(),
           trailingIcon = {
             IconButton(
-              onClick = { revealSecondary = !revealSecondary },
+              onClick = {
+                if (isKeyActionLocked) {
+                  onRequestBiometricUnlock { revealSecondary = true }
+                } else {
+                  revealSecondary = !revealSecondary
+                }
+              },
               modifier = Modifier.minimumInteractiveComponentSize(),
             ) {
               Icon(
                 imageVector =
-                  if (revealSecondary) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                  if (revealSecondary && !isKeyActionLocked) Icons.Outlined.VisibilityOff
+                  else Icons.Outlined.Visibility,
                 contentDescription = "Toggle secondary secret visibility",
               )
             }
@@ -541,7 +606,13 @@ fun SandboxProviderSection(
             !activeConfig.isLocalFallback
         ) {
           OutlinedButton(
-            onClick = { onRevokeSandboxKey(activeConfig) },
+            onClick = {
+              if (isKeyActionLocked) {
+                onRequestBiometricUnlock { onRevokeSandboxKey(activeConfig) }
+              } else {
+                onRevokeSandboxKey(activeConfig)
+              }
+            },
             shape = MaterialTheme.shapes.small,
             border = BorderStroke(1.dp, ShellTheme.colors.dangerAccent),
             colors =
@@ -554,7 +625,13 @@ fun SandboxProviderSection(
 
         if (!isCreatingCustom && activeConfig?.isCustom == true) {
           IconButton(
-            onClick = { onDeleteCustomSandbox(activeConfig.providerId) },
+            onClick = {
+              if (isKeyActionLocked) {
+                onRequestBiometricUnlock { onDeleteCustomSandbox(activeConfig.providerId) }
+              } else {
+                onDeleteCustomSandbox(activeConfig.providerId)
+              }
+            },
             modifier =
               Modifier.minimumInteractiveComponentSize().testTag("delete_custom_sandbox_button"),
           ) {
@@ -621,22 +698,29 @@ fun SandboxProviderSection(
 
           Button(
             onClick = {
-              if (showCustomFields) {
-                onSaveAndActivateCustom(
-                  if (isCreatingCustom) null else activeConfig?.providerId,
-                  customNameInput,
-                  customUrlInput,
-                  primaryKeyInput,
-                )
-                primaryKeyInput = ""
-              } else if (activeConfig != null) {
-                onSaveAndActivatePreconfigured(
-                  activeConfig.providerId,
-                  primaryKeyInput,
-                  secondaryKeyInput,
-                )
-                primaryKeyInput = ""
-                secondaryKeyInput = ""
+              val performSave = {
+                if (showCustomFields) {
+                  onSaveAndActivateCustom(
+                    if (isCreatingCustom) null else activeConfig?.providerId,
+                    customNameInput,
+                    customUrlInput,
+                    primaryKeyInput,
+                  )
+                  primaryKeyInput = ""
+                } else if (activeConfig != null) {
+                  onSaveAndActivatePreconfigured(
+                    activeConfig.providerId,
+                    primaryKeyInput,
+                    secondaryKeyInput,
+                  )
+                  primaryKeyInput = ""
+                  secondaryKeyInput = ""
+                }
+              }
+              if (isKeyActionLocked) {
+                onRequestBiometricUnlock(performSave)
+              } else {
+                performSave()
               }
             },
             enabled = canSaveAndActivate,
@@ -654,6 +738,28 @@ fun SandboxProviderSection(
           ) {
             Text(stringResource(R.string.action_save_and_activate))
           }
+        }
+      }
+
+      if (activeSandboxProviderId != "docker_local") {
+        OutlinedButton(
+          onClick = onDisconnectActiveSandbox,
+          shape = MaterialTheme.shapes.small,
+          border = BorderStroke(1.dp, ShellTheme.colors.dangerAccent),
+          colors =
+            ButtonDefaults.outlinedButtonColors(contentColor = ShellTheme.colors.dangerAccent),
+          modifier =
+            Modifier.fillMaxWidth()
+              .heightIn(min = 48.dp)
+              .testTag("disconnect_active_sandbox_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.LinkOff,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(stringResource(R.string.action_disconnect_sandbox))
         }
       }
     }

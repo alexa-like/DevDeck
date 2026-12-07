@@ -76,6 +76,19 @@ data class SavedSandboxProviderConfig(
     }
 }
 
+data class SandboxUsageSnapshot(
+  val providerId: String,
+  val providerName: String,
+  val isSupportedByApi: Boolean = false,
+  val remainingCreditsLabel: String? = null,
+  val rateLimitLabel: String? = null,
+  val activeSandboxesCount: Int? = null,
+  val activeSessionCommands: Int = 0,
+  val sessionDurationMs: Long = 0L,
+  val lastCheckedStatus: String = "Session telemetry active",
+  val isLoading: Boolean = false,
+)
+
 val PRECONFIGURED_SANDBOX_PROVIDERS: List<SandboxProviderCatalogEntry> =
   listOf(
     SandboxProviderCatalogEntry(

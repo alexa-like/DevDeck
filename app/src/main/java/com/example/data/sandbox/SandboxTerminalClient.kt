@@ -94,6 +94,8 @@ class SandboxTerminalClient(
   private var manualDisconnect = false
   @Volatile private var activeRemoteEndpointUrl: String? = null
   @Volatile private var activeSandboxProvider: SavedSandboxProviderConfig? = null
+  private val sessionCommandCount = java.util.concurrent.atomic.AtomicInteger(0)
+  private val sessionDurationMs = AtomicLong(0L)
 
   override fun observeConnectionState(): StateFlow<SandboxConnectionState> =
     _connectionState.asStateFlow()
@@ -128,6 +130,9 @@ class SandboxTerminalClient(
       )
     }
   }
+
+  override fun currentSessionStats(): Pair<Int, Long> =
+    sessionCommandCount.get() to sessionDurationMs.get()
 
   override suspend fun connectRemote(
     endpointWss: String,
@@ -243,6 +248,8 @@ class SandboxTerminalClient(
             executeInSimulatedSandbox(projectId, cleanCmd, workingDir, startMs)
         }
       _lastExitCode.value = result.exitCode
+      sessionCommandCount.incrementAndGet()
+      sessionDurationMs.addAndGet(result.durationMs.coerceAtLeast(1L))
       Result.success(result)
     } catch (ce: CancellationException) {
       _lastExitCode.value = 130

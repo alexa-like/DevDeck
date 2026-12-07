@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -92,6 +93,8 @@ fun ProviderConfigSection(
   onFetchModels: (providerId: String) -> Unit,
   onTestSingleModel: (providerId: String, modelId: String) -> Unit,
   onSaveEnabledModels: (providerId: String, enabledModelIds: List<String>) -> Unit,
+  isKeyActionLocked: Boolean = false,
+  onRequestBiometricUnlock: (() -> Unit) -> Unit = { it() },
   modifier: Modifier = Modifier,
 ) {
   val isCreatingCustom = selectedProviderId == CUSTOM_PROVIDER_SELECTION_ID
@@ -374,6 +377,39 @@ fun ProviderConfigSection(
         }
       }
 
+      if (isKeyActionLocked) {
+        Surface(
+          shape = MaterialTheme.shapes.extraSmall,
+          color = ShellTheme.colors.surfaceSubtle,
+          border = BorderStroke(1.dp, ShellTheme.colors.dangerAccent),
+          tonalElevation = 0.dp,
+          shadowElevation = 0.dp,
+          modifier =
+            Modifier.fillMaxWidth()
+              .testTag("provider_biometric_gate_banner")
+              .clickable { onRequestBiometricUnlock {} },
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Fingerprint,
+              contentDescription = null,
+              tint = ShellTheme.colors.dangerAccent,
+              modifier = Modifier.size(16.dp),
+            )
+            Text(
+              text = "Vault locked · Authenticate to view, add, edit, or revoke API keys",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.weight(1f),
+            )
+          }
+        }
+      }
+
       // API Key input + inline "Test Key" button right next to it
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -382,7 +418,13 @@ fun ProviderConfigSection(
       ) {
         OutlinedTextField(
           value = apiKeyInput,
-          onValueChange = { apiKeyInput = it },
+          onValueChange = { next ->
+            if (isKeyActionLocked) {
+              onRequestBiometricUnlock { apiKeyInput = next }
+            } else {
+              apiKeyInput = next
+            }
+          },
           label = {
             Text(
               if (activeProvider?.isKeyConfigured == true && !isCreatingCustom) {
@@ -394,15 +436,23 @@ fun ProviderConfigSection(
           },
           singleLine = true,
           visualTransformation =
-            if (revealApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+            if (revealApiKey && !isKeyActionLocked) VisualTransformation.None
+            else PasswordVisualTransformation(),
           trailingIcon = {
             IconButton(
-              onClick = { revealApiKey = !revealApiKey },
-              modifier = Modifier.minimumInteractiveComponentSize(),
+              onClick = {
+                if (isKeyActionLocked) {
+                  onRequestBiometricUnlock { revealApiKey = true }
+                } else {
+                  revealApiKey = !revealApiKey
+                }
+              },
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("provider_toggle_key_visibility"),
             ) {
               Icon(
                 imageVector =
-                  if (revealApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                  if (revealApiKey && !isKeyActionLocked) Icons.Outlined.VisibilityOff
+                  else Icons.Outlined.Visibility,
                 contentDescription = "Toggle API key visibility",
               )
             }
@@ -504,7 +554,13 @@ fun ProviderConfigSection(
       ) {
         if (!isCreatingCustom && activeProvider != null && activeProvider.isKeyConfigured) {
           OutlinedButton(
-            onClick = { onRevokeProviderKey(activeProvider.keystoreAlias) },
+            onClick = {
+              if (isKeyActionLocked) {
+                onRequestBiometricUnlock { onRevokeProviderKey(activeProvider.keystoreAlias) }
+              } else {
+                onRevokeProviderKey(activeProvider.keystoreAlias)
+              }
+            },
             shape = MaterialTheme.shapes.small,
             border = BorderStroke(1.dp, ShellTheme.colors.dangerAccent),
             colors =
@@ -517,7 +573,13 @@ fun ProviderConfigSection(
 
         if (!isCreatingCustom && activeProvider?.isCustom == true) {
           IconButton(
-            onClick = { onDeleteCustomProvider(activeProvider.providerId) },
+            onClick = {
+              if (isKeyActionLocked) {
+                onRequestBiometricUnlock { onDeleteCustomProvider(activeProvider.providerId) }
+              } else {
+                onDeleteCustomProvider(activeProvider.providerId)
+              }
+            },
             modifier =
               Modifier.minimumInteractiveComponentSize().testTag("delete_custom_provider_button"),
           ) {
@@ -540,18 +602,25 @@ fun ProviderConfigSection(
 
         Button(
           onClick = {
-            if (showCustomFields) {
-              onSaveCustomProvider(
-                if (isCreatingCustom) null else activeProvider?.providerId,
-                customNameInput,
-                customUrlInput,
-                customProtocol,
-                apiKeyInput,
-              )
-              apiKeyInput = ""
-            } else if (activeProvider != null) {
-              onSavePreconfiguredKey(activeProvider.providerId, apiKeyInput)
-              apiKeyInput = ""
+            val performSave = {
+              if (showCustomFields) {
+                onSaveCustomProvider(
+                  if (isCreatingCustom) null else activeProvider?.providerId,
+                  customNameInput,
+                  customUrlInput,
+                  customProtocol,
+                  apiKeyInput,
+                )
+                apiKeyInput = ""
+              } else if (activeProvider != null) {
+                onSavePreconfiguredKey(activeProvider.providerId, apiKeyInput)
+                apiKeyInput = ""
+              }
+            }
+            if (isKeyActionLocked) {
+              onRequestBiometricUnlock(performSave)
+            } else {
+              performSave()
             }
           },
           enabled = canSave,

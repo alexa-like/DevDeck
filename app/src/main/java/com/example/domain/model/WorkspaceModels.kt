@@ -4,8 +4,86 @@ enum class WorkspaceTab(val label: String) {
   AGENT("Agent"),
   FILES("Files"),
   TERMINAL("Terminal"),
-  KEYS("Keys"),
 }
+
+enum class SettingsSection(
+  val title: String,
+  val subtitle: String,
+) {
+  ACCOUNT("Account", "Operator username, avatar & bio"),
+  APPEARANCE("Appearance", "Theme mode, accent color, font size & chat style"),
+  PROVIDERS("Providers", "AI provider API keys, validation & model selection"),
+  SANDBOX("Sandbox", "Execution sandboxes, disconnect & usage limits"),
+  ENVIRONMENT_VARIABLES("Environmental Variables", "Workspace .env & secret injection"),
+  CONNECTORS("Connectors", "GitHub, GitLab & Vercel developer integrations"),
+  SECURITY("Security", "Biometric lock, key vault gate & approval policy"),
+}
+
+enum class UiAccentPreset(val label: String) {
+  MONOCHROME("Monochrome"),
+  EMERALD("Emerald"),
+  AZURE("Azure"),
+  AMBER("Amber"),
+  CORAL("Coral"),
+}
+
+enum class UiFontScale(val label: String, val multiplier: Float) {
+  COMPACT("Compact", 0.92f),
+  STANDARD("Default", 1.0f),
+  LARGE("Large", 1.12f),
+}
+
+enum class ChatBubbleStyle(val label: String) {
+  CARD("Bordered Card"),
+  COMPACT("Compact"),
+  BUBBLE("Chat Bubble"),
+}
+
+data class AccountProfile(
+  val username: String = "Operator",
+  val bio: String = "Autonomous coding & terminal workspace",
+  val avatarPreset: Int = 0,
+)
+
+data class RecentChatSummary(
+  val projectId: String,
+  val title: String,
+  val preview: String,
+  val timestampLabel: String,
+  val messageCount: Int,
+  val updatedAtMs: Long,
+)
+
+enum class ExternalConnectorType(
+  val displayName: String,
+  val subtitle: String,
+  val keystoreAlias: String,
+  val defaultBaseUrl: String,
+) {
+  GITLAB(
+    displayName = "GitLab",
+    subtitle = "GitLab Personal Access Token (api / read_repository)",
+    keystoreAlias = "byok_gitlab_pat",
+    defaultBaseUrl = "https://gitlab.com/api/v4",
+  ),
+  VERCEL(
+    displayName = "Vercel",
+    subtitle = "Vercel Deployment & Project Access Token",
+    keystoreAlias = "byok_vercel_token",
+    defaultBaseUrl = "https://api.vercel.com",
+  ),
+}
+
+data class ExternalConnectorState(
+  val type: ExternalConnectorType,
+  val isConfigured: Boolean = false,
+  val maskedTokenPreview: String? = null,
+  val connectedHandle: String? = null,
+  val projectsSummary: String? = null,
+  val isVerifying: Boolean = false,
+  val statusMessage: String? = null,
+  val verificationSuccess: Boolean? = null,
+)
 
 enum class ThemeMode {
   SYSTEM,

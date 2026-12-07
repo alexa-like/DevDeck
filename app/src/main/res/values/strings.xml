@@ -42,4 +42,15 @@
     <string name="action_test_connection">Test Connection</string>
     <string name="action_save_and_activate">Save &amp; Activate</string>
     <string name="action_set_active_sandbox">Set Active</string>
+    <string name="action_disconnect_sandbox">Disconnect Sandbox</string>
+    <string name="section_usage_limits">USAGE &amp; LIMITS TRACKER</string>
+    <string name="sidebar_recent_chats">RECENT CHATS</string>
+    <string name="sidebar_search_hint">Search recent chats...</string>
+    <string name="action_new_chat">New Chat</string>
+    <string name="action_settings">Settings</string>
+    <string name="cd_open_drawer">Open navigation drawer</string>
+    <string name="cd_close_drawer">Close navigation drawer</string>
+    <string name="cd_navigate_back">Navigate back</string>
+    <string name="env_vars_coming_soon_title">Under Development / Coming Soon</string>
+    <string name="env_vars_coming_soon_body">Workspace environmental variable profiles, encrypted .env syncing, and runtime secret injection are currently in development for an upcoming release.</string>
 </resources>

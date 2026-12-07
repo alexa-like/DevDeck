@@ -8,7 +8,12 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
+import com.example.domain.model.AccountProfile
+import com.example.domain.model.ChatBubbleStyle
 import com.example.domain.model.ThemeMode
+import com.example.domain.model.UiAccentPreset
+import com.example.domain.model.UiFontScale
+import androidx.datastore.preferences.core.intPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -18,6 +23,10 @@ data class UserPreferences(
   val sandboxWssUrl: String = "",
   val isMarketTelemetryEnabled: Boolean = false,
   val alwaysAllowAgentChanges: Boolean = false,
+  val accentPreset: UiAccentPreset = UiAccentPreset.MONOCHROME,
+  val fontScale: UiFontScale = UiFontScale.STANDARD,
+  val chatBubbleStyle: ChatBubbleStyle = ChatBubbleStyle.CARD,
+  val accountProfile: AccountProfile = AccountProfile(),
 )
 
 /**
@@ -33,12 +42,34 @@ class UserPreferencesRepository(
         prefs[KEY_THEME_MODE]
           ?.let { name -> ThemeMode.entries.firstOrNull { it.name == name } }
           ?: ThemeMode.SYSTEM
+      val accent =
+        prefs[KEY_ACCENT_PRESET]
+          ?.let { name -> UiAccentPreset.entries.firstOrNull { it.name == name } }
+          ?: UiAccentPreset.MONOCHROME
+      val fontScale =
+        prefs[KEY_FONT_SCALE]
+          ?.let { name -> UiFontScale.entries.firstOrNull { it.name == name } }
+          ?: UiFontScale.STANDARD
+      val bubbleStyle =
+        prefs[KEY_CHAT_BUBBLE_STYLE]
+          ?.let { name -> ChatBubbleStyle.entries.firstOrNull { it.name == name } }
+          ?: ChatBubbleStyle.CARD
+      val account =
+        AccountProfile(
+          username = prefs[KEY_ACCOUNT_USERNAME]?.takeIf { it.isNotBlank() } ?: "Operator",
+          bio = prefs[KEY_ACCOUNT_BIO] ?: "Autonomous coding & terminal workspace",
+          avatarPreset = prefs[KEY_ACCOUNT_AVATAR_PRESET] ?: 0,
+        )
       UserPreferences(
         themeMode = theme,
         activeProjectId = prefs[KEY_ACTIVE_PROJECT_ID],
         sandboxWssUrl = prefs[KEY_SANDBOX_WSS_URL].orEmpty(),
         isMarketTelemetryEnabled = prefs[KEY_MARKET_TELEMETRY_ENABLED] ?: false,
         alwaysAllowAgentChanges = prefs[KEY_ALWAYS_ALLOW_AGENT_CHANGES] ?: false,
+        accentPreset = accent,
+        fontScale = fontScale,
+        chatBubbleStyle = bubbleStyle,
+        accountProfile = account,
       )
     }
 
@@ -60,6 +91,26 @@ class UserPreferencesRepository(
 
   suspend fun setAlwaysAllowAgentChanges(enabled: Boolean) {
     dataStore.edit { it[KEY_ALWAYS_ALLOW_AGENT_CHANGES] = enabled }
+  }
+
+  suspend fun setAccentPreset(preset: UiAccentPreset) {
+    dataStore.edit { it[KEY_ACCENT_PRESET] = preset.name }
+  }
+
+  suspend fun setFontScale(scale: UiFontScale) {
+    dataStore.edit { it[KEY_FONT_SCALE] = scale.name }
+  }
+
+  suspend fun setChatBubbleStyle(style: ChatBubbleStyle) {
+    dataStore.edit { it[KEY_CHAT_BUBBLE_STYLE] = style.name }
+  }
+
+  suspend fun setAccountProfile(profile: AccountProfile) {
+    dataStore.edit {
+      it[KEY_ACCOUNT_USERNAME] = profile.username.trim().ifEmpty { "Operator" }
+      it[KEY_ACCOUNT_BIO] = profile.bio.trim()
+      it[KEY_ACCOUNT_AVATAR_PRESET] = profile.avatarPreset.coerceIn(0, 5)
+    }
   }
 
   companion object {
@@ -87,5 +138,11 @@ class UserPreferencesRepository(
     private val KEY_SANDBOX_WSS_URL = stringPreferencesKey("sandbox_wss_url")
     private val KEY_MARKET_TELEMETRY_ENABLED = booleanPreferencesKey("market_telemetry_enabled")
     private val KEY_ALWAYS_ALLOW_AGENT_CHANGES = booleanPreferencesKey("always_allow_agent_changes")
+    private val KEY_ACCENT_PRESET = stringPreferencesKey("ui_accent_preset")
+    private val KEY_FONT_SCALE = stringPreferencesKey("ui_font_scale")
+    private val KEY_CHAT_BUBBLE_STYLE = stringPreferencesKey("ui_chat_bubble_style")
+    private val KEY_ACCOUNT_USERNAME = stringPreferencesKey("account_username")
+    private val KEY_ACCOUNT_BIO = stringPreferencesKey("account_bio")
+    private val KEY_ACCOUNT_AVATAR_PRESET = intPreferencesKey("account_avatar_preset")
   }
 }

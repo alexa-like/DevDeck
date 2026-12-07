@@ -2,7 +2,9 @@ package com.example.ui.theme
 
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -12,9 +14,12 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import com.example.domain.model.UiAccentPreset
+import com.example.domain.model.UiFontScale
 
 @Immutable
 data class ShellExtendedColors(
@@ -117,13 +122,64 @@ private val ShellDarkColorScheme =
     onError = DarkInvertedText,
   )
 
+private fun applyAccentPreset(
+  base: ColorScheme,
+  darkTheme: Boolean,
+  preset: UiAccentPreset,
+): ColorScheme =
+  when (preset) {
+    UiAccentPreset.MONOCHROME -> base
+    UiAccentPreset.EMERALD ->
+      base.copy(
+        primary = if (darkTheme) Color(0xFF10B981) else Color(0xFF047857),
+        onPrimary = if (darkTheme) Color(0xFF052E16) else Color(0xFFFFFFFF),
+      )
+    UiAccentPreset.AZURE ->
+      base.copy(
+        primary = if (darkTheme) Color(0xFF60A5FA) else Color(0xFF1D4ED8),
+        onPrimary = if (darkTheme) Color(0xFF0B1F44) else Color(0xFFFFFFFF),
+      )
+    UiAccentPreset.AMBER ->
+      base.copy(
+        primary = if (darkTheme) Color(0xFFFBBF24) else Color(0xFFB45309),
+        onPrimary = if (darkTheme) Color(0xFF2B1700) else Color(0xFFFFFFFF),
+      )
+    UiAccentPreset.CORAL ->
+      base.copy(
+        primary = if (darkTheme) Color(0xFFFB7185) else Color(0xFFBE123C),
+        onPrimary = if (darkTheme) Color(0xFF3B0613) else Color(0xFFFFFFFF),
+      )
+  }
+
+private fun scaleTypography(base: Typography, scale: UiFontScale): Typography {
+  val m = scale.multiplier
+  if (m == 1.0f) return base
+  fun TextStyle.scaled() =
+    copy(fontSize = fontSize * m, lineHeight = lineHeight * m)
+  return base.copy(
+    headlineSmall = base.headlineSmall.scaled(),
+    titleMedium = base.titleMedium.scaled(),
+    titleSmall = base.titleSmall.scaled(),
+    bodyLarge = base.bodyLarge.scaled(),
+    bodyMedium = base.bodyMedium.scaled(),
+    bodySmall = base.bodySmall.scaled(),
+    labelLarge = base.labelLarge.scaled(),
+    labelMedium = base.labelMedium.scaled(),
+    labelSmall = base.labelSmall.scaled(),
+  )
+}
+
 @Composable
 fun ShellPilotTheme(
   darkTheme: Boolean = isSystemInDarkTheme(),
+  accentPreset: UiAccentPreset = UiAccentPreset.MONOCHROME,
+  fontScale: UiFontScale = UiFontScale.STANDARD,
   content: @Composable () -> Unit,
 ) {
-  val colorScheme = if (darkTheme) ShellDarkColorScheme else ShellLightColorScheme
+  val baseScheme = if (darkTheme) ShellDarkColorScheme else ShellLightColorScheme
+  val colorScheme = applyAccentPreset(baseScheme, darkTheme, accentPreset)
   val extendedColors = if (darkTheme) DarkExtendedColors else LightExtendedColors
+  val typography = scaleTypography(ShellPilotTypography, fontScale)
 
   val view = LocalView.current
   if (!view.isInEditMode) {
@@ -143,7 +199,7 @@ fun ShellPilotTheme(
   ) {
     MaterialTheme(
       colorScheme = colorScheme,
-      typography = ShellPilotTypography,
+      typography = typography,
       shapes = ShellPilotShapes,
       content = content,
     )

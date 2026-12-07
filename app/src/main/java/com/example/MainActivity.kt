@@ -27,7 +27,11 @@ class MainActivity : FragmentActivity() {
           ThemeMode.LIGHT -> false
         }
 
-      ShellPilotTheme(darkTheme = darkTheme) {
+      ShellPilotTheme(
+        darkTheme = darkTheme,
+        accentPreset = uiState.accentPreset,
+        fontScale = uiState.fontScale,
+      ) {
         MainScreen(
           uiState = uiState,
           onEvent = viewModel::onEvent,

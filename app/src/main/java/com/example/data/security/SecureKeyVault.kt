@@ -976,6 +976,8 @@ class SecureKeyVault(
     const val ALIAS_ANTHROPIC = "byok_anthropic_api_key"
     const val ALIAS_OPENAI = "byok_openai_api_key"
     const val ALIAS_GITHUB_PAT = "byok_github_pat"
+    const val ALIAS_GITLAB_PAT = "byok_gitlab_pat"
+    const val ALIAS_VERCEL_TOKEN = "byok_vercel_token"
     const val ALIAS_SANDBOX_WSS = "byok_sandbox_wss_bearer"
     const val DEFAULT_SANDBOX_PROVIDER_ID = "docker_local"
 
@@ -997,7 +999,7 @@ class SecureKeyVault(
       (PRECONFIGURED_PROVIDERS.map { it.keystoreAlias } +
         PRECONFIGURED_SANDBOX_PROVIDERS.map { it.keystoreAlias } +
         PRECONFIGURED_SANDBOX_PROVIDERS.mapNotNull { it.secondaryKeystoreAlias } +
-        listOf(ALIAS_GITHUB_PAT, ALIAS_SANDBOX_WSS))
+        listOf(ALIAS_GITHUB_PAT, ALIAS_GITLAB_PAT, ALIAS_VERCEL_TOKEN, ALIAS_SANDBOX_WSS))
         .toSet()
 
     private val SLOT_DEFINITIONS =

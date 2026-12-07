@@ -2,11 +2,15 @@ package com.example.presentation.shell
 
 import android.app.Activity
 import com.example.domain.agent.HitlDecision
+import com.example.domain.model.AccountProfile
 import com.example.domain.model.AgentLoopState
 import com.example.domain.model.AgentMessage
 import com.example.domain.model.AgentToolCall
 import com.example.domain.model.ApprovalStatus
+import com.example.domain.model.ChatBubbleStyle
 import com.example.domain.model.ChatModelSelection
+import com.example.domain.model.ExternalConnectorState
+import com.example.domain.model.ExternalConnectorType
 import com.example.domain.model.FileNode
 import com.example.domain.model.GitHubAuthState
 import com.example.domain.model.GitHubRepoSummary
@@ -16,11 +20,16 @@ import com.example.domain.model.LlmProviderType
 import com.example.domain.model.MarketTelemetrySnapshot
 import com.example.domain.model.ProjectContext
 import com.example.domain.model.ProviderKeySlot
+import com.example.domain.model.RecentChatSummary
 import com.example.domain.model.SandboxConnectionState
+import com.example.domain.model.SandboxUsageSnapshot
 import com.example.domain.model.SavedProviderConfig
 import com.example.domain.model.SavedSandboxProviderConfig
+import com.example.domain.model.SettingsSection
 import com.example.domain.model.TerminalLine
 import com.example.domain.model.ThemeMode
+import com.example.domain.model.UiAccentPreset
+import com.example.domain.model.UiFontScale
 import com.example.domain.model.WorkspaceFilePreview
 import com.example.domain.model.WorkspaceTab
 
@@ -78,6 +87,16 @@ data class MainUiState(
   val selectedKeySlot: ProviderKeySlot? = null,
   val isSessionAutoAllowEnabled: Boolean = false,
   val isAlwaysAllowEnabled: Boolean = false,
+  val isSettingsOpen: Boolean = false,
+  val activeSettingsSection: SettingsSection? = null,
+  val accentPreset: UiAccentPreset = UiAccentPreset.MONOCHROME,
+  val fontScale: UiFontScale = UiFontScale.STANDARD,
+  val chatBubbleStyle: ChatBubbleStyle = ChatBubbleStyle.CARD,
+  val accountProfile: AccountProfile = AccountProfile(),
+  val recentChats: List<RecentChatSummary> = emptyList(),
+  val sandboxUsage: SandboxUsageSnapshot? = null,
+  val externalConnectors: List<ExternalConnectorState> =
+    ExternalConnectorType.entries.map { ExternalConnectorState(type = it) },
 ) {
   val isAgentRunning: Boolean
     get() =
@@ -217,4 +236,20 @@ sealed interface MainUiEvent {
     val isDraft: Boolean = false,
   ) : MainUiEvent
   data class DraftPrWithAi(val headBranch: String, val baseBranch: String) : MainUiEvent
+  data class OpenSettings(val section: SettingsSection? = null) : MainUiEvent
+  data object CloseSettings : MainUiEvent
+  data class SelectSettingsSection(val section: SettingsSection?) : MainUiEvent
+  data class SetThemeMode(val mode: ThemeMode) : MainUiEvent
+  data class SetAccentPreset(val preset: UiAccentPreset) : MainUiEvent
+  data class SetFontScale(val scale: UiFontScale) : MainUiEvent
+  data class SetChatBubbleStyle(val style: ChatBubbleStyle) : MainUiEvent
+  data class UpdateAccountProfile(val profile: AccountProfile) : MainUiEvent
+  data object StartNewChat : MainUiEvent
+  data object DisconnectActiveSandbox : MainUiEvent
+  data object RefreshSandboxUsage : MainUiEvent
+  data class ConnectExternalTool(
+    val type: ExternalConnectorType,
+    val tokenInput: String,
+  ) : MainUiEvent
+  data class DisconnectExternalTool(val type: ExternalConnectorType) : MainUiEvent
 }

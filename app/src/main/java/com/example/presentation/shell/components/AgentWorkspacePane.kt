@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -60,6 +61,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +73,7 @@ import com.example.domain.model.AgentLoopState
 import com.example.domain.model.AgentMessage
 import com.example.domain.model.AgentToolCall
 import com.example.domain.model.ApprovalStatus
+import com.example.domain.model.ChatBubbleStyle
 import com.example.domain.model.ChatModelSelection
 import com.example.domain.model.LlmConfig
 import com.example.domain.model.SavedProviderConfig
@@ -103,6 +106,8 @@ fun AgentWorkspacePane(
   isSessionAutoAllowEnabled: Boolean = false,
   isAlwaysAllowEnabled: Boolean = false,
   onDisableAutoAllow: () -> Unit = {},
+  chatBubbleStyle: ChatBubbleStyle = ChatBubbleStyle.CARD,
+  onOpenSandboxSettings: () -> Unit = onOpenKeysVault,
   modifier: Modifier = Modifier,
 ) {
   var promptText by remember { mutableStateOf("") }
@@ -224,6 +229,7 @@ fun AgentWorkspacePane(
       items(messages, key = { it.id }) { message ->
         AgentMessageBlock(
           message = message,
+          chatBubbleStyle = chatBubbleStyle,
           onInspectToolCall = onInspectToolCall,
         )
       }
@@ -291,7 +297,7 @@ fun AgentWorkspacePane(
               sandboxProviders = sandboxProviders,
               activeSandboxProviderId = activeSandboxProviderId,
               onSelectSandbox = onSelectSandboxProvider,
-              onOpenManageSandboxes = onOpenKeysVault,
+              onOpenManageSandboxes = onOpenSandboxSettings,
             )
           }
         }
@@ -835,11 +841,46 @@ private fun AgentStatusHeader(
 @Composable
 private fun AgentMessageBlock(
   message: AgentMessage,
+  chatBubbleStyle: ChatBubbleStyle = ChatBubbleStyle.CARD,
   onInspectToolCall: (AgentToolCall) -> Unit,
 ) {
+  val bubbleShape =
+    when (chatBubbleStyle) {
+      ChatBubbleStyle.CARD -> MaterialTheme.shapes.small
+      ChatBubbleStyle.COMPACT -> MaterialTheme.shapes.extraSmall
+      ChatBubbleStyle.BUBBLE ->
+        RoundedCornerShape(
+          topStart = if (message.isAgent) 4.dp else 16.dp,
+          topEnd = if (message.isAgent) 16.dp else 4.dp,
+          bottomStart = 16.dp,
+          bottomEnd = 16.dp,
+        )
+    }
+  val containerColor =
+    when (chatBubbleStyle) {
+      ChatBubbleStyle.CARD ->
+        if (message.isAgent) MaterialTheme.colorScheme.surface else ShellTheme.colors.surfaceSubtle
+      ChatBubbleStyle.COMPACT ->
+        if (message.isAgent) Color.Transparent else ShellTheme.colors.surfaceSubtle
+      ChatBubbleStyle.BUBBLE ->
+        if (message.isAgent) ShellTheme.colors.surfaceSubtle
+        else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+    }
+  val borderStroke =
+    when (chatBubbleStyle) {
+      ChatBubbleStyle.CARD -> BorderStroke(1.dp, ShellTheme.colors.border)
+      ChatBubbleStyle.COMPACT -> null
+      ChatBubbleStyle.BUBBLE ->
+        BorderStroke(
+          1.dp,
+          if (message.isAgent) ShellTheme.colors.border
+          else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+        )
+    }
+
   Column(
     modifier = Modifier.fillMaxWidth(),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
+    verticalArrangement = Arrangement.spacedBy(if (chatBubbleStyle == ChatBubbleStyle.COMPACT) 4.dp else 8.dp),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
@@ -861,17 +902,15 @@ private fun AgentMessageBlock(
     }
 
     Surface(
-      shape = MaterialTheme.shapes.small,
-      color =
-        if (message.isAgent) MaterialTheme.colorScheme.surface
-        else ShellTheme.colors.surfaceSubtle,
-      border = BorderStroke(1.dp, ShellTheme.colors.border),
+      shape = bubbleShape,
+      color = containerColor,
+      border = borderStroke,
       tonalElevation = 0.dp,
       shadowElevation = 0.dp,
       modifier = Modifier.fillMaxWidth(),
     ) {
       Column(
-        modifier = Modifier.padding(14.dp),
+        modifier = Modifier.padding(if (chatBubbleStyle == ChatBubbleStyle.COMPACT) 10.dp else 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         SelectionContainer {

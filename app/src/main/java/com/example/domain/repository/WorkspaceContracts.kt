@@ -186,6 +186,7 @@ interface SandboxTransport {
   fun clearTerminal()
   fun currentEndpointUrl(): String? = null
   fun setActiveSandboxProvider(provider: SavedSandboxProviderConfig?) {}
+  fun currentSessionStats(): Pair<Int, Long> = 0 to 0L
 }
 
 /**

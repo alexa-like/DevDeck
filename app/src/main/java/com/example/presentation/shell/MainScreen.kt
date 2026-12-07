@@ -26,23 +26,24 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
@@ -55,7 +56,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -66,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.ApprovalStatus
 import com.example.domain.model.MarketTelemetrySnapshot
+import com.example.domain.model.SettingsSection
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.WorkspaceTab
 import com.example.presentation.shell.components.AgentWorkspacePane
@@ -74,14 +78,16 @@ import com.example.presentation.shell.components.FileExplorerPane
 import com.example.presentation.shell.components.GitHubBranchPrSheet
 import com.example.presentation.shell.components.GitHubRepoPickerSheet
 import com.example.presentation.shell.components.KeySlotEditorSheet
-import com.example.presentation.shell.components.KeysVaultPane
 import com.example.presentation.shell.components.MarketTelemetrySheet
 import com.example.presentation.shell.components.ProjectSwitcherSheet
 import com.example.presentation.shell.components.SandboxConnectionSheet
+import com.example.presentation.shell.components.SettingsScreen
+import com.example.presentation.shell.components.SidebarDrawerContent
 import com.example.presentation.shell.components.TerminalPane
 import com.example.ui.theme.ShellCodeTextStyles
 import com.example.ui.theme.ShellTheme
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 @Composable
 fun MainScreen(
@@ -96,7 +102,14 @@ fun MainScreen(
       ThemeMode.LIGHT -> false
     }
 
-  BackHandler(enabled = uiState.activeTab != WorkspaceTab.AGENT) {
+  val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+  val scope = rememberCoroutineScope()
+
+  BackHandler(enabled = drawerState.isOpen && !uiState.isSettingsOpen) {
+    scope.launch { drawerState.close() }
+  }
+
+  BackHandler(enabled = !drawerState.isOpen && !uiState.isSettingsOpen && uiState.activeTab != WorkspaceTab.AGENT) {
     onEvent(MainUiEvent.SelectTab(WorkspaceTab.AGENT))
   }
 
@@ -112,270 +125,186 @@ fun MainScreen(
     }
   }
 
-  BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-    val isWideLayout = maxWidth >= 600.dp
+  ModalNavigationDrawer(
+    drawerState = drawerState,
+    gesturesEnabled = !uiState.isSettingsOpen,
+    drawerContent = {
+      SidebarDrawerContent(
+        recentChats = uiState.recentChats,
+        activeProjectId = uiState.activeProject.id,
+        accountProfile = uiState.accountProfile,
+        onSelectChat = { projectId ->
+          val target = uiState.projects.firstOrNull { it.id == projectId }
+          if (target != null) {
+            onEvent(MainUiEvent.SelectProject(target))
+            onEvent(MainUiEvent.SelectTab(WorkspaceTab.AGENT))
+          }
+          scope.launch { drawerState.close() }
+        },
+        onStartNewChat = {
+          onEvent(MainUiEvent.StartNewChat)
+          scope.launch { drawerState.close() }
+        },
+        onOpenSettings = {
+          scope.launch { drawerState.close() }
+          onEvent(MainUiEvent.OpenSettings(null))
+        },
+        onCloseDrawer = { scope.launch { drawerState.close() } },
+      )
+    },
+    modifier = modifier.fillMaxSize(),
+  ) {
+    if (uiState.isSettingsOpen) {
+      SettingsScreen(
+        uiState = uiState,
+        onEvent = onEvent,
+      )
+    } else {
+      BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isWideLayout = maxWidth >= 600.dp
 
-    Scaffold(
-      modifier = Modifier.fillMaxSize(),
-      containerColor = MaterialTheme.colorScheme.background,
-      contentColor = MaterialTheme.colorScheme.onBackground,
-      contentWindowInsets = WindowInsets(0, 0, 0, 0),
-      topBar = {
-        ShellTopBar(
-          uiState = uiState,
-          isDarkActive = isDarkActive,
-          onOpenProjectSwitcher = { onEvent(MainUiEvent.SetProjectSwitcherOpen(true)) },
-          onToggleTheme = { onEvent(MainUiEvent.ToggleTheme(currentlyDark = isDarkActive)) },
-          onOpenMarketSheet = { onEvent(MainUiEvent.SetMarketSheetOpen(true)) },
-          onOpenPendingApproval = openFirstPendingApproval,
-          onOpenBranchPrSheet = { onEvent(MainUiEvent.SetBranchPrSheetOpen(true)) },
-        )
-      },
-      bottomBar = {
-        if (!isWideLayout) {
-          ShellBottomBar(
-            activeTab = uiState.activeTab,
-            onSelectTab = { onEvent(MainUiEvent.SelectTab(it)) },
-          )
-        }
-      },
-    ) { innerPadding ->
-      Row(
-        modifier =
-          Modifier.fillMaxSize()
-            .padding(innerPadding)
-            .then(if (isWideLayout) Modifier.navigationBarsPadding() else Modifier),
-      ) {
-        if (isWideLayout) {
-          ShellNavigationRail(
-            activeTab = uiState.activeTab,
-            onSelectTab = { onEvent(MainUiEvent.SelectTab(it)) },
-          )
-          VerticalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-        }
-
-        Box(
-          modifier = Modifier.weight(1f).fillMaxSize(),
-          contentAlignment = Alignment.TopCenter,
-        ) {
-          Box(
+        Scaffold(
+          modifier = Modifier.fillMaxSize(),
+          containerColor = MaterialTheme.colorScheme.background,
+          contentColor = MaterialTheme.colorScheme.onBackground,
+          contentWindowInsets = WindowInsets(0, 0, 0, 0),
+          topBar = {
+            ShellTopBar(
+              uiState = uiState,
+              isDarkActive = isDarkActive,
+              onOpenDrawer = { scope.launch { drawerState.open() } },
+              onOpenProjectSwitcher = { onEvent(MainUiEvent.SetProjectSwitcherOpen(true)) },
+              onToggleTheme = { onEvent(MainUiEvent.ToggleTheme(currentlyDark = isDarkActive)) },
+              onOpenMarketSheet = { onEvent(MainUiEvent.SetMarketSheetOpen(true)) },
+              onOpenPendingApproval = openFirstPendingApproval,
+              onOpenBranchPrSheet = { onEvent(MainUiEvent.SetBranchPrSheetOpen(true)) },
+            )
+          },
+          bottomBar = {
+            if (!isWideLayout) {
+              ShellBottomBar(
+                activeTab = uiState.activeTab,
+                onSelectTab = { onEvent(MainUiEvent.SelectTab(it)) },
+              )
+            }
+          },
+        ) { innerPadding ->
+          Row(
             modifier =
               Modifier.fillMaxSize()
-                .widthIn(max = if (isWideLayout) 1040.dp else 760.dp),
+                .padding(innerPadding)
+                .then(if (isWideLayout) Modifier.navigationBarsPadding() else Modifier),
           ) {
-            Crossfade(
-              targetState = uiState.activeTab,
-              animationSpec = tween(durationMillis = 160),
-              label = "workspace_tab_transition",
-            ) { tab ->
-              when (tab) {
-                WorkspaceTab.AGENT ->
-                  AgentWorkspacePane(
-                    loopState = uiState.loopState,
-                    isAgentRunning = uiState.isAgentRunning,
-                    messages = uiState.messages,
-                    pendingApprovalCount = uiState.pendingApprovalCount,
-                    llmConfig = uiState.llmConfig,
-                    providerConfigs = uiState.providerConfigs,
-                    chatModelSelection = uiState.chatModelSelection,
-                    isActiveLlmConfigured = uiState.isActiveLlmConfigured,
-                    onSubmitPrompt = { prompt -> onEvent(MainUiEvent.SubmitAgentPrompt(prompt)) },
-                    onAbortAgent = { onEvent(MainUiEvent.AbortAgent) },
-                    onClearChat = { onEvent(MainUiEvent.ClearConversation) },
-                    onOpenKeysVault = { onEvent(MainUiEvent.SelectTab(WorkspaceTab.KEYS)) },
-                    onInspectToolCall = { toolCall ->
-                      onEvent(MainUiEvent.OpenToolApproval(toolCall))
-                    },
-                    onInspectPendingHitl = openFirstPendingApproval,
-                    onSelectChatModel = { selection ->
-                      onEvent(MainUiEvent.SelectChatModel(selection))
-                    },
-                    sandboxProviders = uiState.sandboxProviders,
-                    activeSandboxProviderId = uiState.activeSandboxProviderId,
-                    onSelectSandboxProvider = { providerId ->
-                      onEvent(MainUiEvent.ActivateSandboxProvider(providerId))
-                    },
-                    isSessionAutoAllowEnabled = uiState.isSessionAutoAllowEnabled,
-                    isAlwaysAllowEnabled = uiState.isAlwaysAllowEnabled,
-                    onDisableAutoAllow = {
-                      if (uiState.isSessionAutoAllowEnabled) {
-                        onEvent(MainUiEvent.SetSessionAutoAllow(false))
-                      }
-                      if (uiState.isAlwaysAllowEnabled) {
-                        onEvent(MainUiEvent.SetAlwaysAllow(false))
-                      }
-                    },
-                  )
-
-            WorkspaceTab.FILES ->
-              FileExplorerPane(
-                project = uiState.activeProject,
-                nodes = uiState.fileNodes,
-                expandedDirectories = uiState.expandedDirectories,
-                selectedPreview = uiState.selectedFilePreview,
-                fileActionError = uiState.fileActionError,
-                onToggleDirectory = { path -> onEvent(MainUiEvent.ToggleDirectory(path)) },
-                onSelectFile = { node -> onEvent(MainUiEvent.OpenFilePreview(node)) },
-                onClosePreview = { onEvent(MainUiEvent.CloseFilePreview) },
-                onCreateFile = { path, content ->
-                  onEvent(MainUiEvent.CreateWorkspaceFile(path, content))
-                },
-                onSaveFile = { path, content ->
-                  onEvent(MainUiEvent.SaveWorkspaceFile(path, content))
-                },
-                onCreateDir = { path -> onEvent(MainUiEvent.CreateWorkspaceDir(path)) },
-                onDeleteFile = { path -> onEvent(MainUiEvent.DeleteWorkspaceFile(path)) },
-                onClearError = { onEvent(MainUiEvent.ClearFileActionError) },
+            if (isWideLayout) {
+              ShellNavigationRail(
+                activeTab = uiState.activeTab,
+                onSelectTab = { onEvent(MainUiEvent.SelectTab(it)) },
               )
+              VerticalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+            }
 
-            WorkspaceTab.TERMINAL ->
-              TerminalPane(
-                project = uiState.activeProject,
-                connectionState = uiState.sandboxConnectionState,
-                lastExitCode = uiState.lastExitCode,
-                commandHistory = uiState.commandHistory,
-                isCommandRunning = uiState.isTerminalCommandRunning,
-                lines = uiState.terminalLines,
-                onRunCommand = { cmd -> onEvent(MainUiEvent.RunTerminalCommand(cmd)) },
-                onSendInterrupt = { onEvent(MainUiEvent.SendTerminalInterrupt) },
-                onClearTerminal = { onEvent(MainUiEvent.ClearTerminal) },
-                onOpenSandboxConfig = { onEvent(MainUiEvent.SetSandboxConfigOpen(true)) },
-              )
+            Box(
+              modifier = Modifier.weight(1f).fillMaxSize(),
+              contentAlignment = Alignment.TopCenter,
+            ) {
+              Box(
+                modifier =
+                  Modifier.fillMaxSize()
+                    .widthIn(max = if (isWideLayout) 1040.dp else 760.dp),
+              ) {
+                Crossfade(
+                  targetState = uiState.activeTab,
+                  animationSpec = tween(durationMillis = 160),
+                  label = "workspace_tab_transition",
+                ) { tab ->
+                  when (tab) {
+                    WorkspaceTab.AGENT ->
+                      AgentWorkspacePane(
+                        loopState = uiState.loopState,
+                        isAgentRunning = uiState.isAgentRunning,
+                        messages = uiState.messages,
+                        pendingApprovalCount = uiState.pendingApprovalCount,
+                        llmConfig = uiState.llmConfig,
+                        providerConfigs = uiState.providerConfigs,
+                        chatModelSelection = uiState.chatModelSelection,
+                        isActiveLlmConfigured = uiState.isActiveLlmConfigured,
+                        onSubmitPrompt = { prompt -> onEvent(MainUiEvent.SubmitAgentPrompt(prompt)) },
+                        onAbortAgent = { onEvent(MainUiEvent.AbortAgent) },
+                        onClearChat = { onEvent(MainUiEvent.ClearConversation) },
+                        onOpenKeysVault = {
+                          onEvent(MainUiEvent.OpenSettings(SettingsSection.PROVIDERS))
+                        },
+                        onInspectToolCall = { toolCall ->
+                          onEvent(MainUiEvent.OpenToolApproval(toolCall))
+                        },
+                        onInspectPendingHitl = openFirstPendingApproval,
+                        onSelectChatModel = { selection ->
+                          onEvent(MainUiEvent.SelectChatModel(selection))
+                        },
+                        sandboxProviders = uiState.sandboxProviders,
+                        activeSandboxProviderId = uiState.activeSandboxProviderId,
+                        onSelectSandboxProvider = { providerId ->
+                          onEvent(MainUiEvent.ActivateSandboxProvider(providerId))
+                        },
+                        isSessionAutoAllowEnabled = uiState.isSessionAutoAllowEnabled,
+                        isAlwaysAllowEnabled = uiState.isAlwaysAllowEnabled,
+                        onDisableAutoAllow = {
+                          if (uiState.isSessionAutoAllowEnabled) {
+                            onEvent(MainUiEvent.SetSessionAutoAllow(false))
+                          }
+                          if (uiState.isAlwaysAllowEnabled) {
+                            onEvent(MainUiEvent.SetAlwaysAllow(false))
+                          }
+                        },
+                        chatBubbleStyle = uiState.chatBubbleStyle,
+                        onOpenSandboxSettings = {
+                          onEvent(MainUiEvent.OpenSettings(SettingsSection.SANDBOX))
+                        },
+                      )
 
-            WorkspaceTab.KEYS ->
-              KeysVaultPane(
-                keySlots = uiState.keySlots,
-                providerConfigs = uiState.providerConfigs,
-                selectedProviderIdForConfig = uiState.selectedProviderIdForConfig,
-                isTestingProviderKey = uiState.isTestingProviderKey,
-                keyValidationMessage = uiState.keyValidationMessage,
-                keyValidationSuccess = uiState.keyValidationSuccess,
-                isFetchingModels = uiState.isFetchingModels,
-                testingModelIds = uiState.testingModelIds,
-                isBiometricLockEnabled = uiState.isBiometricLockEnabled,
-                isVaultUnlocked = uiState.isVaultUnlocked,
-                isMarketTelemetryEnabled = uiState.isMarketTelemetryEnabled,
-                vaultStatusMessage = uiState.vaultStatusMessage,
-                gitHubAuthState = uiState.gitHubAuthState,
-                gitSyncState = uiState.gitSyncState,
-                onSelectSlot = { slot -> onEvent(MainUiEvent.SelectKeySlot(slot)) },
-                onSelectConfigProvider = { providerId ->
-                  onEvent(MainUiEvent.SelectConfigProvider(providerId))
-                },
-                onTestProviderKey = { protocol, baseUrl, apiKeyInput, existingAlias, fallbackModel ->
-                  onEvent(
-                    MainUiEvent.TestProviderKey(
-                      protocol = protocol,
-                      baseUrl = baseUrl,
-                      apiKeyInput = apiKeyInput,
-                      existingAlias = existingAlias,
-                      fallbackModel = fallbackModel,
-                    )
-                  )
-                },
-                onSavePreconfiguredKey = { providerId, apiKey ->
-                  onEvent(MainUiEvent.SaveProviderKey(providerId, apiKey))
-                },
-                onSaveCustomProvider = { providerId, name, baseUrl, protocol, apiKey ->
-                  onEvent(
-                    MainUiEvent.SaveCustomProvider(
-                      providerId = providerId,
-                      displayName = name,
-                      baseUrl = baseUrl,
-                      protocol = protocol,
-                      apiKey = apiKey,
-                    )
-                  )
-                },
-                onRevokeProviderKey = { alias -> onEvent(MainUiEvent.RevokeByokKey(alias)) },
-                onDeleteCustomProvider = { providerId ->
-                  onEvent(MainUiEvent.DeleteCustomProvider(providerId))
-                },
-                onFetchModels = { providerId ->
-                  onEvent(MainUiEvent.FetchProviderModels(providerId))
-                },
-                onTestSingleModel = { providerId, modelId ->
-                  onEvent(MainUiEvent.TestSingleModel(providerId, modelId))
-                },
-                onSaveEnabledModels = { providerId, enabledModelIds ->
-                  onEvent(MainUiEvent.SaveProviderEnabledModels(providerId, enabledModelIds))
-                },
-                onSetBiometricLockEnabled = { enabled ->
-                  onEvent(MainUiEvent.SetBiometricLockEnabled(enabled))
-                },
-                onSetVaultUnlocked = { unlocked ->
-                  onEvent(MainUiEvent.SetVaultUnlocked(unlocked))
-                },
-                onSetMarketTelemetryEnabled = { enabled ->
-                  onEvent(MainUiEvent.SetMarketTelemetryEnabled(enabled))
-                },
-                onClearStatusMessage = { onEvent(MainUiEvent.SetVaultStatusMessage(null)) },
-                onVaultStatusMessage = { msg -> onEvent(MainUiEvent.SetVaultStatusMessage(msg)) },
-                onSignInGitHub = { activity -> onEvent(MainUiEvent.SignInWithGitHub(activity)) },
-                onSignOutGitHub = { onEvent(MainUiEvent.SignOutGitHub) },
-                onOpenRepoPicker = { onEvent(MainUiEvent.SetGitRepoSheetOpen(true)) },
-                onRequestGitPush = { commitMessage ->
-                  onEvent(MainUiEvent.RequestGitPushApproval(commitMessage))
-                },
-                onOpenBranchPrSheet = { onEvent(MainUiEvent.SetBranchPrSheetOpen(true)) },
-                isAlwaysAllowEnabled = uiState.isAlwaysAllowEnabled,
-                onSetAlwaysAllow = { enabled -> onEvent(MainUiEvent.SetAlwaysAllow(enabled)) },
-                sandboxProviders = uiState.sandboxProviders,
-                activeSandboxProviderId = uiState.activeSandboxProviderId,
-                selectedSandboxProviderId = uiState.selectedSandboxProviderIdForConfig,
-                isTestingSandboxConnection = uiState.isTestingSandboxConnection,
-                sandboxValidationMessage = uiState.sandboxValidationMessage,
-                sandboxValidationSuccess = uiState.sandboxValidationSuccess,
-                onSelectSandboxConfigProvider = { providerId ->
-                  onEvent(MainUiEvent.SelectSandboxConfigProvider(providerId))
-                },
-                onTestSandboxConnection = { providerId, primaryKey, secondaryKey, customName, customUrl ->
-                  onEvent(
-                    MainUiEvent.TestSandboxProviderConnection(
-                      providerId = providerId,
-                      primaryKeyInput = primaryKey,
-                      secondaryKeyInput = secondaryKey,
-                      customName = customName,
-                      customBaseUrl = customUrl,
-                    )
-                  )
-                },
-                onSaveAndActivatePreconfiguredSandbox = { providerId, primaryKey, secondaryKey ->
-                  onEvent(
-                    MainUiEvent.SaveAndActivatePreconfiguredSandbox(
-                      providerId = providerId,
-                      primaryKey = primaryKey,
-                      secondaryKey = secondaryKey,
-                    )
-                  )
-                },
-                onSaveAndActivateCustomSandbox = { providerId, name, baseUrl, apiKey ->
-                  onEvent(
-                    MainUiEvent.SaveAndActivateCustomSandbox(
-                      providerId = providerId,
-                      displayName = name,
-                      baseUrl = baseUrl,
-                      apiKey = apiKey,
-                    )
-                  )
-                },
-                onActivateSandboxProvider = { providerId ->
-                  onEvent(MainUiEvent.ActivateSandboxProvider(providerId))
-                },
-                onRevokeSandboxKey = { provider ->
-                  onEvent(MainUiEvent.RevokeSandboxProviderKey(provider))
-                },
-                onDeleteCustomSandbox = { providerId ->
-                  onEvent(MainUiEvent.DeleteCustomSandboxProvider(providerId))
-                },
-              )
+                    WorkspaceTab.FILES ->
+                      FileExplorerPane(
+                        project = uiState.activeProject,
+                        nodes = uiState.fileNodes,
+                        expandedDirectories = uiState.expandedDirectories,
+                        selectedPreview = uiState.selectedFilePreview,
+                        fileActionError = uiState.fileActionError,
+                        onToggleDirectory = { path -> onEvent(MainUiEvent.ToggleDirectory(path)) },
+                        onSelectFile = { node -> onEvent(MainUiEvent.OpenFilePreview(node)) },
+                        onClosePreview = { onEvent(MainUiEvent.CloseFilePreview) },
+                        onCreateFile = { path, content ->
+                          onEvent(MainUiEvent.CreateWorkspaceFile(path, content))
+                        },
+                        onSaveFile = { path, content ->
+                          onEvent(MainUiEvent.SaveWorkspaceFile(path, content))
+                        },
+                        onCreateDir = { path -> onEvent(MainUiEvent.CreateWorkspaceDir(path)) },
+                        onDeleteFile = { path -> onEvent(MainUiEvent.DeleteWorkspaceFile(path)) },
+                        onClearError = { onEvent(MainUiEvent.ClearFileActionError) },
+                      )
+
+                    WorkspaceTab.TERMINAL ->
+                      TerminalPane(
+                        project = uiState.activeProject,
+                        connectionState = uiState.sandboxConnectionState,
+                        lastExitCode = uiState.lastExitCode,
+                        commandHistory = uiState.commandHistory,
+                        isCommandRunning = uiState.isTerminalCommandRunning,
+                        lines = uiState.terminalLines,
+                        onRunCommand = { cmd -> onEvent(MainUiEvent.RunTerminalCommand(cmd)) },
+                        onSendInterrupt = { onEvent(MainUiEvent.SendTerminalInterrupt) },
+                        onClearTerminal = { onEvent(MainUiEvent.ClearTerminal) },
+                        onOpenSandboxConfig = { onEvent(MainUiEvent.SetSandboxConfigOpen(true)) },
+                      )
+                  }
+                }
+              }
             }
           }
         }
       }
     }
   }
-}
 
   if (uiState.isProjectSwitcherOpen) {
     ProjectSwitcherSheet(
@@ -473,6 +402,7 @@ fun MainScreen(
 private fun ShellTopBar(
   uiState: MainUiState,
   isDarkActive: Boolean,
+  onOpenDrawer: () -> Unit,
   onOpenProjectSwitcher: () -> Unit,
   onToggleTheme: () -> Unit,
   onOpenMarketSheet: () -> Unit,
@@ -490,49 +420,67 @@ private fun ShellTopBar(
         modifier =
           Modifier.fillMaxWidth()
             .heightIn(min = 56.dp)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Surface(
-          shape = MaterialTheme.shapes.small,
-          color = ShellTheme.colors.surfaceSubtle,
-          border = BorderStroke(1.dp, ShellTheme.colors.border),
-          tonalElevation = 0.dp,
-          shadowElevation = 0.dp,
-          modifier =
-            Modifier.weight(1f, fill = false)
-              .minimumInteractiveComponentSize()
-              .testTag("project_switcher_button")
-              .clickable(onClick = onOpenProjectSwitcher),
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          modifier = Modifier.weight(1f),
         ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+          IconButton(
+            onClick = onOpenDrawer,
+            modifier =
+              Modifier.minimumInteractiveComponentSize().testTag("sidebar_menu_button"),
           ) {
-            Column(modifier = Modifier.weight(1f, fill = false)) {
-              Text(
-                text = uiState.activeProject.name,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(
-                text = uiState.activeProject.branch,
-                style = ShellCodeTextStyles.toolBadge,
-                color = ShellTheme.colors.secondaryText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Icon(
+              imageVector = Icons.Outlined.Menu,
+              contentDescription = stringResource(R.string.cd_open_drawer),
+              tint = MaterialTheme.colorScheme.onSurface,
+            )
+          }
+
+          Surface(
+            shape = MaterialTheme.shapes.small,
+            color = ShellTheme.colors.surfaceSubtle,
+            border = BorderStroke(1.dp, ShellTheme.colors.border),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier =
+              Modifier.weight(1f, fill = false)
+                .minimumInteractiveComponentSize()
+                .testTag("project_switcher_button")
+                .clickable(onClick = onOpenProjectSwitcher),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f, fill = false)) {
+                Text(
+                  text = uiState.activeProject.name,
+                  style = MaterialTheme.typography.titleMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = uiState.activeProject.branch,
+                  style = ShellCodeTextStyles.toolBadge,
+                  color = ShellTheme.colors.secondaryText,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              Spacer(modifier = Modifier.width(6.dp))
+              Icon(
+                imageVector = Icons.Outlined.KeyboardArrowDown,
+                contentDescription = stringResource(R.string.cd_switch_project),
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(18.dp),
               )
             }
-            Spacer(modifier = Modifier.width(6.dp))
-            Icon(
-              imageVector = Icons.Outlined.KeyboardArrowDown,
-              contentDescription = stringResource(R.string.cd_switch_project),
-              tint = MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.size(18.dp),
-            )
           }
         }
 
@@ -690,7 +638,6 @@ private fun ShellBottomBar(
             WorkspaceTab.FILES -> if (selected) Icons.Filled.Folder else Icons.Outlined.Folder
             WorkspaceTab.TERMINAL ->
               if (selected) Icons.Filled.Terminal else Icons.Outlined.Terminal
-            WorkspaceTab.KEYS -> if (selected) Icons.Filled.Key else Icons.Outlined.Key
           }
         NavigationBarItem(
           selected = selected,
@@ -743,7 +690,6 @@ private fun ShellNavigationRail(
           WorkspaceTab.FILES -> if (selected) Icons.Filled.Folder else Icons.Outlined.Folder
           WorkspaceTab.TERMINAL ->
             if (selected) Icons.Filled.Terminal else Icons.Outlined.Terminal
-          WorkspaceTab.KEYS -> if (selected) Icons.Filled.Key else Icons.Outlined.Key
         }
       NavigationRailItem(
         selected = selected,
