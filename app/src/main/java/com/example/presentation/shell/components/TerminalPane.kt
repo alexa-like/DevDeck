@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -78,6 +79,9 @@ fun TerminalPane(
   onSendInterrupt: () -> Unit,
   onClearTerminal: () -> Unit,
   onOpenSandboxConfig: () -> Unit,
+  isPtyActive: Boolean = false,
+  onSendRawInput: (String) -> Unit = {},
+  onTogglePtySession: () -> Unit = {},
   prootEnvironment: ProotEnvironmentSnapshot = ProotEnvironmentSnapshot(),
   prootSetupProgress: ProotSetupProgress = ProotSetupProgress(),
   prootDiagnosticReport: ProotDiagnosticReport = ProotDiagnosticReport(),
@@ -93,6 +97,7 @@ fun TerminalPane(
   }
   var commandText by remember { mutableStateOf("") }
   var historyIndex by remember(commandHistory.size) { mutableIntStateOf(-1) }
+  var isCtrlSticky by remember { mutableStateOf(false) }
   val listState = rememberLazyListState()
   val isDark = ShellTheme.isDark
   val clipboardManager = LocalClipboardManager.current
@@ -152,7 +157,8 @@ fun TerminalPane(
               Text(
                 text =
                   when {
-                    prootEnvironment.isCliProvisioned &&
+                    isPtyActive -> "PTY · UBUNTU"
+                    prootEnvironment.isRootfsReady &&
                       connectionState == SandboxConnectionState.SIMULATED -> "PROOT · UBUNTU"
                     connectionState == SandboxConnectionState.CONNECTED -> "WSS · CONNECTED"
                     connectionState == SandboxConnectionState.SIMULATED -> "SIMULATED · DRY-RUN"
@@ -162,7 +168,8 @@ fun TerminalPane(
                 style = ShellCodeTextStyles.toolBadge,
                 color =
                   when {
-                    prootEnvironment.isCliProvisioned &&
+                    isPtyActive -> ShellTheme.colors.diffAddedText
+                    prootEnvironment.isRootfsReady &&
                       connectionState == SandboxConnectionState.SIMULATED ->
                       ShellTheme.colors.diffAddedText
                     connectionState == SandboxConnectionState.CONNECTED ->
@@ -292,94 +299,64 @@ fun TerminalPane(
         modifier = Modifier.weight(1f).fillMaxWidth(),
       )
     } else {
-      SelectionContainer(modifier = Modifier.weight(1f).fillMaxWidth()) {
-        LazyColumn(
-          state = listState,
-          modifier =
-            Modifier.fillMaxSize()
-              .horizontalScroll(rememberScrollState())
-              .testTag("terminal_output_list"),
-          contentPadding = PaddingValues(12.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          items(lines, key = { it.id }, contentType = { "terminal_line" }) { line ->
-            val defaultColor =
-              when (line.kind) {
-                TerminalStreamKind.SYSTEM -> ShellTheme.colors.secondaryText
-                TerminalStreamKind.COMMAND -> MaterialTheme.colorScheme.onSurface
-                TerminalStreamKind.STDOUT -> MaterialTheme.colorScheme.onSurface
-                TerminalStreamKind.STDERR -> ShellTheme.colors.dangerAccent
-              }
-            val parsed =
-              remember(line.id, line.text, isDark) {
-                AnsiParser.parse(line.text, isDarkTheme = isDark, defaultColor = defaultColor)
-              }
-            Text(
-              text = parsed,
-              style = ShellCodeTextStyles.terminalLine,
-            )
+      Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        SelectionContainer(modifier = Modifier.fillMaxSize()) {
+          LazyColumn(
+            state = listState,
+            modifier =
+              Modifier.fillMaxSize()
+                .horizontalScroll(rememberScrollState())
+                .testTag("terminal_output_list"),
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            items(lines, key = { it.id }, contentType = { "terminal_line" }) { line ->
+              val defaultColor =
+                when (line.kind) {
+                  TerminalStreamKind.SYSTEM -> ShellTheme.colors.secondaryText
+                  TerminalStreamKind.COMMAND -> MaterialTheme.colorScheme.onSurface
+                  TerminalStreamKind.STDOUT -> MaterialTheme.colorScheme.onSurface
+                  TerminalStreamKind.STDERR -> ShellTheme.colors.dangerAccent
+                }
+              val parsed =
+                remember(line.id, line.text, isDark) {
+                  AnsiParser.parse(line.text, isDarkTheme = isDark, defaultColor = defaultColor)
+                }
+              Text(
+                text = parsed,
+                style = ShellCodeTextStyles.terminalLine,
+              )
+            }
           }
         }
       }
     }
 
     HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-    Row(
-      modifier =
-        Modifier.fillMaxWidth()
-          .horizontalScroll(rememberScrollState())
-          .padding(horizontal = 12.dp, vertical = 6.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      listOf("ls", "git status", "npm test", "pwd").forEach { quickCmd ->
-        Surface(
-          shape = MaterialTheme.shapes.extraSmall,
-          color = ShellTheme.colors.surfaceSubtle,
-          border = BorderStroke(1.dp, ShellTheme.colors.border),
-          tonalElevation = 0.dp,
-          shadowElevation = 0.dp,
-          modifier = Modifier.clickable { onRunCommand(quickCmd) },
-        ) {
-          Text(
-            text = quickCmd,
-            style = ShellCodeTextStyles.codeSnippet,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-          )
-        }
-      }
-
-      if (isCommandRunning) {
-        Surface(
-          shape = MaterialTheme.shapes.extraSmall,
-          color = ShellTheme.colors.diffRemovedBg,
-          border = BorderStroke(1.dp, ShellTheme.colors.dangerAccent),
-          tonalElevation = 0.dp,
-          shadowElevation = 0.dp,
-          modifier =
-            Modifier.testTag("terminal_ctrl_c_button").clickable(onClick = onSendInterrupt),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.Cancel,
-              contentDescription = "Send Ctrl+C interrupt",
-              tint = ShellTheme.colors.dangerAccent,
-              modifier = Modifier.size(13.dp),
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-              text = "^C SIGINT",
-              style = ShellCodeTextStyles.toolBadge,
-              color = ShellTheme.colors.dangerAccent,
-            )
+    TerminalExtraKeysBar(
+      isPtyActive = isPtyActive,
+      isProotReady = prootEnvironment.isRootfsReady && prootEnvironment.hasProotBinary,
+      isCliProvisioned = prootEnvironment.isCliProvisioned,
+      isCommandRunning = isCommandRunning,
+      isCtrlSticky = isCtrlSticky,
+      onTogglePtySession = onTogglePtySession,
+      onToggleCtrlSticky = { isCtrlSticky = !isCtrlSticky },
+      onRunQuickCommand = onRunCommand,
+      onSendRawKey = { raw ->
+        if (isCtrlSticky && raw.length == 1) {
+          val ch = raw[0].lowercaseChar()
+          if (ch in 'a'..'z') {
+            onSendRawInput(((ch.code - 'a'.code) + 1).toChar().toString())
+          } else {
+            onSendRawInput(raw)
           }
+          isCtrlSticky = false
+        } else {
+          onSendRawInput(raw)
         }
-      }
-    }
+      },
+      onSendInterrupt = onSendInterrupt,
+    )
 
     HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
     Surface(
@@ -388,6 +365,27 @@ fun TerminalPane(
       shadowElevation = 0.dp,
       modifier = Modifier.fillMaxWidth(),
     ) {
+      val submitInput = {
+        val currentText = commandText
+        if (isPtyActive && isCtrlSticky && currentText.isNotEmpty()) {
+          val firstChar = currentText.trim().firstOrNull()?.lowercaseChar()
+          if (firstChar != null && firstChar in 'a'..'z') {
+            onSendRawInput(((firstChar.code - 'a'.code) + 1).toChar().toString())
+          } else {
+            onSendRawInput(currentText)
+          }
+          isCtrlSticky = false
+          commandText = ""
+          historyIndex = -1
+        } else if (currentText.isNotBlank()) {
+          onRunCommand(currentText)
+          commandText = ""
+          historyIndex = -1
+        } else if (isPtyActive) {
+          onSendRawInput("\n")
+        }
+      }
+
       Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -395,7 +393,9 @@ fun TerminalPane(
       ) {
         IconButton(
           onClick = {
-            if (commandHistory.isNotEmpty()) {
+            if (isPtyActive) {
+              onSendRawInput("\u001B[A")
+            } else if (commandHistory.isNotEmpty()) {
               val nextIdx =
                 if (historyIndex == -1) commandHistory.lastIndex
                 else (historyIndex - 1).coerceAtLeast(0)
@@ -403,21 +403,23 @@ fun TerminalPane(
               commandText = commandHistory[nextIdx]
             }
           },
-          enabled = commandHistory.isNotEmpty(),
+          enabled = isPtyActive || commandHistory.isNotEmpty(),
           modifier = Modifier.minimumInteractiveComponentSize().testTag("terminal_history_up"),
         ) {
           Icon(
             imageVector = Icons.Outlined.ArrowUpward,
             contentDescription = "Previous command",
             tint =
-              if (commandHistory.isNotEmpty()) MaterialTheme.colorScheme.onSurface
+              if (isPtyActive || commandHistory.isNotEmpty()) MaterialTheme.colorScheme.onSurface
               else ShellTheme.colors.secondaryText,
           )
         }
 
         IconButton(
           onClick = {
-            if (commandHistory.isNotEmpty() && historyIndex >= 0) {
+            if (isPtyActive) {
+              onSendRawInput("\u001B[B")
+            } else if (commandHistory.isNotEmpty() && historyIndex >= 0) {
               val nextIdx = historyIndex + 1
               if (nextIdx >= commandHistory.size) {
                 historyIndex = -1
@@ -428,24 +430,36 @@ fun TerminalPane(
               }
             }
           },
-          enabled = historyIndex >= 0,
+          enabled = isPtyActive || historyIndex >= 0,
           modifier = Modifier.minimumInteractiveComponentSize().testTag("terminal_history_down"),
         ) {
           Icon(
             imageVector = Icons.Outlined.ArrowDownward,
             contentDescription = "Next command",
             tint =
-              if (historyIndex >= 0) MaterialTheme.colorScheme.onSurface
+              if (isPtyActive || historyIndex >= 0) MaterialTheme.colorScheme.onSurface
               else ShellTheme.colors.secondaryText,
           )
         }
 
         OutlinedTextField(
           value = commandText,
-          onValueChange = { commandText = it },
+          onValueChange = { updated ->
+            if (isPtyActive && isCtrlSticky && updated.length > commandText.length) {
+              val typed = updated.last().lowercaseChar()
+              if (typed in 'a'..'z') {
+                onSendRawInput(((typed.code - 'a'.code) + 1).toChar().toString())
+                isCtrlSticky = false
+                return@OutlinedTextField
+              }
+            }
+            commandText = updated
+          },
           placeholder = {
             Text(
-              text = "${project.name}$ ",
+              text =
+                if (isPtyActive) "${project.name} (PTY stdin / Enter)$ "
+                else "${project.name}$ ",
               style = ShellCodeTextStyles.terminalLine,
               color = ShellTheme.colors.secondaryText,
               maxLines = 1,
@@ -465,35 +479,20 @@ fun TerminalPane(
               unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
             ),
           keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-          keyboardActions =
-            KeyboardActions(
-              onSend = {
-                if (commandText.isNotBlank()) {
-                  onRunCommand(commandText)
-                  commandText = ""
-                  historyIndex = -1
-                }
-              }
-            ),
+          keyboardActions = KeyboardActions(onSend = { submitInput() }),
           modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("terminal_command_input"),
         )
 
         IconButton(
-          onClick = {
-            if (commandText.isNotBlank()) {
-              onRunCommand(commandText)
-              commandText = ""
-              historyIndex = -1
-            }
-          },
-          enabled = commandText.isNotBlank(),
+          onClick = submitInput,
+          enabled = commandText.isNotBlank() || isPtyActive,
           modifier = Modifier.minimumInteractiveComponentSize().testTag("terminal_run_button"),
         ) {
           Icon(
             imageVector = Icons.AutoMirrored.Outlined.Send,
             contentDescription = "Execute command in sandbox",
             tint =
-              if (commandText.isNotBlank()) MaterialTheme.colorScheme.onSurface
+              if (commandText.isNotBlank() || isPtyActive) MaterialTheme.colorScheme.onSurface
               else ShellTheme.colors.secondaryText,
           )
         }

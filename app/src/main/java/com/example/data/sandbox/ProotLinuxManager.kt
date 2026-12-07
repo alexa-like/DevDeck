@@ -2,6 +2,7 @@ package com.example.data.sandbox
 
 import android.content.Context
 import android.os.Build
+import android.system.Os
 import android.util.Log
 import com.example.domain.model.CommandExecutionResult
 import com.example.domain.model.ProotDiagnosticReport
@@ -9,7 +10,12 @@ import com.example.domain.model.ProotEnvironmentSnapshot
 import com.example.domain.model.ProotSetupProgress
 import com.example.domain.model.SandboxConnectionState
 import java.io.File
+import java.io.OutputStream
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -77,28 +83,177 @@ class ProotLinuxManager(
     }
   }
 
-  private fun ensureProotRuntimeLibs() {
-    val libDir = nativeLibDir ?: return
-    val bridgeDir = prootLibDir ?: return
-    if (!bridgeDir.exists()) bridgeDir.mkdirs()
-    val tallocSrc = File(libDir, "libtalloc.so")
-    if (tallocSrc.exists()) {
-      val tallocSo2 = File(bridgeDir, "libtalloc.so.2")
-      if (!tallocSo2.exists()) {
-        runCatching { android.system.Os.symlink(tallocSrc.absolutePath, tallocSo2.absolutePath) }
-          .onFailure { tallocSrc.copyTo(tallocSo2, overwrite = true) }
+  internal fun deleteFileOrSymlink(file: File) {
+    runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Files.deleteIfExists(file.toPath())
       }
+    }
+    runCatching {
+      Os.remove(file.absolutePath)
+    }
+    runCatching {
+      file.delete()
     }
   }
 
-  fun isProotAvailable(): Boolean {
-    val bin = prootBin ?: return false
-    return bin.exists()
+  internal fun extractLibFromApk(libName: String, destinationFile: File): Boolean {
+    val apkPath = runCatching { context.applicationInfo?.sourceDir }.getOrNull() ?: return false
+    val apkFile = File(apkPath)
+    if (!apkFile.exists()) return false
+    return runCatching {
+      ZipFile(apkFile).use { zip ->
+        val abis =
+          (runCatching { Build.SUPPORTED_ABIS?.toList() }.getOrNull().orEmpty() +
+            listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+          ).distinct()
+        for (abi in abis) {
+          val entry = zip.getEntry("lib/$abi/$libName") ?: continue
+          deleteFileOrSymlink(destinationFile)
+          destinationFile.parentFile?.mkdirs()
+          zip.getInputStream(entry).use { input ->
+            destinationFile.outputStream().use { output ->
+              input.copyTo(output)
+            }
+          }
+          destinationFile.setReadable(true, false)
+          destinationFile.setExecutable(true, false)
+          return@use true
+        }
+        false
+      }
+    }.getOrDefault(false)
+  }
+
+  internal fun ensureProotRuntimeLibs(): Boolean {
+    val bridgeDir = prootLibDir ?: return false
+    if (!bridgeDir.exists()) bridgeDir.mkdirs()
+
+    return runCatching {
+      // 1. Prepare libtalloc.so and libtalloc.so.2
+      val tallocSrc = nativeLibDir?.let { File(it, "libtalloc.so") }
+      val tallocSo2 = File(bridgeDir, "libtalloc.so.2")
+      val tallocSo = File(bridgeDir, "libtalloc.so")
+
+      // Clean up broken symlinks or zero-byte corrupted files
+      if (tallocSo2.exists() && tallocSo2.length() == 0L) {
+        deleteFileOrSymlink(tallocSo2)
+      }
+      if (tallocSo.exists() && tallocSo.length() == 0L) {
+        deleteFileOrSymlink(tallocSo)
+      }
+
+      // If tallocSo2 is missing, broken symlink, or empty:
+      val needTallocSo2 = !tallocSo2.exists() || tallocSo2.length() == 0L
+      val needTallocSo = !tallocSo.exists() || tallocSo.length() == 0L
+
+      if (needTallocSo2 || needTallocSo) {
+        var copiedFromNative = false
+        if (tallocSrc != null && tallocSrc.exists() && tallocSrc.length() > 0L) {
+          if (needTallocSo2) {
+            deleteFileOrSymlink(tallocSo2)
+            tallocSrc.inputStream().use { input ->
+              tallocSo2.outputStream().use { output -> input.copyTo(output) }
+            }
+            tallocSo2.setReadable(true, false)
+            tallocSo2.setExecutable(true, false)
+          }
+          if (needTallocSo) {
+            deleteFileOrSymlink(tallocSo)
+            tallocSrc.inputStream().use { input ->
+              tallocSo.outputStream().use { output -> input.copyTo(output) }
+            }
+            tallocSo.setReadable(true, false)
+            tallocSo.setExecutable(true, false)
+          }
+          copiedFromNative = true
+        }
+
+        if (!copiedFromNative || !tallocSo2.exists() || tallocSo2.length() == 0L) {
+          if (!tallocSo2.exists() || tallocSo2.length() == 0L) {
+            extractLibFromApk("libtalloc.so", tallocSo2)
+          }
+          if (!tallocSo.exists() || tallocSo.length() == 0L) {
+            extractLibFromApk("libtalloc.so", tallocSo)
+          }
+        }
+      }
+
+      // 2. Prepare libandroid-shmem.so
+      val shmemDest = File(bridgeDir, "libandroid-shmem.so")
+      if (!shmemDest.exists() || shmemDest.length() == 0L) {
+        val shmemSrc = nativeLibDir?.let { File(it, "libandroid-shmem.so") }
+        if (shmemSrc != null && shmemSrc.exists() && shmemSrc.length() > 0L) {
+          deleteFileOrSymlink(shmemDest)
+          shmemSrc.inputStream().use { input ->
+            shmemDest.outputStream().use { output -> input.copyTo(output) }
+          }
+          shmemDest.setReadable(true, false)
+          shmemDest.setExecutable(true, false)
+        } else {
+          extractLibFromApk("libandroid-shmem.so", shmemDest)
+        }
+      }
+
+      // 3. Fallback for libproot.so and libproot-loader.so if missing in nativeLibraryDir
+      val primaryProot = prootBin
+      if (primaryProot == null || !primaryProot.exists() || primaryProot.length() == 0L) {
+        val prootBridge = File(bridgeDir, "libproot.so")
+        if (!prootBridge.exists() || prootBridge.length() == 0L) {
+          extractLibFromApk("libproot.so", prootBridge)
+        }
+      }
+
+      val primaryLoader = prootLoaderBin
+      if (primaryLoader == null || !primaryLoader.exists() || primaryLoader.length() == 0L) {
+        val loaderBridge = File(bridgeDir, "libproot-loader.so")
+        if (!loaderBridge.exists() || loaderBridge.length() == 0L) {
+          extractLibFromApk("libproot-loader.so", loaderBridge)
+        }
+      }
+
+      // Ensure proper permissions
+      tallocSo2.takeIf { it.exists() }?.let {
+        it.setReadable(true, false)
+        it.setExecutable(true, false)
+      }
+      tallocSo.takeIf { it.exists() }?.let {
+        it.setReadable(true, false)
+        it.setExecutable(true, false)
+      }
+
+      true
+    }.onFailure { err ->
+      Log.e(TAG, "Failed to ensure PRoot runtime libs in proot-lib", err)
+    }.getOrDefault(false)
+  }
+
+  fun resolvedProotBin(): File? {
+    val bin = prootBin?.takeIf { it.exists() && it.length() > 0L }
+    if (bin != null) return bin
+    val bridge = prootLibDir?.let { File(it, "libproot.so") }?.takeIf { it.exists() && it.length() > 0L }
+    if (bridge != null) return bridge
+    ensureProotRuntimeLibs()
+    return prootBin?.takeIf { it.exists() && it.length() > 0L }
+      ?: prootLibDir?.let { File(it, "libproot.so") }?.takeIf { it.exists() && it.length() > 0L }
+  }
+
+  fun isProotAvailable(): Boolean = resolvedProotBin() != null
+
+  fun resolvedProotLoaderPath(): String {
+    val loaderInNative = prootLoaderBin?.takeIf { it.exists() && it.length() > 0L }
+    if (loaderInNative != null) return loaderInNative.absolutePath
+    val loaderInBridge = prootLibDir?.let { File(it, "libproot-loader.so") }?.takeIf { it.exists() && it.length() > 0L }
+    if (loaderInBridge != null) return loaderInBridge.absolutePath
+    ensureProotRuntimeLibs()
+    return prootLoaderBin?.takeIf { it.exists() && it.length() > 0L }?.absolutePath
+      ?: prootLibDir?.let { File(it, "libproot-loader.so") }?.takeIf { it.exists() && it.length() > 0L }?.absolutePath
+      ?: "${nativeLibDir?.absolutePath.orEmpty()}/libproot-loader.so"
   }
 
   fun isLoaderAvailable(): Boolean {
-    val loader = prootLoaderBin ?: return false
-    return loader.exists()
+    val loaderPath = resolvedProotLoaderPath()
+    return File(loaderPath).exists() && File(loaderPath).length() > 0L
   }
 
   fun isRootfsReady(): Boolean {
@@ -109,16 +264,16 @@ class ProotLinuxManager(
 
   fun isReadyForExecution(): Boolean = isProotAvailable() && isRootfsReady()
 
-  fun resolvedProotLoaderPath(): String =
-    prootLoaderBin?.absolutePath ?: "${nativeLibDir?.absolutePath.orEmpty()}/libproot-loader.so"
-
   fun resolvedProotTmpDirPath(): String =
     cacheDir?.absolutePath ?: "${filesDir?.absolutePath ?: "/tmp"}/proot-tmp"
 
   fun refreshEnvironmentSnapshot(): ProotEnvironmentSnapshot {
     val rootfs = rootfsDir
     val isRootfsExtracted = isRootfsReady()
-    val isCliDone = rootfs != null && File(rootfs, CliProvisioner.MARKER_CLI_READY).exists()
+    val isCliDone =
+      rootfs != null &&
+        File(rootfs, CliProvisioner.MARKER_CLI_READY).exists() &&
+        !cliProvisioner.hasBrokenCliStub(rootfs)
     val abis =
       runCatching { Build.SUPPORTED_ABIS?.joinToString(", ").orEmpty() }
         .getOrDefault("arm64-v8a")
@@ -128,7 +283,7 @@ class ProotLinuxManager(
       ProotEnvironmentSnapshot(
         hasProotBinary = isProotAvailable(),
         hasProotLoaderBinary = isLoaderAvailable(),
-        prootBinaryPath = prootBin?.absolutePath ?: "nativeLibraryDir/libproot.so",
+        prootBinaryPath = resolvedProotBin()?.absolutePath ?: (prootBin?.absolutePath ?: "nativeLibraryDir/libproot.so"),
         prootLoaderPath = resolvedProotLoaderPath(),
         prootTmpDirPath = resolvedProotTmpDirPath(),
         rootfsDirPath = rootfs?.absolutePath ?: "filesDir/ubuntu-rootfs",
@@ -147,6 +302,7 @@ class ProotLinuxManager(
    * and installs AI coding CLIs (@anthropic-ai/claude-code, @openai/codex) inside PRoot.
    */
   suspend fun setupDevToolsAndAiClis(forceReinstall: Boolean = false): Result<Unit> {
+    ensureProotRuntimeLibs()
     val rootfs =
       rootfsDir
         ?: return Result.failure(IllegalStateException("App files directory unavailable."))
@@ -179,6 +335,7 @@ class ProotLinuxManager(
     command: String = ProotDiagnosticReport.DEFAULT_DIAGNOSTIC_COMMAND,
     onOutputLine: ((isStderr: Boolean, line: String) -> Unit)? = null,
   ): Result<CommandExecutionResult> {
+    ensureProotRuntimeLibs()
     if (!isProotAvailable()) {
       return Result.failure(
         IllegalStateException(
@@ -203,51 +360,138 @@ class ProotLinuxManager(
     return Result.success(res)
   }
 
+  internal fun resolveGuestWorkingDir(
+    workingDir: String,
+    projectId: String? = null,
+  ): String {
+    val cleanId = projectId?.trim()?.takeIf { PROJECT_ID_REGEX.matches(it) }
+    val resolved =
+      when {
+        workingDir.startsWith("/root/projects/") -> workingDir
+        workingDir == "/root" || workingDir.startsWith("/root/") -> workingDir
+        workingDir.startsWith("/mnt/") -> workingDir
+        cleanId != null -> "/root/projects/$cleanId"
+        else -> "/root/projects"
+      }
+    rootfsDir?.let { rootfs ->
+      if (resolved.startsWith("/root/projects")) {
+        File(rootfs, resolved.removePrefix("/")).mkdirs()
+      }
+    }
+    return resolved
+  }
+
+  private fun buildGuestPathEnv(projectId: String?): String {
+    val cleanId = projectId?.trim()?.takeIf { PROJECT_ID_REGEX.matches(it) }
+    val projectBin = cleanId?.let { "/root/projects/$it/node_modules/.bin:" }.orEmpty()
+    return "${projectBin}/root/projects/node_modules/.bin:/root/.npm-global/bin:/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  }
+
+  private fun buildGuestNodePathEnv(projectId: String?): String {
+    val cleanId = projectId?.trim()?.takeIf { PROJECT_ID_REGEX.matches(it) }
+    val projectModules = cleanId?.let { "/root/projects/$it/node_modules:" }.orEmpty()
+    return "${projectModules}/root/projects/node_modules:/usr/local/lib/node_modules:/root/.npm-global/lib/node_modules"
+  }
+
+  private fun applyProotHostEnv(
+    pb: ProcessBuilder,
+    projectId: String? = null,
+    extraEnv: Map<String, String> = emptyMap(),
+  ) {
+    val tmpDirHost = File(resolvedProotTmpDirPath()).also { it.mkdirs() }
+    val guestPath = buildGuestPathEnv(projectId)
+    val guestNodePath = buildGuestNodePathEnv(projectId)
+    pb.environment()["PROOT_LOADER"] = resolvedProotLoaderPath()
+    prootLoader32Bin?.takeIf { it.exists() }?.let {
+      pb.environment()["PROOT_LOADER_32"] = it.absolutePath
+    }
+    val ldPaths =
+      listOfNotNull(
+        prootLibDir?.absolutePath,
+        nativeLibDir?.absolutePath,
+        "/system/lib64",
+        "/system/lib",
+      ).filter { File(it).exists() }
+    if (ldPaths.isNotEmpty()) {
+      pb.environment()["LD_LIBRARY_PATH"] = ldPaths.joinToString(":")
+    }
+    pb.environment()["PROOT_TMP_DIR"] = tmpDirHost.absolutePath
+    pb.environment()["HOME"] = "/root"
+    pb.environment()["TMPDIR"] = "/tmp"
+    pb.environment()["TERM"] = "xterm-256color"
+    pb.environment()["COLORTERM"] = "truecolor"
+    pb.environment()["PATH"] = guestPath
+    pb.environment()["NODE_PATH"] = guestNodePath
+    pb.environment()["UV_USE_IO_URING"] = "0"
+    pb.environment()["DEBIAN_FRONTEND"] = "noninteractive"
+    pb.environment()["DEBCONF_NONINTERACTIVE_SEEN"] = "true"
+    pb.environment()["NEEDRESTART_MODE"] = "a"
+    pb.environment()["NEEDRESTART_SUSPEND"] = "1"
+    pb.environment()["APT_LISTCHANGES_FRONTEND"] = "none"
+    pb.environment()["UCF_FORCE_CONFFOLD"] = "1"
+    extraEnv.forEach { (k, v) -> pb.environment()[k] = v }
+  }
+
   internal fun buildProcessBuilder(
     command: String,
     workingDir: String,
+    projectId: String? = null,
+    extraEnv: Map<String, String> = emptyMap(),
   ): ProcessBuilder {
-    val actualProot = prootBin
+    ensureProotRuntimeLibs()
+    val actualProot = resolvedProotBin()
     val rootfs = rootfsDir
     val filesBase = filesDir?.absolutePath ?: "/tmp"
-    val tmpDirHost = File(resolvedProotTmpDirPath()).also { it.mkdirs() }
-    val containerCwd =
-      when {
-        workingDir.startsWith("/root") -> workingDir
-        workingDir.startsWith("/mnt/") -> workingDir
-        else -> "/root/projects"
-      }
+    val containerCwd = resolveGuestWorkingDir(workingDir, projectId)
+    val guestPath = buildGuestPathEnv(projectId)
+    val guestNodePath = buildGuestNodePathEnv(projectId)
 
     val pb =
       if (actualProot != null && actualProot.exists() && rootfs != null) {
         val shellBin =
           if (File(rootfs, "bin/bash").exists()) "/bin/bash" else "/bin/sh"
+        val envArgs =
+          buildList {
+            add("/usr/bin/env")
+            add("-i")
+            add("HOME=/root")
+            add("TMPDIR=/tmp")
+            add("TERM=xterm-256color")
+            add("COLORTERM=truecolor")
+            add("LANG=C.UTF-8")
+            add("PATH=$guestPath")
+            add("NODE_PATH=$guestNodePath")
+            add("UV_USE_IO_URING=0")
+            add("DEBIAN_FRONTEND=noninteractive")
+            add("DEBCONF_NONINTERACTIVE_SEEN=true")
+            add("NEEDRESTART_MODE=a")
+            add("NEEDRESTART_SUSPEND=1")
+            add("APT_LISTCHANGES_FRONTEND=none")
+            add("UCF_FORCE_CONFFOLD=1")
+            extraEnv.forEach { (k, v) -> add("$k=$v") }
+          }
         ProcessBuilder(
-          actualProot.absolutePath,
-          "--link2symlink",
-          "-0",
-          "-r",
-          rootfs.absolutePath,
-          "-b",
-          "/dev",
-          "-b",
-          "/proc",
-          "-b",
-          "/sys",
-          "-b",
-          "$filesBase:/mnt/app_files",
-          "-w",
-          containerCwd,
-          "/usr/bin/env",
-          "-i",
-          "HOME=/root",
-          "TMPDIR=/tmp",
-          "TERM=xterm-256color",
-          "LANG=C.UTF-8",
-          "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-          shellBin,
-          "-c",
-          command,
+          buildList {
+            add(actualProot.absolutePath)
+            add("--link2symlink")
+            add("-0")
+            add("-r")
+            add(rootfs.absolutePath)
+            add("-b")
+            add("/dev")
+            add("-b")
+            add("/proc")
+            add("-b")
+            add("/sys")
+            add("-b")
+            add("$filesBase:/mnt/app_files")
+            add("-w")
+            add(containerCwd)
+            addAll(envArgs)
+            add(shellBin)
+            add("-c")
+            add(command)
+          }
         )
       } else {
         val fallbackCwd =
@@ -255,26 +499,153 @@ class ProotLinuxManager(
         ProcessBuilder("/system/bin/sh", "-c", command).apply { directory(File(fallbackCwd)) }
       }
 
-    ensureProotRuntimeLibs()
-    pb.environment()["PROOT_LOADER"] = resolvedProotLoaderPath()
-    prootLoader32Bin?.takeIf { it.exists() }?.let {
-      pb.environment()["PROOT_LOADER_32"] = it.absolutePath
-    }
-    val ldPaths = listOfNotNull(prootLibDir?.absolutePath, nativeLibDir?.absolutePath)
-    if (ldPaths.isNotEmpty()) {
-      pb.environment()["LD_LIBRARY_PATH"] = ldPaths.joinToString(":")
-    }
-    pb.environment()["PROOT_TMP_DIR"] = tmpDirHost.absolutePath
-    pb.environment()["HOME"] = "/root"
-    pb.environment()["TMPDIR"] = "/tmp"
-    pb.environment()["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    applyProotHostEnv(pb, projectId = projectId, extraEnv = extraEnv)
     return pb
+  }
+
+  internal fun buildInteractiveShellProcessBuilder(
+    workingDir: String,
+    projectId: String? = null,
+    cols: Int = 80,
+    rows: Int = 28,
+  ): ProcessBuilder {
+    ensureProotRuntimeLibs()
+    rootfsDir?.let { cliProvisioner.ensureRootfsBaselineConfig(it) }
+    val actualProot = resolvedProotBin()
+    val rootfs = rootfsDir
+    val filesBase = filesDir?.absolutePath ?: "/tmp"
+    val containerCwd = resolveGuestWorkingDir(workingDir, projectId)
+    val guestPath = buildGuestPathEnv(projectId)
+    val guestNodePath = buildGuestNodePathEnv(projectId)
+
+    val pb =
+      if (actualProot != null && actualProot.exists() && rootfs != null) {
+        val hasPython =
+          File(rootfs, "usr/bin/python3").exists() || File(rootfs, "bin/python3").exists()
+        val hasScript = File(rootfs, "usr/bin/script").exists()
+        val ptyHelperExists =
+          File(rootfs, CliProvisioner.PTY_BRIDGE_SCRIPT_GUEST_PATH.removePrefix("/")).exists()
+        val shellBin =
+          if (File(rootfs, "bin/bash").exists()) "/bin/bash" else "/bin/sh"
+
+        val guestLaunchArgs =
+          when {
+            hasPython && ptyHelperExists ->
+              listOf(
+                if (File(rootfs, "usr/bin/python3").exists()) "/usr/bin/python3" else "/bin/python3",
+                "-u",
+                CliProvisioner.PTY_BRIDGE_SCRIPT_GUEST_PATH,
+                shellBin,
+                "--login",
+                "-i",
+              )
+            hasScript ->
+              listOf("/usr/bin/script", "-qfc", "$shellBin --login -i", "/dev/null")
+            else -> listOf(shellBin, "-i")
+          }
+
+        ProcessBuilder(
+          buildList {
+            add(actualProot.absolutePath)
+            add("--link2symlink")
+            add("-0")
+            add("-r")
+            add(rootfs.absolutePath)
+            add("-b")
+            add("/dev")
+            add("-b")
+            add("/proc")
+            add("-b")
+            add("/sys")
+            add("-b")
+            add("$filesBase:/mnt/app_files")
+            add("-w")
+            add(containerCwd)
+            add("/usr/bin/env")
+            add("-i")
+            add("HOME=/root")
+            add("TMPDIR=/tmp")
+            add("TERM=xterm-256color")
+            add("COLORTERM=truecolor")
+            add("LANG=C.UTF-8")
+            add("COLUMNS=${cols.coerceIn(20, 300)}")
+            add("LINES=${rows.coerceIn(8, 120)}")
+            add("PS1=\\[\\033[01;32m\\]ubuntu\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ ")
+            add("PATH=$guestPath")
+            add("NODE_PATH=$guestNodePath")
+            add("UV_USE_IO_URING=0")
+            addAll(guestLaunchArgs)
+          }
+        )
+      } else {
+        val fallbackCwd =
+          if (workingDir.isNotBlank() && File(workingDir).exists()) workingDir else filesBase
+        ProcessBuilder("/system/bin/sh", "-i").apply { directory(File(fallbackCwd)) }
+      }
+
+    pb.redirectErrorStream(true)
+    applyProotHostEnv(
+      pb,
+      projectId = projectId,
+      extraEnv = mapOf("COLUMNS" to cols.toString(), "LINES" to rows.toString()),
+    )
+    return pb
+  }
+
+  fun startInteractiveSession(
+    workingDir: String,
+    projectId: String? = null,
+    cols: Int = 80,
+    rows: Int = 28,
+    onOutputChunk: (String) -> Unit,
+    onExit: (Int) -> Unit,
+  ): Result<ProotInteractiveSession> = runCatching {
+    val pb =
+      buildInteractiveShellProcessBuilder(
+        workingDir = workingDir,
+        projectId = projectId,
+        cols = cols,
+        rows = rows,
+      )
+    val process = pb.start()
+    ProotInteractiveSession(
+      process = process,
+      onOutputChunk = onOutputChunk,
+      onExit = onExit,
+    )
+  }
+
+  fun startBackgroundCommand(
+    command: String,
+    workingDir: String,
+    projectId: String? = null,
+    extraEnv: Map<String, String> = emptyMap(),
+    onOutputLine: (isStderr: Boolean, line: String) -> Unit,
+    onExit: (Int) -> Unit,
+  ): Result<ProotBackgroundProcess> = runCatching {
+    ensureProotRuntimeLibs()
+    rootfsDir?.let { cliProvisioner.ensureRootfsBaselineConfig(it) }
+    val pb =
+      buildProcessBuilder(
+        command = command,
+        workingDir = workingDir,
+        projectId = projectId,
+        extraEnv = extraEnv,
+      )
+    val process = pb.start()
+    runCatching { process.outputStream.close() }
+    ProotBackgroundProcess(
+      process = process,
+      onOutputLine = onOutputLine,
+      onExit = onExit,
+    )
   }
 
   suspend fun executeCommand(
     command: String,
     workingDir: String,
     timeoutMs: Long = 30_000L,
+    projectId: String? = null,
     onOutputLine: ((isStderr: Boolean, line: String) -> Unit)? = null,
   ): CommandExecutionResult =
     withContext(Dispatchers.IO) {
@@ -284,9 +655,11 @@ class ProotLinuxManager(
       var exitCode = 1
 
       try {
+        ensureProotRuntimeLibs()
         rootfsDir?.let { cliProvisioner.ensureRootfsBaselineConfig(it) }
-        val processBuilder = buildProcessBuilder(command, workingDir)
+        val processBuilder = buildProcessBuilder(command, workingDir, projectId = projectId)
         val process = processBuilder.start()
+        runCatching { process.outputStream.close() }
 
         val stdoutThread =
           Thread {
@@ -370,6 +743,7 @@ class ProotLinuxManager(
 
   companion object {
     private const val TAG_COMPANION = "ProotLinuxManager"
+    private val PROJECT_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,64}$")
     const val NOBLE_RELEASE_INDEX_URL =
       "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/"
     const val FALLBACK_UBUNTU_ARM64_URL =
@@ -419,6 +793,142 @@ class ProotLinuxManager(
         }.getOrDefault(emptyList())
 
       return (matchedUrls + fallbackUrl).distinct()
+    }
+  }
+}
+
+class ProotInteractiveSession(
+  private val process: Process,
+  private val onOutputChunk: (String) -> Unit,
+  private val onExit: (Int) -> Unit,
+) {
+  private val closed = AtomicBoolean(false)
+  private val writeLock = Any()
+  private val stdin: OutputStream = process.outputStream
+
+  val isAlive: Boolean
+    get() = !closed.get() && process.isAlive
+
+  private val readerThread =
+    Thread {
+      try {
+        val stream = process.inputStream
+        val buf = ByteArray(4096)
+        while (!closed.get()) {
+          val n = stream.read(buf)
+          if (n <= 0) break
+          val text = String(buf, 0, n, StandardCharsets.UTF_8)
+          if (text.isNotEmpty()) {
+            onOutputChunk(text)
+          }
+        }
+      } catch (_: Exception) {
+      } finally {
+        val code =
+          runCatching {
+            if (process.waitFor(1500, TimeUnit.MILLISECONDS)) process.exitValue()
+            else -1
+          }.getOrDefault(-1)
+        if (closed.compareAndSet(false, true)) {
+          runCatching { stdin.close() }
+        }
+        onExit(code)
+      }
+    }.apply {
+      name = "ProotPtyReader"
+      isDaemon = true
+      start()
+    }
+
+  fun writeInput(text: String): Boolean {
+    if (closed.get() || !process.isAlive) return false
+    return runCatching {
+      synchronized(writeLock) {
+        stdin.write(text.toByteArray(StandardCharsets.UTF_8))
+        stdin.flush()
+      }
+      true
+    }.getOrDefault(false)
+  }
+
+  fun sendInterrupt(): Boolean = writeInput("\u0003")
+
+  fun sendEof(): Boolean = writeInput("\u0004")
+
+  fun resize(cols: Int, rows: Int): Boolean =
+    writeInput("\u001B]999;resize;${rows.coerceIn(8, 120)};${cols.coerceIn(20, 300)}\u0007")
+
+  fun close() {
+    if (closed.compareAndSet(false, true)) {
+      runCatching { writeInput("\u0004") }
+      runCatching { stdin.close() }
+      runCatching { process.destroy() }
+      runCatching {
+        if (!process.waitFor(300, TimeUnit.MILLISECONDS)) {
+          process.destroyForcibly()
+        }
+      }
+      runCatching { readerThread.interrupt() }
+    }
+  }
+}
+
+class ProotBackgroundProcess(
+  private val process: Process,
+  private val onOutputLine: (isStderr: Boolean, line: String) -> Unit,
+  private val onExit: (Int) -> Unit,
+) {
+  private val stopped = AtomicBoolean(false)
+
+  val isAlive: Boolean
+    get() = !stopped.get() && process.isAlive
+
+  init {
+    Thread {
+      try {
+        process.inputStream.bufferedReader().useLines { lines ->
+          lines.forEach { line ->
+            if (!stopped.get()) onOutputLine(false, line)
+          }
+        }
+      } catch (_: Exception) {}
+    }.apply {
+      isDaemon = true
+      start()
+    }
+
+    Thread {
+      try {
+        process.errorStream.bufferedReader().useLines { lines ->
+          lines.forEach { line ->
+            if (!stopped.get()) onOutputLine(true, line)
+          }
+        }
+      } catch (_: Exception) {}
+    }.apply {
+      isDaemon = true
+      start()
+    }
+
+    Thread {
+      val code = runCatching { process.waitFor() }.getOrDefault(-1)
+      if (!stopped.get()) {
+        onExit(code)
+      }
+    }.apply {
+      isDaemon = true
+      start()
+    }
+  }
+
+  fun stop() {
+    if (stopped.compareAndSet(false, true)) {
+      runCatching { process.destroy() }
+      runCatching {
+        if (!process.waitFor(400, TimeUnit.MILLISECONDS)) {
+          process.destroyForcibly()
+        }
+      }
     }
   }
 }

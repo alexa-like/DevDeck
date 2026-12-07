@@ -25,6 +25,7 @@ import com.example.domain.model.ToolExecutionResult
 import com.example.domain.model.ProotDiagnosticReport
 import com.example.domain.model.ProotEnvironmentSnapshot
 import com.example.domain.model.ProotSetupProgress
+import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -202,6 +203,30 @@ interface SandboxTransport {
     command: String = ProotDiagnosticReport.DEFAULT_DIAGNOSTIC_COMMAND,
   ): Result<CommandExecutionResult> =
     Result.failure(UnsupportedOperationException("On-device PRoot runtime requires Android Context."))
+
+  fun observePtyActive(): StateFlow<Boolean> = MutableStateFlow(false)
+  fun isLocalProotReady(): Boolean = false
+
+  suspend fun startPtySession(
+    projectId: String,
+    workingDir: String,
+  ): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Interactive PTY requires PRoot runtime."))
+
+  suspend fun sendPtyInput(rawInput: String): Result<Unit> =
+    Result.failure(UnsupportedOperationException("No active interactive PTY session."))
+
+  suspend fun stopPtySession(): Result<Unit> = Result.success(Unit)
+
+  fun startLocalDevServer(
+    projectId: String,
+    command: String,
+    workingDir: String,
+    extraEnv: Map<String, String> = emptyMap(),
+    onOutputLine: (isStderr: Boolean, line: String) -> Unit,
+    onExit: (Int) -> Unit,
+  ): Result<() -> Unit> =
+    Result.failure(UnsupportedOperationException("Local PRoot dev server unavailable."))
 }
 
 /**
@@ -226,6 +251,8 @@ interface WorkspaceFileRepository {
   suspend fun writeFile(projectId: String, relativePath: String, content: String): Result<Unit>
   suspend fun deleteFile(projectId: String, relativePath: String): Result<Unit>
   suspend fun createDir(projectId: String, relativePath: String): Result<Unit>
+  suspend fun refreshFileTree(projectId: String) {}
+  fun projectRootDir(projectId: String): File? = null
 }
 
 /**

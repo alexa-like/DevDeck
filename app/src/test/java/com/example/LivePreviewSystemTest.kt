@@ -485,4 +485,178 @@ class LivePreviewSystemTest {
       sandbox.close()
     }
   }
+
+  @Test
+  fun `live preview rewrites framework commands to loopback 127_0_0_1 and manages local PRoot dev server lifecycle`() =
+    runTest {
+      val viteCmd =
+        LivePreviewManager.rewriteCommandForLoopbackPort(
+          DetectedProjectSpec(
+            runtimeKind = ProjectRuntimeKind.REACT_VITE,
+            outputMode = PreviewOutputMode.WEB_URL,
+            installCommand = "npm install",
+            startCommand = "npm run dev -- --host 0.0.0.0 --port 5173",
+            defaultPort = 5173,
+            entryFile = "package.json",
+            frameworkSummary = "React + Vite",
+          ),
+          49123,
+        )
+      assertEquals("npm run dev -- --host 127.0.0.1 --port 49123", viteCmd)
+
+      val nextCmd =
+        LivePreviewManager.rewriteCommandForLoopbackPort(
+          DetectedProjectSpec(
+            runtimeKind = ProjectRuntimeKind.NEXT_JS,
+            outputMode = PreviewOutputMode.WEB_URL,
+            installCommand = "npm install",
+            startCommand = "npx next dev -H 0.0.0.0 -p 3000",
+            defaultPort = 3000,
+            entryFile = "package.json",
+            frameworkSummary = "Next.js",
+          ),
+          49124,
+        )
+      assertEquals("npx next dev -H 127.0.0.1 -p 49124", nextCmd)
+
+      val dispatcher = UnconfinedTestDispatcher(testScheduler)
+      val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("proot_preview_ws"), ioDispatcher = Dispatchers.Unconfined)
+      repo.writeFile("proj-web", "index.html", "<html><body><h1>PRoot Served</h1></body></html>").getOrThrow()
+
+      var realServerSocket: java.net.ServerSocket? = null
+      var stopCalled = false
+      var capturedWorkingDir = ""
+      val fakeTransport =
+        object : com.example.domain.repository.SandboxTransport {
+          private val conn = kotlinx.coroutines.flow.MutableStateFlow(com.example.domain.model.SandboxConnectionState.SIMULATED)
+          private val lines = kotlinx.coroutines.flow.MutableStateFlow<List<com.example.domain.model.TerminalLine>>(emptyList())
+          private val code = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
+          private val hist = kotlinx.coroutines.flow.MutableStateFlow<List<String>>(emptyList())
+          private val running = kotlinx.coroutines.flow.MutableStateFlow(false)
+          override fun observeConnectionState() = conn
+          override fun observeTerminalStream() = lines
+          override fun observeLastExitCode() = code
+          override fun observeCommandHistory() = hist
+          override fun observeIsCommandRunning() = running
+          override suspend fun connectRemote(endpointWss: String, sessionToken: String, projectId: String) = Result.success(Unit)
+          override suspend fun enableSimulatedMode(projectId: String) {}
+          override suspend fun disconnect() = Result.success(Unit)
+          override suspend fun executeCommand(projectId: String, command: String, workingDir: String) =
+            Result.success(
+              com.example.domain.model.CommandExecutionResult(
+                command = command,
+                exitCode = 0,
+                stdout = "ok",
+                stderr = "",
+                durationMs = 1L,
+                sandboxMode = com.example.domain.model.SandboxConnectionState.CONNECTED,
+              )
+            )
+          override suspend fun sendInterrupt() {}
+          override fun clearTerminal() {}
+          override fun isLocalProotReady(): Boolean = true
+          override fun startLocalDevServer(
+            projectId: String,
+            command: String,
+            workingDir: String,
+            extraEnv: Map<String, String>,
+            onOutputLine: (Boolean, String) -> Unit,
+            onExit: (Int) -> Unit,
+          ): Result<() -> Unit> {
+            capturedWorkingDir = workingDir
+            val requestedPort = extraEnv["PORT"]!!.toInt()
+            realServerSocket = java.net.ServerSocket(requestedPort, 1, java.net.InetAddress.getByName("127.0.0.1"))
+            onOutputLine(false, "Serving HTTP on 127.0.0.1 port $requestedPort")
+            return Result.success {
+              stopCalled = true
+              runCatching { realServerSocket?.close() }
+            }
+          }
+        }
+
+      val manager =
+        LivePreviewManager(
+          fileRepository = repo,
+          sandboxTransport = fakeTransport,
+          inactivityTimeoutMs = 120_000L,
+          dispatcher = dispatcher,
+        )
+
+      try {
+        manager.restartPreview(sampleProject, null)
+        val runningState = manager.previewState.value
+        assertEquals(LivePreviewStatus.RUNNING, runningState.status)
+        assertEquals("/root/projects/proj-web", capturedWorkingDir)
+        assertTrue(runningState.statusDetail.contains("Ubuntu PRoot"))
+        assertTrue(runningState.basePreviewUrl.startsWith("http://127.0.0.1:"))
+        assertTrue(runningState.consoleLogs.any { it.message.contains("Serving HTTP on 127.0.0.1") })
+
+        manager.stopPreview("Unit test stop")
+        assertTrue(stopCalled)
+        assertEquals(LivePreviewStatus.IDLE, manager.previewState.value.status)
+      } finally {
+        runCatching { realServerSocket?.close() }
+        manager.close()
+      }
+    }
+
+  @Test
+  fun `live preview falls back to static loopback server if PRoot dev server exits early`() =
+    runTest {
+      val dispatcher = UnconfinedTestDispatcher(testScheduler)
+      val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("proot_fallback_ws"), ioDispatcher = Dispatchers.Unconfined)
+      repo.writeFile("proj-web", "index.html", "<html><body>Fallback OK</body></html>").getOrThrow()
+
+      val failingTransport =
+        object : com.example.domain.repository.SandboxTransport {
+          private val conn = kotlinx.coroutines.flow.MutableStateFlow(com.example.domain.model.SandboxConnectionState.SIMULATED)
+          private val lines = kotlinx.coroutines.flow.MutableStateFlow<List<com.example.domain.model.TerminalLine>>(emptyList())
+          private val code = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
+          private val hist = kotlinx.coroutines.flow.MutableStateFlow<List<String>>(emptyList())
+          private val running = kotlinx.coroutines.flow.MutableStateFlow(false)
+          override fun observeConnectionState() = conn
+          override fun observeTerminalStream() = lines
+          override fun observeLastExitCode() = code
+          override fun observeCommandHistory() = hist
+          override fun observeIsCommandRunning() = running
+          override suspend fun connectRemote(endpointWss: String, sessionToken: String, projectId: String) = Result.success(Unit)
+          override suspend fun enableSimulatedMode(projectId: String) {}
+          override suspend fun disconnect() = Result.success(Unit)
+          override suspend fun executeCommand(projectId: String, command: String, workingDir: String) =
+            Result.failure<com.example.domain.model.CommandExecutionResult>(IllegalStateException("unused"))
+          override suspend fun sendInterrupt() {}
+          override fun clearTerminal() {}
+          override fun isLocalProotReady(): Boolean = true
+          override fun startLocalDevServer(
+            projectId: String,
+            command: String,
+            workingDir: String,
+            extraEnv: Map<String, String>,
+            onOutputLine: (Boolean, String) -> Unit,
+            onExit: (Int) -> Unit,
+          ): Result<() -> Unit> {
+            onOutputLine(true, "python3: crashed immediately")
+            onExit(1)
+            return Result.success {}
+          }
+        }
+
+      val manager =
+        LivePreviewManager(
+          fileRepository = repo,
+          sandboxTransport = failingTransport,
+          inactivityTimeoutMs = 120_000L,
+          dispatcher = dispatcher,
+        )
+
+      try {
+        manager.restartPreview(sampleProject, null)
+        val state = manager.previewState.value
+        assertEquals(LivePreviewStatus.RUNNING, state.status)
+        assertTrue(state.basePreviewUrl.startsWith("http://127.0.0.1:"))
+        assertTrue(state.consoleLogs.any { it.message.contains("using loopback preview fallback") })
+      } finally {
+        manager.close()
+      }
+    }
 }

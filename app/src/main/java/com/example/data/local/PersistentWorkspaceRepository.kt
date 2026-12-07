@@ -32,7 +32,17 @@ class PersistentWorkspaceRepository(
     withContext(ioDispatcher) {
       val existing = workspaceDao.getProjectsOnce()
       if (existing.isNotEmpty()) {
-        return@withContext existing.map { it.toDomain() }
+        val normalized =
+          existing.map { entity ->
+            if (entity.remotePath.startsWith("/root/projects/")) {
+              entity
+            } else {
+              entity.copy(remotePath = "/root/projects/${entity.id}").also { updated ->
+                workspaceDao.upsertProject(updated)
+              }
+            }
+          }
+        return@withContext normalized.map { it.toDomain() }
       }
       val now = System.currentTimeMillis()
       val defaults =
@@ -42,7 +52,7 @@ class PersistentWorkspaceRepository(
             name = "edge-gateway-ts",
             branch = "main",
             sandboxImage = "node:22-alpine",
-            remotePath = "/workspace/edge-gateway-ts",
+            remotePath = "/root/projects/proj-api",
             boundRepoFullName = null,
             createdAtMs = now,
             updatedAtMs = now,
@@ -81,7 +91,7 @@ class PersistentWorkspaceRepository(
             name = cleanName,
             branch = cleanBranch,
             sandboxImage = cleanImage,
-            remotePath = "/workspace/$slug",
+            remotePath = "/root/projects/$id",
             boundRepoFullName = null,
             createdAtMs = now,
             updatedAtMs = now,
@@ -182,7 +192,7 @@ class PersistentWorkspaceRepository(
         name = "edge-gateway-ts",
         branch = "main",
         sandboxImage = "node:22-alpine",
-        remotePath = "/workspace/edge-gateway-ts",
+        remotePath = "/root/projects/proj-api",
       )
     )
 

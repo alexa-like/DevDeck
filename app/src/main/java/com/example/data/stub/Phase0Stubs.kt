@@ -215,21 +215,21 @@ class Phase0WorkspaceShellStub : WorkspaceShellRepository {
         name = "edge-gateway-ts",
         branch = "feat/jwt-rotation",
         sandboxImage = "node:22-alpine · isolated",
-        remotePath = "/workspace/edge-gateway-ts",
+        remotePath = "/root/projects/proj-api",
       ),
       ProjectContext(
         id = "proj-cli",
         name = "rust-sandbox-daemon",
         branch = "main",
         sandboxImage = "rust:1.83-slim · isolated",
-        remotePath = "/workspace/rust-sandbox-daemon",
+        remotePath = "/root/projects/proj-cli",
       ),
       ProjectContext(
         id = "proj-k8s",
         name = "infra-manifests",
         branch = "chore/network-policy",
         sandboxImage = "python:3.12-alpine · isolated",
-        remotePath = "/workspace/infra-manifests",
+        remotePath = "/root/projects/proj-k8s",
       ),
     )
 

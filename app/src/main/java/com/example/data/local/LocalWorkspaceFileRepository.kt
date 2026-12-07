@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 class LocalWorkspaceFileRepository(
   private val workspacesBaseDir: File,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val legacyMigrationSourceDir: File? = null,
 ) : WorkspaceFileRepository {
 
   private val mutex = Mutex()
@@ -35,6 +36,9 @@ class LocalWorkspaceFileRepository(
     return File(workspacesBaseDir, projectId).canonicalFile
   }
 
+  override fun projectRootDir(projectId: String): File? =
+    runCatching { projectDir(projectId) }.getOrNull()
+
   private fun sanitizerFor(projectId: String): PathSanitizer = PathSanitizer(projectDir(projectId))
 
   private fun flowFor(projectId: String): MutableStateFlow<List<FileNode>> =
@@ -43,10 +47,21 @@ class LocalWorkspaceFileRepository(
   override fun observeFileTree(projectId: String): Flow<List<FileNode>> =
     flowFor(projectId).asStateFlow()
 
+  override suspend fun refreshFileTree(projectId: String) {
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        if (projectDir(projectId).exists()) {
+          refreshTreeLocked(projectId)
+        }
+      }
+    }
+  }
+
   override suspend fun ensureProjectInitialized(projectId: String) {
     mutex.withLock {
       withContext(ioDispatcher) {
         val root = projectDir(projectId)
+        migrateLegacyProjectLocked(projectId, root)
         if (!root.exists()) {
           root.mkdirs()
           seedStarterFiles(projectId, root)
@@ -54,6 +69,40 @@ class LocalWorkspaceFileRepository(
           seedStarterFiles(projectId, root)
         }
         refreshTreeLocked(projectId)
+      }
+    }
+  }
+
+  private fun migrateLegacyProjectLocked(projectId: String, targetRoot: File) {
+    val legacyBase = legacyMigrationSourceDir ?: return
+    val legacyProject = File(legacyBase, projectId)
+    if (!legacyProject.exists() || !legacyProject.isDirectory) return
+    val targetCanonical = targetRoot.canonicalFile
+    val legacyCanonical = legacyProject.canonicalFile
+    if (legacyCanonical == targetCanonical) return
+    if (!targetCanonical.exists()) {
+      targetCanonical.mkdirs()
+    }
+    copyMissingFilesRecursively(source = legacyCanonical, target = targetCanonical)
+  }
+
+  private fun copyMissingFilesRecursively(source: File, target: File) {
+    val entries = source.listFiles().orEmpty()
+    for (entry in entries) {
+      if (entry.name in IGNORED_DIR_NAMES) continue
+      val dest = File(target, entry.name)
+      if (entry.isDirectory) {
+        if (!dest.exists()) dest.mkdirs()
+        if (dest.isDirectory) {
+          copyMissingFilesRecursively(entry, dest)
+        }
+      } else if (!dest.exists()) {
+        runCatching {
+          dest.parentFile?.mkdirs()
+          entry.inputStream().use { input ->
+            dest.outputStream().use { output -> input.copyTo(output) }
+          }
+        }
       }
     }
   }
@@ -212,12 +261,16 @@ class LocalWorkspaceFileRepository(
     badges: Map<String, String>,
     out: MutableList<FileNode>,
   ) {
+    if (out.size >= MAX_TREE_NODES) return
     val children =
       dir.listFiles()
+        ?.filter { child -> !(child.isDirectory && child.name in IGNORED_DIR_NAMES) }
         ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
         .orEmpty()
+    val canonicalRoot = root.canonicalFile
     for (child in children) {
-      val rel = child.canonicalFile.relativeTo(root.canonicalFile).invariantSeparatorsPath
+      if (out.size >= MAX_TREE_NODES) break
+      val rel = child.canonicalFile.relativeTo(canonicalRoot).invariantSeparatorsPath
       out.add(
         FileNode(
           path = rel,
@@ -228,8 +281,8 @@ class LocalWorkspaceFileRepository(
           isExpanded = currentDepth < 3,
         )
       )
-      if (child.isDirectory && currentDepth + 1 < maxDepth) {
-        collectNodes(root, child, currentDepth + 1, maxDepth, badges, out)
+      if (child.isDirectory && currentDepth + 1 < maxDepth && out.size < MAX_TREE_NODES) {
+        collectNodes(canonicalRoot, child, currentDepth + 1, maxDepth, badges, out)
       }
     }
   }
@@ -395,5 +448,19 @@ class LocalWorkspaceFileRepository(
 
   companion object {
     private val PROJECT_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,64}$")
+    private const val MAX_TREE_NODES = 1000
+    internal val IGNORED_DIR_NAMES =
+      setOf(
+        "node_modules",
+        ".git",
+        ".next",
+        ".nuxt",
+        "__pycache__",
+        ".venv",
+        "venv",
+        ".gradle",
+        ".cache",
+        "target",
+      )
   }
 }

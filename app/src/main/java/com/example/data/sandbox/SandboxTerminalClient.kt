@@ -81,6 +81,7 @@ class SandboxTerminalClient(
   private val _lastExitCode = MutableStateFlow<Int?>(null)
   private val _commandHistory = MutableStateFlow<List<String>>(emptyList())
   private val _isCommandRunning = MutableStateFlow(false)
+  private val _isPtyActive = MutableStateFlow(false)
 
   private val _streamEvents =
     MutableSharedFlow<TerminalLine>(
@@ -93,6 +94,12 @@ class SandboxTerminalClient(
   private var webSocket: WebSocket? = null
   private var reconnectJob: Job? = null
   private var activeCommandJob: Job? = null
+  private var activePtySession: ProotInteractiveSession? = null
+  @Volatile private var activePtyProjectId: String? = null
+  private var ptyRefreshJob: Job? = null
+  private val ptyLock = Any()
+  private val ptyPartialLineBuffer = StringBuilder()
+  private var ptyPartialLineId: String? = null
   private var pendingRemoteResult: CompletableDeferred<CommandExecutionResult>? = null
   private var remoteStdoutAcc = StringBuilder()
   private var remoteStderrAcc = StringBuilder()
@@ -113,6 +120,10 @@ class SandboxTerminalClient(
   override fun observeCommandHistory(): StateFlow<List<String>> = _commandHistory.asStateFlow()
 
   override fun observeIsCommandRunning(): StateFlow<Boolean> = _isCommandRunning.asStateFlow()
+
+  override fun observePtyActive(): StateFlow<Boolean> = _isPtyActive.asStateFlow()
+
+  override fun isLocalProotReady(): Boolean = prootRunner?.isReadyForExecution() == true
 
   override fun currentEndpointUrl(): String? =
     when {
@@ -245,6 +256,7 @@ class SandboxTerminalClient(
     manualDisconnect = true
     activeRemoteEndpointUrl = null
     reconnectJob?.cancel()
+    stopPtySessionInternal(emitNotice = false)
     webSocket?.close(1000, "Switching to simulated mode")
     webSocket = null
     _connectionState.value = SandboxConnectionState.SIMULATED
@@ -259,6 +271,7 @@ class SandboxTerminalClient(
     activeRemoteEndpointUrl = null
     reconnectJob?.cancel()
     activeCommandJob?.cancel()
+    stopPtySessionInternal(emitNotice = false)
     pendingRemoteResult?.cancel(CancellationException("Sandbox disconnected"))
     pendingRemoteResult = null
     webSocket?.close(1000, "Operator disconnected")
@@ -270,6 +283,122 @@ class SandboxTerminalClient(
       "\u001B[2m[sandbox] disconnected\u001B[0m",
     )
     return Result.success(Unit)
+  }
+
+  override suspend fun startPtySession(
+    projectId: String,
+    workingDir: String,
+  ): Result<Unit> {
+    val runner =
+      prootRunner
+        ?: return Result.failure(IllegalStateException("On-device PRoot runner unavailable."))
+    if (!runner.isReadyForExecution()) {
+      return Result.failure(
+        IllegalStateException("Ubuntu PRoot rootfs is not provisioned yet. Open RUNTIME to install.")
+      )
+    }
+
+    stopPtySessionInternal(emitNotice = false)
+    synchronized(ptyLock) {
+      ptyPartialLineBuffer.setLength(0)
+      ptyPartialLineId = null
+    }
+
+    appendLine(
+      TerminalStreamKind.SYSTEM,
+      "\u001B[36m[pty] starting interactive Ubuntu shell in /root/projects/$projectId...\u001B[0m",
+    )
+
+    val sessionResult =
+      runner.startInteractiveSession(
+        workingDir = workingDir,
+        projectId = projectId,
+        cols = 80,
+        rows = 28,
+        onOutputChunk = { chunk ->
+          consumePtyOutputChunk(chunk, projectId)
+        },
+        onExit = { code ->
+          flushPtyPartialLine()
+          activePtySession = null
+          activePtyProjectId = null
+          _isPtyActive.value = false
+          _lastExitCode.value = code
+          appendLine(
+            if (code == 0) TerminalStreamKind.SYSTEM else TerminalStreamKind.STDERR,
+            "\u001B[2m[pty] interactive shell exited ($code)\u001B[0m",
+            exitCode = code,
+          )
+          scope.launch { fileRepository.refreshFileTree(projectId) }
+        },
+      )
+
+    sessionResult.onSuccess { session ->
+      activePtySession = session
+      activePtyProjectId = projectId
+      _isPtyActive.value = true
+    }.onFailure { err ->
+      _isPtyActive.value = false
+      appendLine(
+        TerminalStreamKind.STDERR,
+        "\u001B[31m[pty start failed] ${err.message ?: err.javaClass.simpleName}\u001B[0m",
+      )
+    }
+
+    return sessionResult.map { Unit }
+  }
+
+  override suspend fun sendPtyInput(rawInput: String): Result<Unit> {
+    val session = activePtySession
+    if (!_isPtyActive.value || session == null || !session.isAlive) {
+      _isPtyActive.value = false
+      activePtySession = null
+      return Result.failure(IllegalStateException("No active interactive PTY session."))
+    }
+
+    if (rawInput.endsWith("\n")) {
+      val trimmed = rawInput.trim()
+      if (trimmed.isNotEmpty() && !trimmed.startsWith("\u001B") && trimmed.none { it.code < 32 }) {
+        _commandHistory.update { history ->
+          if (history.lastOrNull() == trimmed) history else (history + trimmed).takeLast(50)
+        }
+      }
+    }
+
+    val written = session.writeInput(rawInput)
+    if (!written) {
+      return Result.failure(IllegalStateException("Failed to write input to PTY stdin."))
+    }
+    return Result.success(Unit)
+  }
+
+  override suspend fun stopPtySession(): Result<Unit> {
+    stopPtySessionInternal(emitNotice = true)
+    return Result.success(Unit)
+  }
+
+  override fun startLocalDevServer(
+    projectId: String,
+    command: String,
+    workingDir: String,
+    extraEnv: Map<String, String>,
+    onOutputLine: (isStderr: Boolean, line: String) -> Unit,
+    onExit: (Int) -> Unit,
+  ): Result<() -> Unit> {
+    val runner =
+      prootRunner
+        ?: return Result.failure(IllegalStateException("On-device PRoot runner unavailable."))
+    if (!runner.isReadyForExecution()) {
+      return Result.failure(IllegalStateException("Ubuntu PRoot runtime is not ready."))
+    }
+    return runner.startBackgroundCommand(
+      command = command,
+      workingDir = workingDir,
+      projectId = projectId,
+      extraEnv = extraEnv,
+      onOutputLine = onOutputLine,
+      onExit = onExit,
+    ).map { proc -> { proc.stop() } }
   }
 
   override suspend fun executeCommand(
@@ -315,7 +444,7 @@ class SandboxTerminalClient(
             prootRunner.isReadyForExecution() &&
             (cloudProvider == null || cloudProvider.isLocalFallback) -> {
             val res =
-              prootRunner.runCommand(cleanCmd, workingDir) { isErr, line ->
+              prootRunner.runCommand(cleanCmd, workingDir, projectId = projectId) { isErr, line ->
                 appendLine(
                   if (isErr) TerminalStreamKind.STDERR else TerminalStreamKind.STDOUT,
                   line,
@@ -334,6 +463,7 @@ class SandboxTerminalClient(
       _lastExitCode.value = result.exitCode
       sessionCommandCount.incrementAndGet()
       sessionDurationMs.addAndGet(result.durationMs.coerceAtLeast(1L))
+      fileRepository.refreshFileTree(projectId)
       Result.success(result)
     } catch (ce: CancellationException) {
       _lastExitCode.value = 130
@@ -354,6 +484,11 @@ class SandboxTerminalClient(
   }
 
   override suspend fun sendInterrupt() {
+    val pty = activePtySession
+    if (_isPtyActive.value && pty != null && pty.isAlive) {
+      pty.sendInterrupt()
+      return
+    }
     if (_connectionState.value == SandboxConnectionState.CONNECTED) {
       webSocket?.send("""{"type":"signal","sig":"SIGINT"}""")
     }
@@ -364,6 +499,10 @@ class SandboxTerminalClient(
   }
 
   override fun clearTerminal() {
+    synchronized(ptyLock) {
+      ptyPartialLineBuffer.setLength(0)
+      ptyPartialLineId = null
+    }
     _terminalLines.value = emptyList()
     _lastExitCode.value = null
   }
@@ -372,6 +511,8 @@ class SandboxTerminalClient(
     manualDisconnect = true
     reconnectJob?.cancel()
     activeCommandJob?.cancel()
+    ptyRefreshJob?.cancel()
+    stopPtySessionInternal(emitNotice = false)
     pendingRemoteResult?.cancel()
     webSocket?.close(1000, "Closed")
     webSocket = null
@@ -891,6 +1032,108 @@ class SandboxTerminalClient(
     appendLine(TerminalStreamKind.STDOUT, trimmed)
   }
 
+  private fun stopPtySessionInternal(emitNotice: Boolean) {
+    val existing = activePtySession
+    activePtySession = null
+    val prevProject = activePtyProjectId
+    activePtyProjectId = null
+    _isPtyActive.value = false
+    existing?.close()
+    flushPtyPartialLine()
+    if (emitNotice && existing != null) {
+      appendLine(TerminalStreamKind.SYSTEM, "\u001B[2m[pty] interactive shell closed\u001B[0m")
+    }
+    if (prevProject != null) {
+      scope.launch { fileRepository.refreshFileTree(prevProject) }
+    }
+  }
+
+  private fun schedulePtyFileRefresh(projectId: String) {
+    ptyRefreshJob?.cancel()
+    ptyRefreshJob =
+      scope.launch {
+        delay(450L)
+        fileRepository.refreshFileTree(projectId)
+      }
+  }
+
+  internal fun consumePtyOutputChunk(rawChunk: String, projectId: String) {
+    if (rawChunk.isEmpty()) return
+    // Strip OSC sequences and non-SGR CSI cursor/mode sequences while keeping \u001B[...m SGR colors
+    val sanitized =
+      rawChunk
+        .replace("\r\n", "\n")
+        .replace(OSC_REGEX, "")
+        .replace(NON_SGR_CSI_REGEX, "")
+
+    var completedLines = false
+    synchronized(ptyLock) {
+      for (ch in sanitized) {
+        when (ch) {
+          '\n' -> {
+            val finalized = ptyPartialLineBuffer.toString()
+            commitPartialOrAppendLocked(finalized, finalize = true)
+            ptyPartialLineBuffer.setLength(0)
+            ptyPartialLineId = null
+            completedLines = true
+          }
+          '\r' -> {
+            ptyPartialLineBuffer.setLength(0)
+          }
+          '\u0008', '\u007F' -> {
+            if (ptyPartialLineBuffer.isNotEmpty()) {
+              ptyPartialLineBuffer.deleteCharAt(ptyPartialLineBuffer.length - 1)
+            }
+          }
+          else -> {
+            ptyPartialLineBuffer.append(ch)
+          }
+        }
+      }
+      if (ptyPartialLineBuffer.isNotEmpty()) {
+        commitPartialOrAppendLocked(ptyPartialLineBuffer.toString(), finalize = false)
+      }
+    }
+    if (completedLines) {
+      schedulePtyFileRefresh(projectId)
+    }
+  }
+
+  private fun commitPartialOrAppendLocked(text: String, finalize: Boolean) {
+    val currentId = ptyPartialLineId
+    if (currentId == null) {
+      val newId = nextLineId()
+      val line = TerminalLine(id = newId, kind = TerminalStreamKind.STDOUT, text = text)
+      if (!finalize) {
+        ptyPartialLineId = newId
+      }
+      _terminalLines.update { existing -> (existing + line).takeLast(MAX_BUFFER_LINES) }
+      if (finalize) {
+        _streamEvents.tryEmit(line)
+      }
+    } else {
+      val updatedLine = TerminalLine(id = currentId, kind = TerminalStreamKind.STDOUT, text = text)
+      _terminalLines.update { existing ->
+        val idx = existing.indexOfLast { it.id == currentId }
+        if (idx >= 0) {
+          existing.toMutableList().apply { set(idx, updatedLine) }
+        } else {
+          (existing + updatedLine).takeLast(MAX_BUFFER_LINES)
+        }
+      }
+      if (finalize) {
+        _streamEvents.tryEmit(updatedLine)
+      }
+    }
+  }
+
+  private fun flushPtyPartialLine() {
+    synchronized(ptyLock) {
+      ptyPartialLineBuffer.setLength(0)
+      ptyPartialLineId = null
+    }
+  }
+
   private fun appendLine(
     kind: TerminalStreamKind,
     text: String,
@@ -915,5 +1158,7 @@ class SandboxTerminalClient(
   companion object {
     private const val MAX_BUFFER_LINES = 500
     private const val MAX_RECONNECT_ATTEMPTS = 5
+    private val OSC_REGEX = Regex("\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)")
+    private val NON_SGR_CSI_REGEX = Regex("\u001B\\[[0-9;?]*[A-LN-Za-ln-z]")
   }
 }

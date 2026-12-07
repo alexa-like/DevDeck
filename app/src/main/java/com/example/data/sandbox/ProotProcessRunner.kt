@@ -40,13 +40,49 @@ class ProotProcessRunner(
   suspend fun runCommand(
     command: String,
     workingDir: String,
+    projectId: String? = null,
     onOutputLine: ((isStderr: Boolean, line: String) -> Unit)? = null,
   ): CommandExecutionResult =
     withContext(Dispatchers.IO) {
       linuxManager.executeCommand(
         command = command,
         workingDir = workingDir,
+        projectId = projectId,
         onOutputLine = onOutputLine,
       )
     }
+
+  fun startInteractiveSession(
+    workingDir: String,
+    projectId: String? = null,
+    cols: Int = 80,
+    rows: Int = 28,
+    onOutputChunk: (String) -> Unit,
+    onExit: (Int) -> Unit,
+  ): Result<ProotInteractiveSession> =
+    linuxManager.startInteractiveSession(
+      workingDir = workingDir,
+      projectId = projectId,
+      cols = cols,
+      rows = rows,
+      onOutputChunk = onOutputChunk,
+      onExit = onExit,
+    )
+
+  fun startBackgroundCommand(
+    command: String,
+    workingDir: String,
+    projectId: String? = null,
+    extraEnv: Map<String, String> = emptyMap(),
+    onOutputLine: (isStderr: Boolean, line: String) -> Unit,
+    onExit: (Int) -> Unit,
+  ): Result<ProotBackgroundProcess> =
+    linuxManager.startBackgroundCommand(
+      command = command,
+      workingDir = workingDir,
+      projectId = projectId,
+      extraEnv = extraEnv,
+      onOutputLine = onOutputLine,
+      onExit = onExit,
+    )
 }

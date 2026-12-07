@@ -95,8 +95,14 @@ class MainViewModel(
     val database = ShellPilotDatabase.getInstance(application)
     val workspaceDao = database.workspaceDao()
     val keyVault: KeyVaultRepository = SecureKeyVault(application)
+    val prootProjectsDir =
+      File(application.filesDir, "ubuntu-rootfs/root/projects").apply { mkdirs() }
+    val legacyWorkspacesDir = File(application.filesDir, "workspaces")
     val fileRepository: WorkspaceFileRepository =
-      LocalWorkspaceFileRepository(File(application.filesDir, "workspaces"))
+      LocalWorkspaceFileRepository(
+        workspacesBaseDir = prootProjectsDir,
+        legacyMigrationSourceDir = legacyWorkspacesDir,
+      )
     val gitClient =
       GitHubRepositoryClient(
         keyVault = keyVault,
@@ -463,6 +469,11 @@ class MainViewModel(
       .launchIn(viewModelScope)
 
     sandboxTransport
+      .observePtyActive()
+      .onEach { active -> _uiState.update { it.copy(isPtyActive = active) } }
+      .launchIn(viewModelScope)
+
+    sandboxTransport
       .observeProotEnvironment()
       .onEach { env -> _uiState.update { it.copy(prootEnvironment = env) } }
       .launchIn(viewModelScope)
@@ -488,6 +499,10 @@ class MainViewModel(
 
       is MainUiEvent.SelectTab -> {
         _uiState.update { it.copy(activeTab = event.tab) }
+        if (event.tab == WorkspaceTab.FILES) {
+          val projId = _uiState.value.activeProject.id
+          viewModelScope.launch { fileRepository.refreshFileTree(projId) }
+        }
       }
 
       is MainUiEvent.SetProjectSwitcherOpen -> {
@@ -699,8 +714,44 @@ class MainViewModel(
 
       is MainUiEvent.RunTerminalCommand -> {
         val project = _uiState.value.activeProject
+        val cleanCmd = event.command.trim()
+        if (cleanCmd.isBlank()) return
         viewModelScope.launch {
-          sandboxTransport.executeCommand(project.id, event.command, project.remotePath)
+          if (_uiState.value.isPtyActive) {
+            sandboxTransport.sendPtyInput("$cleanCmd\n")
+          } else {
+            val activeProvider = currentActiveSandboxProvider()
+            val canUseLocalProot =
+              sandboxTransport.isLocalProotReady() &&
+                (activeProvider == null || activeProvider.isLocalFallback) &&
+                _uiState.value.sandboxConnectionState != SandboxConnectionState.CONNECTED
+            if (canUseLocalProot && isInteractiveShellOrCliCommand(cleanCmd)) {
+              val started = sandboxTransport.startPtySession(project.id, project.remotePath)
+              if (started.isSuccess) {
+                val baseBin = cleanCmd.split(Regex("\\s+")).firstOrNull().orEmpty()
+                if (baseBin != "bash" && baseBin != "sh") {
+                  sandboxTransport.sendPtyInput("$cleanCmd\n")
+                }
+              }
+            } else {
+              sandboxTransport.executeCommand(project.id, cleanCmd, project.remotePath)
+            }
+          }
+        }
+      }
+
+      is MainUiEvent.SendTerminalRawInput -> {
+        viewModelScope.launch { sandboxTransport.sendPtyInput(event.rawInput) }
+      }
+
+      is MainUiEvent.TogglePtySession -> {
+        val project = _uiState.value.activeProject
+        viewModelScope.launch {
+          if (_uiState.value.isPtyActive) {
+            sandboxTransport.stopPtySession()
+          } else {
+            sandboxTransport.startPtySession(project.id, project.remotePath)
+          }
         }
       }
 
@@ -1944,6 +1995,20 @@ class MainViewModel(
       ?: state.sandboxProviders.firstOrNull { it.isLocalFallback }
   }
 
+  private fun isInteractiveShellOrCliCommand(command: String): Boolean {
+    val parts = command.trim().split(Regex("\\s+"))
+    if (parts.isEmpty()) return false
+    val bin = parts.first()
+    val hasChainOperators =
+      command.contains("&&") || command.contains("||") || command.contains(";") || command.contains("|")
+    if (hasChainOperators) return false
+    return when (bin) {
+      "claude", "codex", "bash", "sh", "vim", "vi", "nano", "htop", "top", "less" -> true
+      "python3", "python", "node" -> parts.size == 1
+      else -> false
+    }
+  }
+
   private fun switchToProject(project: ProjectContext) {
     orchestrator.resetSessionAutoAllow()
     livePreviewManager.stopPreviewAsync("Switched project to ${project.name}")
@@ -1959,6 +2024,9 @@ class MainViewModel(
       )
     }
     viewModelScope.launch {
+      if (_uiState.value.isPtyActive) {
+        sandboxTransport.stopPtySession()
+      }
       startupReady.await()
       userPreferencesRepository.setActiveProjectId(project.id)
       fileRepository.ensureProjectInitialized(project.id)

@@ -54,6 +54,7 @@ data class MainUiState(
   val lastExitCode: Int? = null,
   val commandHistory: List<String> = emptyList(),
   val isTerminalCommandRunning: Boolean = false,
+  val isPtyActive: Boolean = false,
   val marketTelemetry: MarketTelemetrySnapshot = MarketTelemetrySnapshot(),
   val isMarketTelemetryEnabled: Boolean = false,
   val sandboxEndpointUrl: String = "",
@@ -163,6 +164,8 @@ sealed interface MainUiEvent {
   data class DeleteWorkspaceFile(val relativePath: String) : MainUiEvent
   data object ClearFileActionError : MainUiEvent
   data class RunTerminalCommand(val command: String) : MainUiEvent
+  data class SendTerminalRawInput(val rawInput: String) : MainUiEvent
+  data object TogglePtySession : MainUiEvent
   data object SendTerminalInterrupt : MainUiEvent
   data object ClearTerminal : MainUiEvent
   data class SetSandboxConfigOpen(val open: Boolean) : MainUiEvent

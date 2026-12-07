@@ -11,13 +11,21 @@ import com.example.domain.model.PreviewLogLevel
 import com.example.domain.model.PreviewOutputMode
 import com.example.domain.model.PreviewViewportMode
 import com.example.domain.model.ProjectContext
+import com.example.domain.model.ProjectRuntimeKind
 import com.example.domain.model.SavedSandboxProviderConfig
 import com.example.domain.model.TerminalStreamKind
 import com.example.domain.repository.SandboxTransport
 import com.example.domain.repository.WorkspaceFileRepository
+import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +65,8 @@ class LivePreviewManager(
 
   private var inactivityJob: Job? = null
   private var activeCloudSandboxId: String? = null
+  private val localDevServerLock = Any()
+  private var activeLocalDevServerStop: (() -> Unit)? = null
   @Volatile private var lastActiveProvider: SavedSandboxProviderConfig? = null
 
   fun setActiveSandboxProvider(provider: SavedSandboxProviderConfig?) {
@@ -230,7 +240,25 @@ class LivePreviewManager(
       "Detected ${spec.frameworkSummary} (${spec.entryFile}) · target command: ${spec.startCommand}",
     )
 
-    // Step 1: Dependency installation
+    // Attempt real on-device Ubuntu PRoot dev server when local runtime is provisioned
+    val isLocalProvider = activeProvider == null || activeProvider.isLocalFallback
+    if (isLocalProvider &&
+      spec.outputMode == PreviewOutputMode.WEB_URL &&
+      sandboxTransport?.isLocalProotReady() == true
+    ) {
+      val startedRealServer =
+        tryStartLocalProotDevServer(
+          project = project,
+          spec = spec,
+          activeProvider = activeProvider,
+          cliLines = cliLinesIfAny(spec),
+        )
+      if (startedRealServer) {
+        return
+      }
+    }
+
+    // Step 1: Dependency installation (Cloud or cached local preview)
     if (!spec.installCommand.isNullOrBlank()) {
       _previewState.update {
         it.copy(
@@ -391,7 +419,7 @@ class LivePreviewManager(
         name = current.projectName,
         branch = "main",
         sandboxImage = "",
-        remotePath = "/workspace/${current.projectName}",
+        remotePath = "/root/projects/$projId",
       ),
       lastActiveProvider,
     )
@@ -467,6 +495,7 @@ class LivePreviewManager(
       inactivityJob?.cancel()
       inactivityJob = null
       localLoopbackServer.stop()
+      stopActiveLocalDevServer()
       val projectId = current.projectId
       val cloudId = activeCloudSandboxId
       val provider = lastActiveProvider
@@ -503,6 +532,7 @@ class LivePreviewManager(
     inactivityJob?.cancel()
     inactivityJob = null
     localLoopbackServer.stop()
+    stopActiveLocalDevServer()
     val current = _previewState.value
     val projectId = current.projectId
     val cloudId = activeCloudSandboxId
@@ -514,6 +544,200 @@ class LivePreviewManager(
     if (current.status != LivePreviewStatus.IDLE) {
       _previewState.value = LivePreviewState(statusDetail = reason)
     }
+  }
+
+  private fun stopActiveLocalDevServer() {
+    val stopper =
+      synchronized(localDevServerLock) {
+        val current = activeLocalDevServerStop
+        activeLocalDevServerStop = null
+        current
+      }
+    runCatching { stopper?.invoke() }
+  }
+
+  private fun cliLinesIfAny(spec: DetectedProjectSpec): List<String> = emptyList()
+
+  private suspend fun tryStartLocalProotDevServer(
+    project: ProjectContext,
+    spec: DetectedProjectSpec,
+    activeProvider: SavedSandboxProviderConfig?,
+    cliLines: List<String>,
+  ): Boolean {
+    val transport = sandboxTransport ?: return false
+    stopActiveLocalDevServer()
+
+    val subDir =
+      if (spec.entryFile.contains('/')) spec.entryFile.substringBeforeLast('/').trim('/')
+      else ""
+    val guestWorkingDir =
+      if (subDir.isNotEmpty()) "/root/projects/${project.id}/$subDir"
+      else "/root/projects/${project.id}"
+
+    val hostWorkDir =
+      fileRepository.projectRootDir(project.id)?.let { root ->
+        if (subDir.isNotEmpty()) File(root, subDir) else root
+      }
+
+    // Step 1: Run dependency installation inside PRoot only when missing
+    val installCmd = spec.installCommand
+    if (!installCmd.isNullOrBlank()) {
+      val needsInstall =
+        when {
+          installCmd.contains("npm", ignoreCase = true) ->
+            hostWorkDir == null || !File(hostWorkDir, "node_modules").exists()
+          installCmd.contains("pip", ignoreCase = true) ->
+            hostWorkDir != null &&
+              File(hostWorkDir, "requirements.txt").exists() &&
+              !File(hostWorkDir, ".deps_installed").exists()
+          else -> false
+        }
+      if (needsInstall) {
+        _previewState.update {
+          it.copy(
+            status = LivePreviewStatus.INSTALLING,
+            detectedSpec = spec,
+            statusDetail = "Installing dependencies in Ubuntu PRoot ($installCmd)...",
+          )
+        }
+        val effectiveInstallCmd =
+          if (installCmd.startsWith("pip ")) "$installCmd --break-system-packages"
+          else installCmd
+        appendLog(PreviewLogLevel.INFO, "$ $effectiveInstallCmd (in $guestWorkingDir)")
+        val installRes =
+          transport.executeCommand(project.id, effectiveInstallCmd, guestWorkingDir)
+        installRes.onSuccess { cmd ->
+          if (cmd.exitCode == 0 && installCmd.contains("pip", ignoreCase = true) && hostWorkDir != null) {
+            runCatching { File(hostWorkDir, ".deps_installed").writeText("ok\n") }
+          } else if (cmd.exitCode != 0) {
+            appendLog(
+              PreviewLogLevel.STDERR,
+              "Dependency install exited ${cmd.exitCode}; attempting dev server startup anyway.",
+            )
+          }
+        }.onFailure { err ->
+          appendLog(
+            PreviewLogLevel.STDERR,
+            "Dependency install warning: ${err.message ?: "unknown"}",
+          )
+        }
+      }
+    }
+
+    val freePort =
+      runCatching {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+      }.getOrNull() ?: return false
+
+    val launchCommand = rewriteCommandForLoopbackPort(spec, freePort)
+    _previewState.update {
+      it.copy(
+        status = LivePreviewStatus.STARTING,
+        detectedSpec = spec,
+        statusDetail = "Launching ${spec.frameworkSummary} on 127.0.0.1:$freePort...",
+      )
+    }
+    appendLog(PreviewLogLevel.INFO, "$ $launchCommand (cwd=$guestWorkingDir)")
+
+    val exitedEarly = AtomicBoolean(false)
+    val exitCodeRef = AtomicInteger(-1)
+    val serverResult =
+      transport.startLocalDevServer(
+        projectId = project.id,
+        command = launchCommand,
+        workingDir = guestWorkingDir,
+        extraEnv =
+          mapOf(
+            "PORT" to freePort.toString(),
+            "HOST" to "127.0.0.1",
+            "HOSTNAME" to "127.0.0.1",
+            "BROWSER" to "none",
+          ),
+        onOutputLine = { isErr, line ->
+          val clean = stripAnsi(line).trim()
+          if (clean.isNotEmpty()) {
+            appendLog(
+              if (isErr) PreviewLogLevel.STDERR else PreviewLogLevel.STDOUT,
+              clean,
+            )
+          }
+        },
+        onExit = { code ->
+          exitedEarly.set(true)
+          exitCodeRef.set(code)
+          appendLog(
+            if (code == 0) PreviewLogLevel.INFO else PreviewLogLevel.STDERR,
+            "PRoot dev server exited with code $code",
+          )
+        },
+      )
+
+    val stopFn =
+      serverResult.getOrElse { err ->
+        appendLog(
+          PreviewLogLevel.STDERR,
+          "Unable to launch local PRoot dev server (${err.message}); falling back to static preview.",
+        )
+        return false
+      }
+
+    synchronized(localDevServerLock) {
+      activeLocalDevServerStop = stopFn
+    }
+
+    val isListening = awaitLoopbackPortReady(freePort, exitedEarly)
+    if (!isListening) {
+      stopActiveLocalDevServer()
+      appendLog(
+        PreviewLogLevel.STDERR,
+        "PRoot dev server did not open 127.0.0.1:$freePort (exit=${exitCodeRef.get()}); using loopback preview fallback.",
+      )
+      return false
+    }
+
+    localLoopbackServer.stop()
+    val baseUrl = "http://127.0.0.1:$freePort"
+    appendLog(
+      PreviewLogLevel.INFO,
+      "Ubuntu PRoot live server listening on $baseUrl",
+    )
+    _previewState.update { state ->
+      state.copy(
+        status = LivePreviewStatus.RUNNING,
+        detectedSpec = spec,
+        basePreviewUrl = baseUrl,
+        currentRoute = spec.detectedRoutes.firstOrNull() ?: "/",
+        port = freePort,
+        isRemoteForwarded = false,
+        reloadToken = state.reloadToken + 1L,
+        cliOutputLines = cliLines,
+        lastError = null,
+        statusDetail = "Live in Ubuntu PRoot (:$freePort)",
+        lastActivityMs = System.currentTimeMillis(),
+      )
+    }
+    restartInactivityTimer(project, activeProvider)
+    return true
+  }
+
+  private suspend fun awaitLoopbackPortReady(
+    port: Int,
+    exitedEarly: AtomicBoolean,
+    maxWaitMs: Long = 10_000L,
+  ): Boolean {
+    val deadline = System.currentTimeMillis() + maxWaitMs
+    while (System.currentTimeMillis() < deadline && !exitedEarly.get()) {
+      val connected =
+        runCatching {
+          Socket().use { socket ->
+            socket.connect(InetSocketAddress("127.0.0.1", port), 200)
+            true
+          }
+        }.getOrDefault(false)
+      if (connected) return true
+      delay(200L)
+    }
+    return false
   }
 
   private fun restartInactivityTimer(
@@ -551,11 +775,37 @@ class LivePreviewManager(
   fun close() {
     inactivityJob?.cancel()
     localLoopbackServer.stop()
+    stopActiveLocalDevServer()
     scope.cancel()
   }
 
   companion object {
     const val DEFAULT_INACTIVITY_TIMEOUT_MS = 5 * 60_000L
     private const val MAX_CONSOLE_LOGS = 200
+
+    internal fun rewriteCommandForLoopbackPort(spec: DetectedProjectSpec, port: Int): String {
+      var cmd = spec.startCommand.replace("0.0.0.0", "127.0.0.1")
+      return when (spec.runtimeKind) {
+        ProjectRuntimeKind.STATIC_WEB ->
+          "python3 -m http.server $port --bind 127.0.0.1"
+        ProjectRuntimeKind.REACT_VITE -> {
+          val replacedPort = cmd.replace(Regex("""--port\s+\d+"""), "--port $port")
+          if (replacedPort.contains("--port")) replacedPort
+          else "$replacedPort --port $port"
+        }
+        ProjectRuntimeKind.NEXT_JS -> {
+          cmd
+            .replace(Regex("""-H\s+\S+"""), "-H 127.0.0.1")
+            .replace(Regex("""-p\s+\d+"""), "-p $port")
+        }
+        ProjectRuntimeKind.PYTHON_WEB -> {
+          cmd
+            .replace(Regex("""--port(?:=|\s+)\d+"""), "--port $port")
+            .replace(Regex("""127\.0\.0\.1:\d+"""), "127.0.0.1:$port")
+            .replace(Regex("""--server\.port\s+\d+"""), "--server.port $port")
+        }
+        else -> cmd
+      }
+    }
   }
 }

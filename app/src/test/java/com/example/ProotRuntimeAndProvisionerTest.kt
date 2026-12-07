@@ -143,6 +143,8 @@ class ProotRuntimeAndProvisionerTest {
     assertTrue(cmd.contains(File(files, "ubuntu-rootfs").absolutePath))
     assertTrue(cmd.contains("-w"))
     assertTrue(cmd.contains("/root/projects"))
+    assertTrue(cmd.contains("UV_USE_IO_URING=0"))
+    assertEquals("0", pb.environment()["UV_USE_IO_URING"])
     assertEquals(File(nativeLib, "libproot-loader.so").absolutePath, pb.environment()["PROOT_LOADER"])
     assertEquals(cache.absolutePath, pb.environment()["PROOT_TMP_DIR"])
   }
@@ -233,9 +235,18 @@ class ProotRuntimeAndProvisionerTest {
       assertEquals(2, executedCommands.size)
       assertTrue(executedCommands[0].contains("apt-get install -y curl git ca-certificates build-essential python3 python3-pip nodejs npm"))
       assertTrue(executedCommands[1].contains("npm install -g @anthropic-ai/claude-code @openai/codex"))
+      assertTrue(executedCommands[1].contains("UV_USE_IO_URING=0"))
       assertTrue(File(rootfsDir, CliProvisioner.MARKER_ROOTFS_READY).exists())
       assertTrue(File(rootfsDir, CliProvisioner.MARKER_CLI_READY).exists())
       assertTrue(File(rootfsDir, "etc/resolv.conf").readText().contains("8.8.8.8"))
+      assertTrue(File(rootfsDir, "etc/apt/apt.conf.d/99proot").exists())
+      assertTrue(File(rootfsDir, "etc/dpkg/dpkg.cfg.d/01_nodoc").exists())
+      assertTrue(File(rootfsDir, "usr/sbin/policy-rc.d").exists())
+      assertTrue(File(rootfsDir, "etc/environment").readText().contains("UV_USE_IO_URING=0"))
+      assertTrue(File(rootfsDir, "etc/profile.d/proot-node.sh").readText().contains("UV_USE_IO_URING=0"))
+      assertTrue(File(rootfsDir, "usr/local/lib/node_modules").exists())
+      assertTrue(File(rootfsDir, "root/.npm/_logs").exists())
+      assertTrue(File(rootfsDir, "root/.npmrc").exists())
       assertTrue(File(rootfsDir, "root/projects").exists())
 
       val snap = manager.refreshEnvironmentSnapshot()
@@ -405,5 +416,357 @@ class ProotRuntimeAndProvisionerTest {
     } finally {
       server.shutdown()
     }
+  }
+
+  @Test
+  fun `ensureProotRuntimeLibs safely replaces broken symlink and provisions libtalloc_so_2`() {
+    val files = tempFolder.newFolder("files_symlink_test")
+    val cache = tempFolder.newFolder("cache_symlink_test")
+    val nativeLib = tempFolder.newFolder("native_symlink_test")
+
+    // Create libtalloc.so in nativeLib
+    val tallocContent = "ELF_TALLOC_VERSION_2_CONTENT"
+    File(nativeLib, "libtalloc.so").writeText(tallocContent)
+    File(nativeLib, "libandroid-shmem.so").writeText("SHMEM_CONTENT")
+    File(nativeLib, "libproot.so").writeText("PROOT_CONTENT")
+    File(nativeLib, "libproot-loader.so").writeText("LOADER_CONTENT")
+
+    val ctx = createTestContext(files, cache, nativeLib)
+    val manager = ProotLinuxManager(ctx)
+
+    val prootLibDir = File(files, "proot-lib").also { it.mkdirs() }
+    val brokenLink = File(prootLibDir, "libtalloc.so.2")
+
+    // Simulate broken symlink pointing to an obsolete / deleted APK path
+    runCatching {
+      android.system.Os.symlink("/data/app/~~obsolete_apk_path/libtalloc.so", brokenLink.absolutePath)
+    }
+
+    // Call ensureProotRuntimeLibs
+    val ok = manager.ensureProotRuntimeLibs()
+    assertTrue("ensureProotRuntimeLibs should succeed", ok)
+
+    // The broken symlink must be removed and replaced by a real file
+    assertTrue(brokenLink.exists())
+    assertEquals(tallocContent, brokenLink.readText())
+
+    val tallocSo = File(prootLibDir, "libtalloc.so")
+    assertTrue(tallocSo.exists())
+    assertEquals(tallocContent, tallocSo.readText())
+
+    val shmem = File(prootLibDir, "libandroid-shmem.so")
+    assertTrue(shmem.exists())
+    assertEquals("SHMEM_CONTENT", shmem.readText())
+
+    // Also verify deleteFileOrSymlink directly
+    val testSymlink = File(prootLibDir, "test_broken_link")
+    runCatching {
+      android.system.Os.symlink("/nonexistent/target", testSymlink.absolutePath)
+    }
+    manager.deleteFileOrSymlink(testSymlink)
+    assertFalse(testSymlink.exists())
+  }
+
+  @Test
+  fun `cliProvisioner configures optional optionalDeps postinstall script and repairs stubbed claude`() = runTest {
+    val files = tempFolder.newFolder("files_stub_repair")
+    val cache = tempFolder.newFolder("cache_stub_repair")
+    val rootfsDir = File(files, "ubuntu-rootfs").apply { mkdirs() }
+
+    // Simulate an existing rootfs where apt tools & marker exist, but claude was left as the 393-byte stub
+    File(rootfsDir, CliProvisioner.MARKER_ROOTFS_READY).writeText("extracted\n")
+    File(rootfsDir, CliProvisioner.MARKER_CLI_READY).writeText("old_broken_run\n")
+    File(rootfsDir, "usr/bin").mkdirs()
+    listOf("git", "curl", "python3", "node", "npm").forEach {
+      File(rootfsDir, "usr/bin/$it").writeText("#!/bin/sh\n")
+    }
+    val claudePkgBin = File(rootfsDir, "usr/local/lib/node_modules/@anthropic-ai/claude-code/bin").apply { mkdirs() }
+    val stubFile = File(claudePkgBin, "claude.exe")
+    stubFile.writeText("echo \"Error: claude native binary not installed.\" >&2\nexit 1\n")
+
+    // Also simulate a legacy broken host-path symlink in /usr/local/bin/codex
+    val localBinDir = File(rootfsDir, "root/projects/node_modules/.bin").apply { mkdirs() }
+    val localCodexBin = File(localBinDir, "codex").apply { writeText("#!/usr/bin/env node\n") }
+    val usrLocalBin = File(rootfsDir, "usr/local/bin").apply { mkdirs() }
+    val legacyHostSymlink = File(usrLocalBin, "codex")
+    runCatching {
+      android.system.Os.symlink(localCodexBin.absolutePath, legacyHostSymlink.absolutePath)
+    }
+
+    val provisioner = CliProvisioner()
+    assertTrue(provisioner.hasBrokenCliStub(rootfsDir))
+
+    val executedCommands = mutableListOf<String>()
+    val res =
+      provisioner.provisionEnvironment(
+        rootfsDir = rootfsDir,
+        cacheDir = cache,
+        hasProotBinaries = true,
+        forceReinstall = false,
+      ) { cmd, _, _, _ ->
+        executedCommands.add(cmd)
+        // Simulate verify script replacing stub with real ELF binary (>65KB) and codex vendor dir
+        val elfPayload = ByteArray(70_000).also {
+          it[0] = 0x7f
+          it[1] = 'E'.code.toByte()
+          it[2] = 'L'.code.toByte()
+          it[3] = 'F'.code.toByte()
+        }
+        stubFile.writeBytes(elfPayload)
+        File(rootfsDir, "usr/local/lib/node_modules/@openai/codex/bin").mkdirs()
+        File(rootfsDir, "usr/local/lib/node_modules/@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin").mkdirs()
+        CommandExecutionResult(
+          command = cmd,
+          exitCode = 0,
+          stdout = "Verified claude: 2.1.337",
+          stderr = "",
+          durationMs = 10L,
+          sandboxMode = SandboxConnectionState.CONNECTED,
+        )
+      }
+
+    assertTrue(res.isSuccess)
+    // Apt was skipped because apt tools were already present; only CLI install/repair ran
+    assertEquals(1, executedCommands.size)
+    val npmCmd = executedCommands[0]
+    assertTrue(npmCmd.contains("--include=optional"))
+    assertTrue(npmCmd.contains("--foreground-scripts"))
+    assertTrue(npmCmd.contains("unset npm_config_omit npm_config_ignore_scripts"))
+    assertTrue(npmCmd.contains(CliProvisioner.VERIFY_CLIS_SCRIPT_GUEST_PATH))
+
+    val npmrc = File(rootfsDir, "etc/npmrc").readText()
+    assertTrue(npmrc.contains("foreground-scripts=true"))
+    assertTrue(npmrc.contains("ignore-scripts=false"))
+    assertTrue(npmrc.contains("include=optional"))
+
+    val verifyScript = File(rootfsDir, CliProvisioner.VERIFY_CLIS_SCRIPT_GUEST_PATH.removePrefix("/"))
+    assertTrue(verifyScript.exists())
+    assertTrue(verifyScript.canExecute())
+
+    // Legacy host symlink must have been rewritten to guest path (no host tempFolder path)
+    if (java.nio.file.Files.isSymbolicLink(legacyHostSymlink.toPath())) {
+      val target = java.nio.file.Files.readSymbolicLink(legacyHostSymlink.toPath()).toString()
+      assertEquals("/root/projects/node_modules/.bin/codex", target)
+    }
+
+    assertFalse(provisioner.hasBrokenCliStub(rootfsDir))
+    assertTrue(provisioner.hasNativeCliBinariesOnDisk(rootfsDir))
+  }
+
+  @Test
+  fun `cliProvisioner refuses to mark ready when npm exits nonzero with only claude stub`() = runTest {
+    val files = tempFolder.newFolder("files_stub_fail")
+    val cache = tempFolder.newFolder("cache_stub_fail")
+    val rootfsDir = File(files, "ubuntu-rootfs").apply { mkdirs() }
+
+    File(rootfsDir, CliProvisioner.MARKER_ROOTFS_READY).writeText("extracted\n")
+    File(rootfsDir, "usr/bin").mkdirs()
+    listOf("git", "curl", "python3", "node", "npm").forEach {
+      File(rootfsDir, "usr/bin/$it").writeText("#!/bin/sh\n")
+    }
+
+    val provisioner = CliProvisioner()
+    val res =
+      provisioner.provisionEnvironment(
+        rootfsDir = rootfsDir,
+        cacheDir = cache,
+        hasProotBinaries = true,
+        forceReinstall = false,
+      ) { cmd, _, _, _ ->
+        val claudePkgBin = File(rootfsDir, "usr/local/lib/node_modules/@anthropic-ai/claude-code/bin").apply { mkdirs() }
+        File(claudePkgBin, "claude.exe").writeText("echo \"Error: claude native binary not installed.\" >&2\nexit 1\n")
+        File(rootfsDir, "usr/local/bin").mkdirs()
+        File(rootfsDir, "usr/local/bin/claude").writeText("stub symlink placeholder")
+        CommandExecutionResult(
+          command = cmd,
+          exitCode = 1,
+          stdout = "",
+          stderr = "claude --version failed",
+          durationMs = 10L,
+          sandboxMode = SandboxConnectionState.CONNECTED,
+        )
+      }
+
+    assertTrue(res.isFailure)
+    assertFalse(File(rootfsDir, CliProvisioner.MARKER_CLI_READY).exists())
+  }
+
+  @Test
+  fun `prootLinuxManager maps workspace paths to root projects and builds interactive PTY builder`() {
+    val files = tempFolder.newFolder("files_pty")
+    val cache = tempFolder.newFolder("cache_pty")
+    val nativeLib = tempFolder.newFolder("native_pty")
+    File(nativeLib, "libproot.so").writeText("elf")
+    File(nativeLib, "libproot-loader.so").writeText("loader")
+
+    val rootfs = File(files, "ubuntu-rootfs").apply { mkdirs() }
+    File(rootfs, "bin").mkdirs()
+    File(rootfs, "bin/bash").writeText("#!/bin/sh\n")
+    File(rootfs, "usr/bin").mkdirs()
+    File(rootfs, "usr/bin/python3").writeText("#!/bin/sh\n")
+
+    val ctx = createTestContext(files, cache, nativeLib)
+    val manager = ProotLinuxManager(ctx)
+
+    // Mapping check
+    assertEquals(
+      "/root/projects/proj-api",
+      manager.resolveGuestWorkingDir("/workspace/edge-gateway-ts", "proj-api"),
+    )
+    assertTrue(File(rootfs, "root/projects/proj-api").isDirectory)
+
+    // Interactive PTY builder installs shellpilot-pty.py and configures PTY args + project env
+    val pb =
+      manager.buildInteractiveShellProcessBuilder(
+        workingDir = "/workspace/edge-gateway-ts",
+        projectId = "proj-api",
+        cols = 96,
+        rows = 32,
+      )
+    val ptyScript = File(rootfs, CliProvisioner.PTY_BRIDGE_SCRIPT_GUEST_PATH.removePrefix("/"))
+    assertTrue(ptyScript.exists())
+    assertTrue(ptyScript.canExecute())
+    assertTrue(ptyScript.readText().contains("pty.openpty()"))
+
+    val cmd = pb.command()
+    assertTrue(cmd.contains("/root/projects/proj-api"))
+    assertTrue(cmd.contains("/usr/bin/python3"))
+    assertTrue(cmd.contains(CliProvisioner.PTY_BRIDGE_SCRIPT_GUEST_PATH))
+    assertTrue(cmd.contains("/bin/bash"))
+    assertTrue(cmd.contains("TERM=xterm-256color"))
+    assertTrue(cmd.contains("COLUMNS=96"))
+    assertTrue(cmd.contains("LINES=32"))
+    assertTrue(cmd.any { it.startsWith("PATH=/root/projects/proj-api/node_modules/.bin:") })
+    assertTrue(cmd.any { it.startsWith("NODE_PATH=/root/projects/proj-api/node_modules:") })
+  }
+
+  @Test
+  fun `sandboxTerminalClient consumes PTY output with ANSI colors CR overwrite backspace and file refresh`() =
+    runTest {
+      val repo =
+        com.example.data.local.LocalWorkspaceFileRepository(
+          workspacesBaseDir = tempFolder.newFolder("pty_repo"),
+          ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+        )
+      val client =
+        com.example.data.sandbox.SandboxTerminalClient(
+          fileRepository = repo,
+          simulatedChunkDelayMs = 0L,
+        )
+      try {
+        // Simulate external Linux tool creating a file on disk inside /root/projects/<id>
+        val diskRoot = repo.projectRootDir("proj-api")!!
+        diskRoot.mkdirs()
+        File(diskRoot, "generated_by_pty.txt").writeText("hello from ubuntu")
+
+        client.consumePtyOutputChunk("\u001B[?25l\u001B]0;title\u0007\u001B[32mDownloading 50%\rDownloading 100%\u001B[0m\n", "proj-api")
+        client.consumePtyOutputChunk("ab\u0008c", "proj-api")
+
+        val lines = client.observeTerminalStream().value
+        assertTrue(lines.any { it.text == "\u001B[32mDownloading 50%\rDownloading 100%\u001B[0m" || it.text == "Downloading 100%\u001B[0m" })
+        assertTrue(lines.any { it.text == "ac" })
+
+        repo.refreshFileTree("proj-api")
+        val listed = repo.listDir("proj-api", ".").getOrThrow()
+        assertTrue(listed.any { it.path == "generated_by_pty.txt" })
+      } finally {
+        client.close()
+      }
+    }
+
+  @Test
+  fun `localWorkspaceFileRepository prunes heavy dirs and migrates legacy workspace without overwriting`() =
+    runTest {
+      val legacyDir = tempFolder.newFolder("legacy_ws")
+      val prootProjectsDir = tempFolder.newFolder("proot_projects_ws")
+
+      // Legacy project files
+      File(legacyDir, "proj-custom/src").mkdirs()
+      File(legacyDir, "proj-custom/src/App.tsx").writeText("export const legacy = true;")
+      File(legacyDir, "proj-custom/README.md").writeText("legacy readme")
+
+      // Newer file already present inside PRoot projects dir must NOT be overwritten
+      File(prootProjectsDir, "proj-custom").mkdirs()
+      File(prootProjectsDir, "proj-custom/README.md").writeText("proot newer readme")
+
+      // Heavy directories created by npm/git inside PRoot must be pruned from file tree
+      File(prootProjectsDir, "proj-custom/node_modules/pkg").mkdirs()
+      File(prootProjectsDir, "proj-custom/node_modules/pkg/index.js").writeText("heavy")
+      File(prootProjectsDir, "proj-custom/.git/objects").mkdirs()
+      File(prootProjectsDir, "proj-custom/.git/objects/pack").writeText("blob")
+
+      val repo =
+        com.example.data.local.LocalWorkspaceFileRepository(
+          workspacesBaseDir = prootProjectsDir,
+          ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+          legacyMigrationSourceDir = legacyDir,
+        )
+      repo.ensureProjectInitialized("proj-custom")
+
+      // Migrated missing file, preserved existing PRoot file
+      assertEquals("export const legacy = true;", repo.readFile("proj-custom", "src/App.tsx").getOrThrow())
+      assertEquals("proot newer readme", repo.readFile("proj-custom", "README.md").getOrThrow())
+
+      // node_modules and .git are excluded from file tree
+      val tree = repo.listDir("proj-custom", ".").getOrThrow()
+      assertFalse(tree.any { it.path.contains("node_modules") || it.path.contains(".git") })
+      assertTrue(tree.any { it.path == "src/App.tsx" })
+    }
+
+  @Test
+  fun `terminalPane renders PTY toggle and extra keys and dispatches raw input events`() {
+    var toggledPty = false
+    val rawInputs = mutableListOf<String>()
+    val commands = mutableListOf<String>()
+    var interrupted = false
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = true) {
+        com.example.presentation.shell.components.TerminalPane(
+          project =
+            com.example.domain.model.ProjectContext(
+              id = "proj-api",
+              name = "edge-gateway-ts",
+              branch = "main",
+              sandboxImage = "ubuntu:24.04",
+              remotePath = "/root/projects/proj-api",
+            ),
+          connectionState = SandboxConnectionState.SIMULATED,
+          lastExitCode = 0,
+          commandHistory = listOf("ls"),
+          isCommandRunning = false,
+          lines = emptyList(),
+          onRunCommand = { commands.add(it) },
+          onSendInterrupt = { interrupted = true },
+          onClearTerminal = {},
+          onOpenSandboxConfig = {},
+          isPtyActive = true,
+          onSendRawInput = { rawInputs.add(it) },
+          onTogglePtySession = { toggledPty = true },
+          prootEnvironment =
+            ProotEnvironmentSnapshot(
+              hasProotBinary = true,
+              hasProotLoaderBinary = true,
+              isRootfsReady = true,
+              isCliProvisioned = true,
+            ),
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("terminal_pty_toggle_button").assertIsDisplayed().performClick()
+    assertTrue(toggledPty)
+
+    composeRule.onNodeWithTag("terminal_extra_keys_row").assertIsDisplayed()
+    composeRule.onNodeWithTag("terminal_key_esc").performClick()
+    composeRule.onNodeWithTag("terminal_key_tab").performClick()
+    composeRule.onNodeWithTag("terminal_key_eof").performClick()
+    assertEquals(listOf("\u001B", "\t", "\u0004"), rawInputs)
+
+    composeRule.onNodeWithTag("terminal_quick_claude").performScrollTo().performClick()
+    assertTrue(commands.contains("claude"))
+
+    composeRule.onNodeWithTag("terminal_ctrl_c_button").performScrollTo().performClick()
+    assertTrue(interrupted)
   }
 }
