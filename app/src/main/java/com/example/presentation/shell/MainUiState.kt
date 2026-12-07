@@ -6,15 +6,18 @@ import com.example.domain.model.AgentLoopState
 import com.example.domain.model.AgentMessage
 import com.example.domain.model.AgentToolCall
 import com.example.domain.model.ApprovalStatus
+import com.example.domain.model.ChatModelSelection
 import com.example.domain.model.FileNode
 import com.example.domain.model.GitHubAuthState
 import com.example.domain.model.GitHubRepoSummary
 import com.example.domain.model.GitWorkspaceSyncState
 import com.example.domain.model.LlmConfig
+import com.example.domain.model.LlmProviderType
 import com.example.domain.model.MarketTelemetrySnapshot
 import com.example.domain.model.ProjectContext
 import com.example.domain.model.ProviderKeySlot
 import com.example.domain.model.SandboxConnectionState
+import com.example.domain.model.SavedProviderConfig
 import com.example.domain.model.TerminalLine
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.WorkspaceFilePreview
@@ -41,6 +44,14 @@ data class MainUiState(
   val sandboxEndpointUrl: String = "",
   val keySlots: List<ProviderKeySlot> = emptyList(),
   val llmConfig: LlmConfig = LlmConfig(),
+  val providerConfigs: List<SavedProviderConfig> = emptyList(),
+  val chatModelSelection: ChatModelSelection = ChatModelSelection.GlobalAuto,
+  val selectedProviderIdForConfig: String = "openai",
+  val isTestingProviderKey: Boolean = false,
+  val keyValidationMessage: String? = null,
+  val keyValidationSuccess: Boolean? = null,
+  val isFetchingModels: Boolean = false,
+  val testingModelIds: Set<String> = emptySet(),
   val isTestingLlmConnection: Boolean = false,
   val isBiometricLockEnabled: Boolean = false,
   val isVaultUnlocked: Boolean = true,
@@ -76,7 +87,16 @@ data class MainUiState(
 
   val isActiveLlmConfigured: Boolean
     get() =
-      keySlots.firstOrNull { it.alias == llmConfig.activeProvider.slotAlias }?.isConfigured == true
+      when (val sel = chatModelSelection) {
+        is ChatModelSelection.GlobalAuto ->
+          providerConfigs.any { it.isKeyConfigured } ||
+            keySlots.firstOrNull { it.alias == llmConfig.activeProvider.slotAlias }?.isConfigured == true
+        is ChatModelSelection.ProviderAuto ->
+          providerConfigs.firstOrNull { it.providerId == sel.providerId }?.isKeyConfigured == true
+        is ChatModelSelection.SpecificModel ->
+          providerConfigs.firstOrNull { it.providerId == sel.providerId }?.isKeyConfigured == true ||
+            keySlots.firstOrNull { it.alias == llmConfig.activeProvider.slotAlias }?.isConfigured == true
+      }
 
   val hasBoundSandboxToken: Boolean
     get() = keySlots.firstOrNull { it.id == "sandbox" }?.isConfigured == true
@@ -122,6 +142,30 @@ sealed interface MainUiEvent {
   data class RevokeByokKey(val alias: String) : MainUiEvent
   data class UpdateLlmConfig(val config: LlmConfig) : MainUiEvent
   data object TestLlmConnection : MainUiEvent
+  data class SelectConfigProvider(val providerId: String) : MainUiEvent
+  data class TestProviderKey(
+    val protocol: LlmProviderType,
+    val baseUrl: String,
+    val apiKeyInput: String,
+    val existingAlias: String?,
+    val fallbackModel: String,
+  ) : MainUiEvent
+  data class SaveProviderKey(val providerId: String, val apiKey: String) : MainUiEvent
+  data class SaveCustomProvider(
+    val providerId: String?,
+    val displayName: String,
+    val baseUrl: String,
+    val protocol: LlmProviderType,
+    val apiKey: String,
+  ) : MainUiEvent
+  data class DeleteCustomProvider(val providerId: String) : MainUiEvent
+  data class FetchProviderModels(val providerId: String) : MainUiEvent
+  data class TestSingleModel(val providerId: String, val modelId: String) : MainUiEvent
+  data class SaveProviderEnabledModels(
+    val providerId: String,
+    val enabledModelIds: List<String>,
+  ) : MainUiEvent
+  data class SelectChatModel(val selection: ChatModelSelection) : MainUiEvent
   data class SetBiometricLockEnabled(val enabled: Boolean) : MainUiEvent
   data class SetVaultUnlocked(val unlocked: Boolean) : MainUiEvent
   data class SetVaultStatusMessage(val message: String?) : MainUiEvent

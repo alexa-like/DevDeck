@@ -176,6 +176,8 @@ fun MainScreen(
                     messages = uiState.messages,
                     pendingApprovalCount = uiState.pendingApprovalCount,
                     llmConfig = uiState.llmConfig,
+                    providerConfigs = uiState.providerConfigs,
+                    chatModelSelection = uiState.chatModelSelection,
                     isActiveLlmConfigured = uiState.isActiveLlmConfigured,
                     onSubmitPrompt = { prompt -> onEvent(MainUiEvent.SubmitAgentPrompt(prompt)) },
                     onAbortAgent = { onEvent(MainUiEvent.AbortAgent) },
@@ -185,6 +187,9 @@ fun MainScreen(
                       onEvent(MainUiEvent.OpenToolApproval(toolCall))
                     },
                     onInspectPendingHitl = openFirstPendingApproval,
+                    onSelectChatModel = { selection ->
+                      onEvent(MainUiEvent.SelectChatModel(selection))
+                    },
                     isSessionAutoAllowEnabled = uiState.isSessionAutoAllowEnabled,
                     isAlwaysAllowEnabled = uiState.isAlwaysAllowEnabled,
                     onDisableAutoAllow = {
@@ -235,8 +240,13 @@ fun MainScreen(
             WorkspaceTab.KEYS ->
               KeysVaultPane(
                 keySlots = uiState.keySlots,
-                llmConfig = uiState.llmConfig,
-                isTestingLlmConnection = uiState.isTestingLlmConnection,
+                providerConfigs = uiState.providerConfigs,
+                selectedProviderIdForConfig = uiState.selectedProviderIdForConfig,
+                isTestingProviderKey = uiState.isTestingProviderKey,
+                keyValidationMessage = uiState.keyValidationMessage,
+                keyValidationSuccess = uiState.keyValidationSuccess,
+                isFetchingModels = uiState.isFetchingModels,
+                testingModelIds = uiState.testingModelIds,
                 isBiometricLockEnabled = uiState.isBiometricLockEnabled,
                 isVaultUnlocked = uiState.isVaultUnlocked,
                 isMarketTelemetryEnabled = uiState.isMarketTelemetryEnabled,
@@ -244,8 +254,47 @@ fun MainScreen(
                 gitHubAuthState = uiState.gitHubAuthState,
                 gitSyncState = uiState.gitSyncState,
                 onSelectSlot = { slot -> onEvent(MainUiEvent.SelectKeySlot(slot)) },
-                onUpdateLlmConfig = { config -> onEvent(MainUiEvent.UpdateLlmConfig(config)) },
-                onTestLlmConnection = { onEvent(MainUiEvent.TestLlmConnection) },
+                onSelectConfigProvider = { providerId ->
+                  onEvent(MainUiEvent.SelectConfigProvider(providerId))
+                },
+                onTestProviderKey = { protocol, baseUrl, apiKeyInput, existingAlias, fallbackModel ->
+                  onEvent(
+                    MainUiEvent.TestProviderKey(
+                      protocol = protocol,
+                      baseUrl = baseUrl,
+                      apiKeyInput = apiKeyInput,
+                      existingAlias = existingAlias,
+                      fallbackModel = fallbackModel,
+                    )
+                  )
+                },
+                onSavePreconfiguredKey = { providerId, apiKey ->
+                  onEvent(MainUiEvent.SaveProviderKey(providerId, apiKey))
+                },
+                onSaveCustomProvider = { providerId, name, baseUrl, protocol, apiKey ->
+                  onEvent(
+                    MainUiEvent.SaveCustomProvider(
+                      providerId = providerId,
+                      displayName = name,
+                      baseUrl = baseUrl,
+                      protocol = protocol,
+                      apiKey = apiKey,
+                    )
+                  )
+                },
+                onRevokeProviderKey = { alias -> onEvent(MainUiEvent.RevokeByokKey(alias)) },
+                onDeleteCustomProvider = { providerId ->
+                  onEvent(MainUiEvent.DeleteCustomProvider(providerId))
+                },
+                onFetchModels = { providerId ->
+                  onEvent(MainUiEvent.FetchProviderModels(providerId))
+                },
+                onTestSingleModel = { providerId, modelId ->
+                  onEvent(MainUiEvent.TestSingleModel(providerId, modelId))
+                },
+                onSaveEnabledModels = { providerId, enabledModelIds ->
+                  onEvent(MainUiEvent.SaveProviderEnabledModels(providerId, enabledModelIds))
+                },
                 onSetBiometricLockEnabled = { enabled ->
                   onEvent(MainUiEvent.SetBiometricLockEnabled(enabled))
                 },

@@ -30,4 +30,11 @@
     <string name="action_always_allow">Always allow</string>
     <string name="action_show_details">Show Details</string>
     <string name="action_hide_details">Hide Details</string>
+    <string name="action_test_key">Test Key</string>
+    <string name="action_save_provider_key">Save Key</string>
+    <string name="action_fetch_models">Fetch Models</string>
+    <string name="action_save_models">Save Models</string>
+    <string name="action_test_model">Test</string>
+    <string name="label_custom_provider">Custom Provider</string>
+    <string name="label_model_auto">Auto</string>
 </resources>

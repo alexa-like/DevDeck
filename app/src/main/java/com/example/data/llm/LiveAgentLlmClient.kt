@@ -4,10 +4,13 @@ import com.example.domain.diff.UnifiedDiffGenerator
 import com.example.domain.model.AgentMessage
 import com.example.domain.model.AgentToolCall
 import com.example.domain.model.ApprovalStatus
+import com.example.domain.model.ChatModelSelection
 import com.example.domain.model.GitSyncAction
 import com.example.domain.model.LlmConfig
 import com.example.domain.model.LlmProviderType
 import com.example.domain.model.ProjectContext
+import com.example.domain.model.ProviderModelInfo
+import com.example.domain.model.SavedProviderConfig
 import com.example.domain.repository.AgentLlmClient
 import com.example.domain.repository.KeyVaultRepository
 import com.example.domain.repository.LlmTurnResponse
@@ -16,6 +19,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,9 +52,20 @@ class LiveAgentLlmClient(
   private val callCounter = AtomicInteger(500)
 
   override suspend fun isConfigured(): Boolean {
-    val config = keyVault.observeLlmConfig().value
-    val key = keyVault.readSecret(config.activeProvider.slotAlias)
-    return !key.isNullOrBlank()
+    val providers = keyVault.observeProviderConfigs().value
+    val selection = keyVault.observeChatModelSelection().value
+    val legacyConfig = keyVault.observeLlmConfig().value
+
+    return when (selection) {
+      is ChatModelSelection.GlobalAuto ->
+        providers.any { it.isKeyConfigured } ||
+          !keyVault.readSecret(legacyConfig.activeProvider.slotAlias).isNullOrBlank()
+      is ChatModelSelection.ProviderAuto ->
+        providers.firstOrNull { it.providerId == selection.providerId }?.isKeyConfigured == true
+      is ChatModelSelection.SpecificModel ->
+        providers.firstOrNull { it.providerId == selection.providerId }?.isKeyConfigured == true ||
+          !keyVault.readSecret(legacyConfig.activeProvider.slotAlias).isNullOrBlank()
+    }
   }
 
   override suspend fun testConnection(): Result<String> =
@@ -64,68 +79,7 @@ class LiveAgentLlmClient(
             )
         val baseUrl = resolveValidatedBaseUrl(config)
         val modelId = config.modelId.ifBlank { config.activeProvider.defaultModel }
-
-        val request =
-          when (config.activeProvider) {
-            LlmProviderType.GEMINI -> {
-              val payload =
-                JSONObject().apply {
-                  put(
-                    "contents",
-                    JSONArray().put(
-                      JSONObject().apply {
-                        put("role", "user")
-                        put("parts", JSONArray().put(JSONObject().put("text", "ping")))
-                      }
-                    ),
-                  )
-                  put("generationConfig", JSONObject().put("maxOutputTokens", 1))
-                }
-              Request.Builder()
-                .url("$baseUrl/v1beta/models/$modelId:generateContent")
-                .header("x-goog-api-key", apiKey)
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-            }
-
-            LlmProviderType.ANTHROPIC -> {
-              val payload =
-                JSONObject().apply {
-                  put("model", modelId)
-                  put("max_tokens", 1)
-                  put(
-                    "messages",
-                    JSONArray().put(JSONObject().put("role", "user").put("content", "ping")),
-                  )
-                }
-              Request.Builder()
-                .url("$baseUrl/v1/messages")
-                .header("x-api-key", apiKey)
-                .header("anthropic-version", "2023-06-01")
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-            }
-
-            LlmProviderType.OPENAI_COMPATIBLE -> {
-              val chatUrl =
-                if (baseUrl.endsWith("/chat/completions")) baseUrl
-                else "$baseUrl/chat/completions"
-              val payload =
-                JSONObject().apply {
-                  put("model", modelId)
-                  put("max_tokens", 1)
-                  put(
-                    "messages",
-                    JSONArray().put(JSONObject().put("role", "user").put("content", "ping")),
-                  )
-                }
-              Request.Builder()
-                .url(chatUrl)
-                .header("Authorization", "Bearer $apiKey")
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-            }
-          }
+        val request = buildModelPingRequest(config.activeProvider, baseUrl, apiKey, modelId)
 
         executeCancellable(request) { response ->
           if (!response.isSuccessful) {
@@ -133,6 +87,112 @@ class LiveAgentLlmClient(
             throw IllegalStateException("HTTP ${response.code}: $errBody")
           }
           "Verified ${config.activeProvider.displayName} ($modelId) · HTTP ${response.code}"
+        }
+      }
+    }
+
+  override suspend fun testProviderKey(
+    protocol: LlmProviderType,
+    baseUrl: String,
+    apiKey: String,
+    fallbackModel: String,
+  ): Result<String> =
+    withContext(ioDispatcher) {
+      runCatching {
+        val cleanKey = apiKey.trim()
+        require(cleanKey.isNotEmpty()) { "Enter an API key to test." }
+        val effectiveBase =
+          ProviderModelRouter.resolveValidatedUrl(
+            baseUrlOverride?.takeIf { it.isNotBlank() } ?: baseUrl
+          )
+        val modelsRequest = buildModelsListRequest(protocol, effectiveBase, cleanKey)
+
+        executeCancellable(modelsRequest) { response ->
+          when {
+            response.isSuccessful -> {
+              "API key verified · HTTP ${response.code}"
+            }
+            response.code == 401 || response.code == 403 -> {
+              val err = response.body?.string().orEmpty().take(200)
+              throw IllegalStateException("Authentication failed (HTTP ${response.code}): $err")
+            }
+            response.code == 404 || response.code == 405 -> {
+              val pingModel = fallbackModel.ifBlank { protocol.defaultModel }
+              val pingReq = buildModelPingRequest(protocol, effectiveBase, cleanKey, pingModel)
+              executeCancellable(pingReq) { pingResp ->
+                if (!pingResp.isSuccessful) {
+                  val err = pingResp.body?.string().orEmpty().take(200)
+                  throw IllegalStateException("HTTP ${pingResp.code}: $err")
+                }
+                "API key verified ($pingModel) · HTTP ${pingResp.code}"
+              }
+            }
+            else -> {
+              val err = response.body?.string().orEmpty().take(200)
+              throw IllegalStateException("HTTP ${response.code}: $err")
+            }
+          }
+        }
+      }
+    }
+
+  override suspend fun fetchProviderModels(
+    provider: SavedProviderConfig,
+  ): Result<List<ProviderModelInfo>> =
+    withContext(ioDispatcher) {
+      runCatching {
+        val apiKey =
+          keyVault.readSecret(provider.keystoreAlias)
+            ?: throw IllegalStateException("Save an API key for ${provider.displayName} first.")
+        val effectiveBase =
+          ProviderModelRouter.resolveValidatedUrl(
+            baseUrlOverride?.takeIf { it.isNotBlank() } ?: provider.baseUrl
+          )
+        val request = buildModelsListRequest(provider.protocol, effectiveBase, apiKey)
+
+        executeCancellable(request) { response ->
+          val body = response.body?.string().orEmpty()
+          if (!response.isSuccessful) {
+            if (
+              (response.code == 404 || response.code == 405) &&
+                (provider.providerId == "perplexity" || effectiveBase.contains("perplexity.ai"))
+            ) {
+              return@executeCancellable ProviderModelRouter.perplexityFallbackModels()
+            }
+            throw IllegalStateException("HTTP ${response.code}: ${body.take(220)}")
+          }
+          val parsed = ProviderModelRouter.parseModelsResponse(provider.protocol, body)
+          if (parsed.isEmpty()) {
+            throw IllegalStateException("No models returned by ${provider.displayName} /models.")
+          }
+          parsed
+        }
+      }
+    }
+
+  override suspend fun testSingleModel(
+    provider: SavedProviderConfig,
+    modelId: String,
+  ): Result<String> =
+    withContext(ioDispatcher) {
+      runCatching {
+        val cleanModel = modelId.trim()
+        require(cleanModel.isNotEmpty()) { "Model ID cannot be blank." }
+        val apiKey =
+          keyVault.readSecret(provider.keystoreAlias)
+            ?: throw IllegalStateException("Save an API key for ${provider.displayName} first.")
+        val effectiveBase =
+          ProviderModelRouter.resolveValidatedUrl(
+            baseUrlOverride?.takeIf { it.isNotBlank() } ?: provider.baseUrl
+          )
+        val request = buildModelPingRequest(provider.protocol, effectiveBase, apiKey, cleanModel)
+
+        executeCancellable(request) { response ->
+          if (!response.isSuccessful) {
+            val err = response.body?.string().orEmpty().take(220)
+            throw IllegalStateException("HTTP ${response.code}: $err")
+          }
+          "Verified $cleanModel · HTTP ${response.code}"
         }
       }
     }
@@ -145,49 +205,96 @@ class LiveAgentLlmClient(
   ): Result<LlmTurnResponse> =
     withContext(ioDispatcher) {
       runCatching {
-        val config = keyVault.observeLlmConfig().value
-        val apiKey =
-          keyVault.readSecret(config.activeProvider.slotAlias)
-            ?: throw IllegalStateException(
-              "No BYOK key configured for ${config.activeProvider.displayName}. Open Keys Vault to bind a key."
-            )
-        val baseUrl = resolveValidatedBaseUrl(config)
-        val modelId = config.modelId.ifBlank { config.activeProvider.defaultModel }
+        val candidates =
+          ProviderModelRouter.resolveCandidates(
+            keyVault = keyVault,
+            conversation = conversation,
+            baseUrlOverride = baseUrlOverride,
+          )
+        if (candidates.isEmpty()) {
+          val activeConfig = keyVault.observeLlmConfig().value
+          throw IllegalStateException(
+            "No BYOK key configured for ${activeConfig.activeProvider.displayName}. Open Keys Vault to bind a key."
+          )
+        }
+
         val systemPrompt = buildSystemPrompt(project, workspaceFiles)
         val turns = buildNormalizedTurns(conversation)
 
-        val rawResult =
-          when (config.activeProvider) {
-            LlmProviderType.GEMINI ->
-              callGeminiSse(
-                baseUrl = baseUrl,
-                modelId = modelId,
-                apiKey = apiKey,
-                systemPrompt = systemPrompt,
-                turns = turns,
-                onTokenDelta = onTokenDelta,
-              )
+        var lastError: Throwable? = null
+        var winningCandidate: RoutedCandidate? = null
+        var winningRaw: RawLlmResult? = null
 
-            LlmProviderType.ANTHROPIC ->
-              callAnthropicSse(
-                baseUrl = baseUrl,
-                modelId = modelId,
-                apiKey = apiKey,
-                systemPrompt = systemPrompt,
-                turns = turns,
-                onTokenDelta = onTokenDelta,
-              )
+        for (candidate in candidates) {
+          currentCoroutineContext().ensureActive()
+          val streamedInAttempt = StringBuilder()
+          val attemptResult =
+            try {
+              val raw =
+                when (candidate.provider.protocol) {
+                  LlmProviderType.GEMINI ->
+                    callGeminiSse(
+                      baseUrl = candidate.baseUrl,
+                      modelId = candidate.modelId,
+                      apiKey = candidate.apiKey,
+                      systemPrompt = systemPrompt,
+                      turns = turns,
+                      onTokenDelta = { delta ->
+                        streamedInAttempt.append(delta)
+                        onTokenDelta(delta)
+                      },
+                    )
 
-            LlmProviderType.OPENAI_COMPATIBLE ->
-              callOpenAiSse(
-                baseUrl = baseUrl,
-                modelId = modelId,
-                apiKey = apiKey,
-                systemPrompt = systemPrompt,
-                turns = turns,
-                onTokenDelta = onTokenDelta,
-              )
+                  LlmProviderType.ANTHROPIC ->
+                    callAnthropicSse(
+                      baseUrl = candidate.baseUrl,
+                      modelId = candidate.modelId,
+                      apiKey = candidate.apiKey,
+                      systemPrompt = systemPrompt,
+                      turns = turns,
+                      onTokenDelta = { delta ->
+                        streamedInAttempt.append(delta)
+                        onTokenDelta(delta)
+                      },
+                    )
+
+                  LlmProviderType.OPENAI_COMPATIBLE ->
+                    callOpenAiSse(
+                      baseUrl = candidate.baseUrl,
+                      modelId = candidate.modelId,
+                      apiKey = candidate.apiKey,
+                      systemPrompt = systemPrompt,
+                      turns = turns,
+                      onTokenDelta = { delta ->
+                        streamedInAttempt.append(delta)
+                        onTokenDelta(delta)
+                      },
+                    )
+                }
+              Result.success(raw)
+            } catch (ce: CancellationException) {
+              throw ce
+            } catch (t: Throwable) {
+              Result.failure(t)
+            }
+
+          if (attemptResult.isSuccess) {
+            winningCandidate = candidate
+            winningRaw = attemptResult.getOrThrow()
+            break
+          } else {
+            lastError = attemptResult.exceptionOrNull()
+            // Do not fail over after partial output was already emitted to the user stream
+            if (streamedInAttempt.isNotEmpty()) {
+              throw lastError ?: IllegalStateException("Streaming failed mid-response.")
+            }
           }
+        }
+
+        val resolvedCandidate =
+          winningCandidate
+            ?: throw (lastError ?: IllegalStateException("All routed LLM providers failed."))
+        val rawResult = winningRaw!!
 
         val materializedCalls =
           rawResult.toolCalls.map { raw -> materializeToolCall(project, raw) }
@@ -195,9 +302,93 @@ class LiveAgentLlmClient(
         LlmTurnResponse(
           assistantMessage = rawResult.text.trim(),
           toolCalls = materializedCalls,
-          providerUsed = config.activeProvider,
-          modelUsed = modelId,
+          providerUsed = resolvedCandidate.provider.protocol,
+          modelUsed = resolvedCandidate.modelId,
         )
+      }
+    }
+
+  private fun buildModelsListRequest(
+    protocol: LlmProviderType,
+    baseUrl: String,
+    apiKey: String,
+  ): Request {
+    val url = ProviderModelRouter.modelsEndpointUrl(protocol, baseUrl)
+    val builder = Request.Builder().url(url).get()
+    return when (protocol) {
+      LlmProviderType.GEMINI -> builder.header("x-goog-api-key", apiKey).build()
+      LlmProviderType.ANTHROPIC ->
+        builder
+          .header("x-api-key", apiKey)
+          .header("anthropic-version", "2023-06-01")
+          .build()
+      LlmProviderType.OPENAI_COMPATIBLE ->
+        builder.header("Authorization", "Bearer $apiKey").build()
+    }
+  }
+
+  private fun buildModelPingRequest(
+    protocol: LlmProviderType,
+    baseUrl: String,
+    apiKey: String,
+    modelId: String,
+  ): Request =
+    when (protocol) {
+      LlmProviderType.GEMINI -> {
+        val payload =
+          JSONObject().apply {
+            put(
+              "contents",
+              JSONArray().put(
+                JSONObject().apply {
+                  put("role", "user")
+                  put("parts", JSONArray().put(JSONObject().put("text", "hello")))
+                }
+              ),
+            )
+            put("generationConfig", JSONObject().put("maxOutputTokens", 1))
+          }
+        Request.Builder()
+          .url("$baseUrl/v1beta/models/$modelId:generateContent")
+          .header("x-goog-api-key", apiKey)
+          .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+          .build()
+      }
+
+      LlmProviderType.ANTHROPIC -> {
+        val payload =
+          JSONObject().apply {
+            put("model", modelId)
+            put("max_tokens", 1)
+            put(
+              "messages",
+              JSONArray().put(JSONObject().put("role", "user").put("content", "hello")),
+            )
+          }
+        Request.Builder()
+          .url("$baseUrl/v1/messages")
+          .header("x-api-key", apiKey)
+          .header("anthropic-version", "2023-06-01")
+          .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+          .build()
+      }
+
+      LlmProviderType.OPENAI_COMPATIBLE -> {
+        val chatUrl = ProviderModelRouter.chatCompletionsUrl(baseUrl)
+        val payload =
+          JSONObject().apply {
+            put("model", modelId)
+            put("max_tokens", 1)
+            put(
+              "messages",
+              JSONArray().put(JSONObject().put("role", "user").put("content", "hello")),
+            )
+          }
+        Request.Builder()
+          .url(chatUrl)
+          .header("Authorization", "Bearer $apiKey")
+          .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+          .build()
       }
     }
 

@@ -2,6 +2,7 @@ package com.example.domain.repository
 
 import com.example.domain.model.AgentMessage
 import com.example.domain.model.AgentToolCall
+import com.example.domain.model.ChatModelSelection
 import com.example.domain.model.CommandExecutionResult
 import com.example.domain.model.FileNode
 import com.example.domain.model.GitHubAuthState
@@ -12,9 +13,12 @@ import com.example.domain.model.GitWorkspaceSyncState
 import com.example.domain.model.LlmConfig
 import com.example.domain.model.LlmProviderType
 import com.example.domain.model.MarketTelemetrySnapshot
+import com.example.domain.model.ModelTestStatus
 import com.example.domain.model.ProjectContext
 import com.example.domain.model.ProviderKeySlot
+import com.example.domain.model.ProviderModelInfo
 import com.example.domain.model.SandboxConnectionState
+import com.example.domain.model.SavedProviderConfig
 import com.example.domain.model.TerminalLine
 import com.example.domain.model.ToolExecutionResult
 import kotlinx.coroutines.flow.Flow
@@ -30,11 +34,36 @@ interface KeyVaultRepository {
   fun observeLlmConfig(): StateFlow<LlmConfig>
   fun observeBiometricLockEnabled(): StateFlow<Boolean>
   fun observeIsVaultUnlocked(): StateFlow<Boolean>
+  fun observeProviderConfigs(): StateFlow<List<SavedProviderConfig>>
+  fun observeChatModelSelection(): StateFlow<ChatModelSelection>
   suspend fun storeKey(alias: String, secretChars: CharArray): Result<Unit>
   suspend fun revokeKey(alias: String): Result<Unit>
   suspend fun readSecret(alias: String): String?
   suspend fun getMaskedPreview(alias: String): String?
   suspend fun updateLlmConfig(config: LlmConfig): Result<Unit>
+  suspend fun saveCustomProvider(
+    providerId: String?,
+    displayName: String,
+    baseUrl: String,
+    protocol: LlmProviderType = LlmProviderType.OPENAI_COMPATIBLE,
+    defaultModel: String = "",
+  ): Result<SavedProviderConfig>
+  suspend fun deleteCustomProvider(providerId: String): Result<Unit>
+  suspend fun updateProviderFetchedModels(
+    providerId: String,
+    models: List<ProviderModelInfo>,
+  ): Result<Unit>
+  suspend fun updateProviderEnabledModels(
+    providerId: String,
+    enabledModelIds: List<String>,
+  ): Result<Unit>
+  suspend fun updateModelTestStatus(
+    providerId: String,
+    modelId: String,
+    status: ModelTestStatus,
+    message: String? = null,
+  ): Result<Unit>
+  suspend fun setChatModelSelection(selection: ChatModelSelection): Result<Unit>
   suspend fun setBiometricLockEnabled(enabled: Boolean)
   fun setVaultUnlocked(unlocked: Boolean)
 }
@@ -99,6 +128,16 @@ data class LlmTurnResponse(
 interface AgentLlmClient {
   suspend fun isConfigured(): Boolean
   suspend fun testConnection(): Result<String>
+  suspend fun testProviderKey(
+    protocol: LlmProviderType,
+    baseUrl: String,
+    apiKey: String,
+    fallbackModel: String,
+  ): Result<String> = Result.failure(UnsupportedOperationException("Not implemented"))
+  suspend fun fetchProviderModels(provider: SavedProviderConfig): Result<List<ProviderModelInfo>> =
+    Result.failure(UnsupportedOperationException("Not implemented"))
+  suspend fun testSingleModel(provider: SavedProviderConfig, modelId: String): Result<String> =
+    Result.failure(UnsupportedOperationException("Not implemented"))
   suspend fun planNextTurn(
     project: ProjectContext,
     conversation: List<AgentMessage>,

@@ -6,7 +6,6 @@ import android.content.ContextWrapper
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
@@ -68,17 +66,22 @@ import com.example.R
 import com.example.data.security.BiometricUnlockHelper
 import com.example.domain.model.GitHubAuthState
 import com.example.domain.model.GitWorkspaceSyncState
-import com.example.domain.model.LlmConfig
 import com.example.domain.model.LlmProviderType
 import com.example.domain.model.ProviderKeySlot
+import com.example.domain.model.SavedProviderConfig
 import com.example.ui.theme.ShellCodeTextStyles
 import com.example.ui.theme.ShellTheme
 
 @Composable
 fun KeysVaultPane(
   keySlots: List<ProviderKeySlot>,
-  llmConfig: LlmConfig,
-  isTestingLlmConnection: Boolean,
+  providerConfigs: List<SavedProviderConfig>,
+  selectedProviderIdForConfig: String,
+  isTestingProviderKey: Boolean,
+  keyValidationMessage: String?,
+  keyValidationSuccess: Boolean?,
+  isFetchingModels: Boolean,
+  testingModelIds: Set<String>,
   isBiometricLockEnabled: Boolean,
   isVaultUnlocked: Boolean,
   isMarketTelemetryEnabled: Boolean,
@@ -86,8 +89,27 @@ fun KeysVaultPane(
   gitHubAuthState: GitHubAuthState,
   gitSyncState: GitWorkspaceSyncState,
   onSelectSlot: (ProviderKeySlot) -> Unit,
-  onUpdateLlmConfig: (LlmConfig) -> Unit,
-  onTestLlmConnection: () -> Unit,
+  onSelectConfigProvider: (String) -> Unit,
+  onTestProviderKey: (
+    protocol: LlmProviderType,
+    baseUrl: String,
+    apiKeyInput: String,
+    existingAlias: String?,
+    fallbackModel: String,
+  ) -> Unit,
+  onSavePreconfiguredKey: (providerId: String, apiKey: String) -> Unit,
+  onSaveCustomProvider: (
+    providerId: String?,
+    name: String,
+    baseUrl: String,
+    protocol: LlmProviderType,
+    apiKey: String,
+  ) -> Unit,
+  onRevokeProviderKey: (alias: String) -> Unit,
+  onDeleteCustomProvider: (providerId: String) -> Unit,
+  onFetchModels: (providerId: String) -> Unit,
+  onTestSingleModel: (providerId: String, modelId: String) -> Unit,
+  onSaveEnabledModels: (providerId: String, enabledModelIds: List<String>) -> Unit,
   onSetBiometricLockEnabled: (Boolean) -> Unit,
   onSetVaultUnlocked: (Boolean) -> Unit,
   onSetMarketTelemetryEnabled: (Boolean) -> Unit,
@@ -105,9 +127,6 @@ fun KeysVaultPane(
   val context = LocalContext.current
   val activity = remember(context) { context.findFragmentActivity() }
 
-  var selectedProvider by remember(llmConfig.activeProvider) { mutableStateOf(llmConfig.activeProvider) }
-  var modelInput by remember(llmConfig) { mutableStateOf(llmConfig.modelId) }
-  var customBaseUrlInput by remember(llmConfig) { mutableStateOf(llmConfig.customBaseUrl) }
   var commitMessageInput by remember { mutableStateOf("Sync workspace changes from ShellPilot") }
 
   Column(modifier = modifier.fillMaxSize()) {
@@ -233,146 +252,26 @@ fun KeysVaultPane(
         )
       }
 
-      // 2. Live LLM Provider Selector Card
+      // 2. Multi-Provider API Key & Model Management Section
       item {
-        Surface(
-          shape = MaterialTheme.shapes.small,
-          color = MaterialTheme.colorScheme.surface,
-          border = BorderStroke(1.dp, ShellTheme.colors.border),
-          tonalElevation = 0.dp,
-          shadowElevation = 0.dp,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            Text(
-              text = "ACTIVE AUTONOMOUS LLM ENGINE",
-              style = ShellCodeTextStyles.toolBadge,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-
-            Row(
-              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              LlmProviderType.entries.forEach { provider ->
-                val isSelected = provider == selectedProvider
-                Surface(
-                  shape = MaterialTheme.shapes.extraSmall,
-                  color =
-                    if (isSelected) MaterialTheme.colorScheme.primary
-                    else ShellTheme.colors.surfaceSubtle,
-                  border = BorderStroke(1.dp, ShellTheme.colors.border),
-                  tonalElevation = 0.dp,
-                  shadowElevation = 0.dp,
-                  modifier =
-                    Modifier.heightIn(min = 40.dp)
-                      .testTag("llm_provider_${provider.name.lowercase()}")
-                      .clickable {
-                        selectedProvider = provider
-                        modelInput = provider.defaultModel
-                        customBaseUrlInput = ""
-                        onUpdateLlmConfig(
-                          LlmConfig(
-                            activeProvider = provider,
-                            modelId = provider.defaultModel,
-                            customBaseUrl = "",
-                          )
-                        )
-                      },
-                ) {
-                  Text(
-                    text = provider.displayName,
-                    style = ShellCodeTextStyles.toolBadge,
-                    color =
-                      if (isSelected) MaterialTheme.colorScheme.onPrimary
-                      else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                  )
-                }
-              }
-            }
-
-            OutlinedTextField(
-              value = modelInput,
-              onValueChange = { modelInput = it },
-              label = { Text("Model ID") },
-              singleLine = true,
-              textStyle = ShellCodeTextStyles.codeSnippet,
-              colors =
-                OutlinedTextFieldDefaults.colors(
-                  focusedBorderColor = MaterialTheme.colorScheme.onSurface,
-                  unfocusedBorderColor = ShellTheme.colors.border,
-                ),
-              modifier = Modifier.fillMaxWidth().testTag("llm_model_input"),
-            )
-
-            OutlinedTextField(
-              value = customBaseUrlInput,
-              onValueChange = { customBaseUrlInput = it },
-              label = { Text("Custom HTTPS Base URL (optional)") },
-              placeholder = {
-                Text(selectedProvider.defaultBaseUrl, style = ShellCodeTextStyles.codeSnippet)
-              },
-              singleLine = true,
-              textStyle = ShellCodeTextStyles.codeSnippet,
-              colors =
-                OutlinedTextFieldDefaults.colors(
-                  focusedBorderColor = MaterialTheme.colorScheme.onSurface,
-                  unfocusedBorderColor = ShellTheme.colors.border,
-                ),
-              modifier = Modifier.fillMaxWidth().testTag("llm_base_url_input"),
-            )
-
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              OutlinedButton(
-                onClick = onTestLlmConnection,
-                enabled = !isTestingLlmConnection,
-                shape = MaterialTheme.shapes.small,
-                border = BorderStroke(1.dp, ShellTheme.colors.border),
-                modifier =
-                  Modifier.weight(1f)
-                    .heightIn(min = 48.dp)
-                    .testTag("test_llm_connection_button"),
-              ) {
-                Text(
-                  text = if (isTestingLlmConnection) "Testing..." else "Test Key",
-                  style = MaterialTheme.typography.labelMedium,
-                )
-              }
-
-              Button(
-                onClick = {
-                  onUpdateLlmConfig(
-                    LlmConfig(
-                      activeProvider = selectedProvider,
-                      modelId = modelInput.trim(),
-                      customBaseUrl = customBaseUrlInput.trim(),
-                    )
-                  )
-                },
-                shape = MaterialTheme.shapes.small,
-                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-                colors =
-                  ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                  ),
-                modifier =
-                  Modifier.weight(1f)
-                    .heightIn(min = 48.dp)
-                    .testTag("save_llm_config_button"),
-              ) {
-                Text("Save Active Model")
-              }
-            }
-          }
-        }
+        ProviderConfigSection(
+          providers = providerConfigs,
+          selectedProviderId = selectedProviderIdForConfig,
+          isTestingKey = isTestingProviderKey,
+          keyValidationMessage = keyValidationMessage,
+          keyValidationSuccess = keyValidationSuccess,
+          isFetchingModels = isFetchingModels,
+          testingModelIds = testingModelIds,
+          onSelectProvider = onSelectConfigProvider,
+          onTestProviderKey = onTestProviderKey,
+          onSavePreconfiguredKey = onSavePreconfiguredKey,
+          onSaveCustomProvider = onSaveCustomProvider,
+          onRevokeProviderKey = onRevokeProviderKey,
+          onDeleteCustomProvider = onDeleteCustomProvider,
+          onFetchModels = onFetchModels,
+          onTestSingleModel = onTestSingleModel,
+          onSaveEnabledModels = onSaveEnabledModels,
+        )
       }
 
       // 3. Biometric Vault Gate Toggle

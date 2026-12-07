@@ -25,16 +25,21 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,7 +70,9 @@ import com.example.domain.model.AgentLoopState
 import com.example.domain.model.AgentMessage
 import com.example.domain.model.AgentToolCall
 import com.example.domain.model.ApprovalStatus
+import com.example.domain.model.ChatModelSelection
 import com.example.domain.model.LlmConfig
+import com.example.domain.model.SavedProviderConfig
 import com.example.domain.model.ToolExecutionResult
 import com.example.domain.model.ToolRiskLevel
 import com.example.ui.theme.ShellCodeTextStyles
@@ -78,6 +85,8 @@ fun AgentWorkspacePane(
   messages: List<AgentMessage>,
   pendingApprovalCount: Int,
   llmConfig: LlmConfig,
+  providerConfigs: List<SavedProviderConfig> = emptyList(),
+  chatModelSelection: ChatModelSelection = ChatModelSelection.GlobalAuto,
   isActiveLlmConfigured: Boolean,
   onSubmitPrompt: (String) -> Unit,
   onAbortAgent: () -> Unit,
@@ -85,6 +94,7 @@ fun AgentWorkspacePane(
   onOpenKeysVault: () -> Unit,
   onInspectToolCall: (AgentToolCall) -> Unit,
   onInspectPendingHitl: () -> Unit = {},
+  onSelectChatModel: (ChatModelSelection) -> Unit = {},
   isSessionAutoAllowEnabled: Boolean = false,
   isAlwaysAllowEnabled: Boolean = false,
   onDisableAutoAllow: () -> Unit = {},
@@ -105,6 +115,7 @@ fun AgentWorkspacePane(
       isAgentRunning = isAgentRunning,
       pendingApprovalCount = pendingApprovalCount,
       llmConfig = llmConfig,
+      chatModelSelection = chatModelSelection,
       isActiveLlmConfigured = isActiveLlmConfigured,
       onAbortAgent = onAbortAgent,
       onClearChat = onClearChat,
@@ -170,8 +181,17 @@ fun AgentWorkspacePane(
               modifier = Modifier.size(16.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
+            val missingKeyText =
+              when (chatModelSelection) {
+                is ChatModelSelection.GlobalAuto ->
+                  "No BYOK API key bound. Add a provider key in Keys."
+                is ChatModelSelection.ProviderAuto ->
+                  "No BYOK key bound for ${chatModelSelection.providerName}."
+                is ChatModelSelection.SpecificModel ->
+                  "No BYOK key bound for ${chatModelSelection.providerName}."
+              }
             Text(
-              text = "No BYOK key bound for ${llmConfig.activeProvider.displayName}.",
+              text = missingKeyText,
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurface,
             )
@@ -247,66 +267,275 @@ fun AgentWorkspacePane(
       shadowElevation = 0.dp,
       modifier = Modifier.fillMaxWidth(),
     ) {
-      Row(
+      Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        OutlinedTextField(
-          value = promptText,
-          onValueChange = { promptText = it },
-          placeholder = {
-            Text(
-              text = stringResource(R.string.prompt_hint),
-              style = MaterialTheme.typography.bodySmall,
-              color = ShellTheme.colors.secondaryText,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          },
-          singleLine = false,
-          maxLines = 4,
-          textStyle = MaterialTheme.typography.bodyMedium,
-          shape = MaterialTheme.shapes.small,
-          colors =
-            OutlinedTextFieldDefaults.colors(
-              focusedBorderColor = MaterialTheme.colorScheme.onSurface,
-              unfocusedBorderColor = ShellTheme.colors.border,
-              focusedContainerColor = ShellTheme.colors.surfaceSubtle,
-              unfocusedContainerColor = ShellTheme.colors.surfaceSubtle,
-              focusedTextColor = MaterialTheme.colorScheme.onSurface,
-              unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-            ),
-          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-          keyboardActions =
-            KeyboardActions(
-              onSend = {
-                if (promptText.isNotBlank()) {
-                  onSubmitPrompt(promptText)
-                  promptText = ""
-                }
-              }
-            ),
-          modifier = Modifier.weight(1f).testTag("agent_prompt_input"),
+        ChatInputModelSelector(
+          providerConfigs = providerConfigs,
+          currentSelection = chatModelSelection,
+          onSelectModel = onSelectChatModel,
         )
 
-        IconButton(
-          onClick = {
-            if (promptText.isNotBlank()) {
-              onSubmitPrompt(promptText)
-              promptText = ""
-            }
-          },
-          enabled = promptText.isNotBlank(),
-          modifier = Modifier.minimumInteractiveComponentSize().testTag("agent_send_button"),
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Outlined.Send,
-            contentDescription = stringResource(R.string.cd_send_prompt),
-            tint =
-              if (promptText.isNotBlank()) MaterialTheme.colorScheme.onSurface
-              else ShellTheme.colors.secondaryText,
+          OutlinedTextField(
+            value = promptText,
+            onValueChange = { promptText = it },
+            placeholder = {
+              Text(
+                text = stringResource(R.string.prompt_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = ShellTheme.colors.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            },
+            singleLine = false,
+            maxLines = 4,
+            textStyle = MaterialTheme.typography.bodyMedium,
+            shape = MaterialTheme.shapes.small,
+            colors =
+              OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = MaterialTheme.colorScheme.onSurface,
+                unfocusedBorderColor = ShellTheme.colors.border,
+                focusedContainerColor = ShellTheme.colors.surfaceSubtle,
+                unfocusedContainerColor = ShellTheme.colors.surfaceSubtle,
+                focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+              ),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions =
+              KeyboardActions(
+                onSend = {
+                  if (promptText.isNotBlank()) {
+                    onSubmitPrompt(promptText)
+                    promptText = ""
+                  }
+                }
+              ),
+            modifier = Modifier.weight(1f).testTag("agent_prompt_input"),
           )
+
+          IconButton(
+            onClick = {
+              if (promptText.isNotBlank()) {
+                onSubmitPrompt(promptText)
+                promptText = ""
+              }
+            },
+            enabled = promptText.isNotBlank(),
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("agent_send_button"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Outlined.Send,
+              contentDescription = stringResource(R.string.cd_send_prompt),
+              tint =
+                if (promptText.isNotBlank()) MaterialTheme.colorScheme.onSurface
+                else ShellTheme.colors.secondaryText,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ChatInputModelSelector(
+  providerConfigs: List<SavedProviderConfig>,
+  currentSelection: ChatModelSelection,
+  onSelectModel: (ChatModelSelection) -> Unit,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  val groupedProviders =
+    remember(providerConfigs) {
+      providerConfigs.filter { it.isKeyConfigured && it.enabledModelIds.isNotEmpty() }
+    }
+
+  Box(modifier = Modifier.fillMaxWidth()) {
+    Surface(
+      shape = MaterialTheme.shapes.extraSmall,
+      color = ShellTheme.colors.surfaceSubtle,
+      border = BorderStroke(1.dp, ShellTheme.colors.border),
+      tonalElevation = 0.dp,
+      shadowElevation = 0.dp,
+      modifier =
+        Modifier.minimumInteractiveComponentSize()
+          .testTag("chat_model_selector_button")
+          .clickable { expanded = true },
+    ) {
+      Row(
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.AutoAwesome,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.onSurface,
+          modifier = Modifier.size(14.dp),
+        )
+        Text(
+          text = currentSelection.displayLabel(),
+          style = ShellCodeTextStyles.toolBadge,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Icon(
+          imageVector = Icons.Outlined.KeyboardArrowDown,
+          contentDescription = "Select chat model",
+          tint = MaterialTheme.colorScheme.onSurface,
+          modifier = Modifier.size(16.dp),
+        )
+      }
+    }
+
+    DropdownMenu(
+      expanded = expanded,
+      onDismissRequest = { expanded = false },
+      modifier = Modifier.testTag("chat_model_dropdown"),
+    ) {
+      // Top-level Global Auto-Routing option
+      DropdownMenuItem(
+        text = {
+          Column {
+            Text(
+              text = stringResource(R.string.label_model_auto),
+              style = MaterialTheme.typography.titleSmall,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = "Route across all active providers by availability & task",
+              style = MaterialTheme.typography.labelSmall,
+              color = ShellTheme.colors.secondaryText,
+            )
+          }
+        },
+        leadingIcon = {
+          Icon(
+            imageVector = Icons.Outlined.AutoAwesome,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+        },
+        trailingIcon = {
+          if (currentSelection is ChatModelSelection.GlobalAuto) {
+            Icon(
+              imageVector = Icons.Outlined.Check,
+              contentDescription = "Selected",
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        },
+        onClick = {
+          onSelectModel(ChatModelSelection.GlobalAuto)
+          expanded = false
+        },
+        modifier = Modifier.testTag("model_option_global_auto"),
+      )
+
+      if (groupedProviders.isEmpty()) {
+        HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+        DropdownMenuItem(
+          text = {
+            Text(
+              text = "Save models in Keys tab to pin specific models",
+              style = MaterialTheme.typography.bodySmall,
+              color = ShellTheme.colors.secondaryText,
+            )
+          },
+          enabled = false,
+          onClick = {},
+        )
+      } else {
+        groupedProviders.forEach { provider ->
+          HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+          Text(
+            text = provider.displayName.uppercase(),
+            style = ShellCodeTextStyles.toolBadge,
+            color = ShellTheme.colors.secondaryText,
+            modifier =
+              Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                .testTag("model_group_header_${provider.providerId}"),
+          )
+
+          if (provider.supportsProviderAuto) {
+            val isProviderAutoSelected =
+              currentSelection is ChatModelSelection.ProviderAuto &&
+                currentSelection.providerId == provider.providerId
+            DropdownMenuItem(
+              text = {
+                Text(
+                  text = provider.autoRouteLabel,
+                  style = MaterialTheme.typography.titleSmall,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+              },
+              trailingIcon = {
+                if (isProviderAutoSelected) {
+                  Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = "Selected",
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              },
+              onClick = {
+                onSelectModel(
+                  ChatModelSelection.ProviderAuto(
+                    providerId = provider.providerId,
+                    providerSlug = provider.slug,
+                    providerName = provider.displayName,
+                  )
+                )
+                expanded = false
+              },
+              modifier = Modifier.testTag("model_option_provider_auto_${provider.providerId}"),
+            )
+          }
+
+          provider.enabledModelIds.forEach { modelId ->
+            val isModelSelected =
+              currentSelection is ChatModelSelection.SpecificModel &&
+                currentSelection.providerId == provider.providerId &&
+                currentSelection.modelId == modelId
+            DropdownMenuItem(
+              text = {
+                Text(
+                  text = modelId,
+                  style = ShellCodeTextStyles.codeSnippet,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              },
+              trailingIcon = {
+                if (isModelSelected) {
+                  Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = "Selected",
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              },
+              onClick = {
+                onSelectModel(
+                  ChatModelSelection.SpecificModel(
+                    providerId = provider.providerId,
+                    providerName = provider.displayName,
+                    modelId = modelId,
+                  )
+                )
+                expanded = false
+              },
+              modifier = Modifier.testTag("model_option_${provider.providerId}_$modelId"),
+            )
+          }
         }
       }
     }
@@ -319,6 +548,7 @@ private fun AgentStatusHeader(
   isAgentRunning: Boolean,
   pendingApprovalCount: Int,
   llmConfig: LlmConfig,
+  chatModelSelection: ChatModelSelection,
   isActiveLlmConfigured: Boolean,
   onAbortAgent: () -> Unit,
   onClearChat: () -> Unit,
@@ -328,7 +558,12 @@ private fun AgentStatusHeader(
     when (loopState) {
       is AgentLoopState.Idle ->
         if (isActiveLlmConfigured) {
-          "${llmConfig.activeProvider.name} · ${llmConfig.modelId.ifBlank { llmConfig.activeProvider.defaultModel }}"
+          when (chatModelSelection) {
+            is ChatModelSelection.GlobalAuto -> "AUTO · MULTI-PROVIDER"
+            is ChatModelSelection.ProviderAuto -> chatModelSelection.displayLabel().uppercase()
+            is ChatModelSelection.SpecificModel ->
+              "${chatModelSelection.providerName.uppercase()} · ${chatModelSelection.modelId}"
+          }
         } else {
           "SETUP · BIND BYOK KEY"
         }

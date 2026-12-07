@@ -22,6 +22,7 @@ import com.example.domain.model.AgentToolCall
 import com.example.domain.model.GitHubAuthState
 import com.example.domain.model.GitSyncAction
 import com.example.domain.model.MarketStreamMode
+import com.example.domain.model.ModelTestStatus
 import com.example.domain.model.ProjectContext
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.WorkspaceFilePreview
@@ -292,6 +293,16 @@ class MainViewModel(
     keyVaultRepository
       .observeIsVaultUnlocked()
       .onEach { unlocked -> _uiState.update { it.copy(isVaultUnlocked = unlocked) } }
+      .launchIn(viewModelScope)
+
+    keyVaultRepository
+      .observeProviderConfigs()
+      .onEach { configs -> _uiState.update { it.copy(providerConfigs = configs) } }
+      .launchIn(viewModelScope)
+
+    keyVaultRepository
+      .observeChatModelSelection()
+      .onEach { selection -> _uiState.update { it.copy(chatModelSelection = selection) } }
       .launchIn(viewModelScope)
 
     gitHubAuthPort.authState
@@ -728,6 +739,246 @@ class MainViewModel(
                 )
               }
             }
+        }
+      }
+
+      is MainUiEvent.SelectConfigProvider -> {
+        _uiState.update {
+          it.copy(
+            selectedProviderIdForConfig = event.providerId,
+            keyValidationMessage = null,
+            keyValidationSuccess = null,
+          )
+        }
+      }
+
+      is MainUiEvent.TestProviderKey -> {
+        if (_uiState.value.isTestingProviderKey) return
+        _uiState.update {
+          it.copy(
+            isTestingProviderKey = true,
+            keyValidationMessage = "Validating API key...",
+            keyValidationSuccess = null,
+          )
+        }
+        viewModelScope.launch {
+          val resolvedKey =
+            event.apiKeyInput.trim().ifEmpty {
+              event.existingAlias?.let { alias -> keyVaultRepository.readSecret(alias) }.orEmpty()
+            }
+          llmClient
+            .testProviderKey(
+              protocol = event.protocol,
+              baseUrl = event.baseUrl,
+              apiKey = resolvedKey,
+              fallbackModel = event.fallbackModel,
+            )
+            .onSuccess { msg ->
+              _uiState.update {
+                it.copy(
+                  isTestingProviderKey = false,
+                  keyValidationMessage = msg,
+                  keyValidationSuccess = true,
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  isTestingProviderKey = false,
+                  keyValidationMessage = err.message ?: "API key validation failed.",
+                  keyValidationSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.SaveProviderKey -> {
+        val provider =
+          _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
+        viewModelScope.launch {
+          val chars = event.apiKey.toCharArray()
+          keyVaultRepository
+            .storeKey(provider.keystoreAlias, chars)
+            .onSuccess {
+              _uiState.update {
+                it.copy(
+                  vaultStatusMessage =
+                    "Saved ${provider.displayName} API key in Android Keystore. Tap Fetch Models to continue.",
+                  keyValidationMessage = "Key saved for ${provider.displayName}.",
+                  keyValidationSuccess = true,
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  keyValidationMessage = err.message ?: "Failed to save API key.",
+                  keyValidationSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.SaveCustomProvider -> {
+        viewModelScope.launch {
+          keyVaultRepository
+            .saveCustomProvider(
+              providerId = event.providerId,
+              displayName = event.displayName,
+              baseUrl = event.baseUrl,
+              protocol = event.protocol,
+            )
+            .onSuccess { saved ->
+              val keyTrimmed = event.apiKey.trim()
+              if (keyTrimmed.isNotEmpty()) {
+                val storeRes =
+                  keyVaultRepository.storeKey(saved.keystoreAlias, keyTrimmed.toCharArray())
+                if (storeRes.isFailure) {
+                  _uiState.update {
+                    it.copy(
+                      keyValidationMessage =
+                        storeRes.exceptionOrNull()?.message ?: "Failed to store key.",
+                      keyValidationSuccess = false,
+                    )
+                  }
+                  return@onSuccess
+                }
+              }
+              _uiState.update {
+                it.copy(
+                  selectedProviderIdForConfig = saved.providerId,
+                  vaultStatusMessage =
+                    "Saved custom provider '${saved.displayName}'. Tap Fetch Models to list models.",
+                  keyValidationMessage = "Saved ${saved.displayName}.",
+                  keyValidationSuccess = true,
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  keyValidationMessage = err.message ?: "Invalid custom provider configuration.",
+                  keyValidationSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.DeleteCustomProvider -> {
+        viewModelScope.launch {
+          keyVaultRepository
+            .deleteCustomProvider(event.providerId)
+            .onSuccess {
+              _uiState.update {
+                it.copy(
+                  selectedProviderIdForConfig = "openai",
+                  keyValidationMessage = null,
+                  keyValidationSuccess = null,
+                  vaultStatusMessage = "Deleted custom provider.",
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(vaultStatusMessage = err.message ?: "Failed to delete custom provider.")
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.FetchProviderModels -> {
+        if (_uiState.value.isFetchingModels) return
+        val provider =
+          _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
+        _uiState.update { it.copy(isFetchingModels = true) }
+        viewModelScope.launch {
+          llmClient
+            .fetchProviderModels(provider)
+            .onSuccess { models ->
+              keyVaultRepository.updateProviderFetchedModels(provider.providerId, models)
+              _uiState.update {
+                it.copy(
+                  isFetchingModels = false,
+                  vaultStatusMessage =
+                    "Fetched ${models.size} model(s) from ${provider.displayName}. Check preferred models and click Save.",
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  isFetchingModels = false,
+                  vaultStatusMessage =
+                    "Fetch models failed (${provider.displayName}): ${err.message ?: "Network error"}",
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.TestSingleModel -> {
+        val provider =
+          _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
+        _uiState.update { it.copy(testingModelIds = it.testingModelIds + event.modelId) }
+        viewModelScope.launch {
+          keyVaultRepository.updateModelTestStatus(
+            providerId = provider.providerId,
+            modelId = event.modelId,
+            status = ModelTestStatus.TESTING,
+            message = "Pinging...",
+          )
+          llmClient
+            .testSingleModel(provider, event.modelId)
+            .onSuccess { summary ->
+              keyVaultRepository.updateModelTestStatus(
+                providerId = provider.providerId,
+                modelId = event.modelId,
+                status = ModelTestStatus.PASSED,
+                message = summary,
+              )
+              _uiState.update { it.copy(testingModelIds = it.testingModelIds - event.modelId) }
+            }
+            .onFailure { err ->
+              keyVaultRepository.updateModelTestStatus(
+                providerId = provider.providerId,
+                modelId = event.modelId,
+                status = ModelTestStatus.FAILED,
+                message = err.message ?: "Ping failed",
+              )
+              _uiState.update { it.copy(testingModelIds = it.testingModelIds - event.modelId) }
+            }
+        }
+      }
+
+      is MainUiEvent.SaveProviderEnabledModels -> {
+        val provider =
+          _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId }
+        viewModelScope.launch {
+          keyVaultRepository
+            .updateProviderEnabledModels(event.providerId, event.enabledModelIds)
+            .onSuccess {
+              _uiState.update {
+                it.copy(
+                  vaultStatusMessage =
+                    "Enabled ${event.enabledModelIds.size} model(s) for ${provider?.displayName ?: event.providerId} in chat selector.",
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(vaultStatusMessage = err.message ?: "Failed to save enabled models.")
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.SelectChatModel -> {
+        viewModelScope.launch {
+          keyVaultRepository.setChatModelSelection(event.selection)
         }
       }
 

@@ -1,10 +1,16 @@
 package com.example.data.stub
 
 import com.example.domain.model.AgentMessage
+import com.example.domain.model.ChatModelSelection
 import com.example.domain.model.KeyCategory
 import com.example.domain.model.LlmConfig
+import com.example.domain.model.LlmProviderType
+import com.example.domain.model.ModelTestStatus
+import com.example.domain.model.PRECONFIGURED_PROVIDERS
 import com.example.domain.model.ProjectContext
 import com.example.domain.model.ProviderKeySlot
+import com.example.domain.model.ProviderModelInfo
+import com.example.domain.model.SavedProviderConfig
 import com.example.domain.repository.KeyVaultRepository
 import com.example.domain.repository.WorkspaceShellRepository
 import kotlinx.coroutines.flow.Flow
@@ -20,6 +26,21 @@ class Phase0KeyVaultStub : KeyVaultRepository {
   private val llmConfig = MutableStateFlow(LlmConfig())
   private val biometricEnabled = MutableStateFlow(false)
   private val vaultUnlocked = MutableStateFlow(true)
+  private val providerConfigs =
+    MutableStateFlow(
+      PRECONFIGURED_PROVIDERS.map { entry ->
+        SavedProviderConfig(
+          providerId = entry.id,
+          displayName = entry.displayName,
+          slug = entry.slug,
+          protocol = entry.protocol,
+          baseUrl = entry.defaultBaseUrl,
+          keystoreAlias = entry.keystoreAlias,
+          defaultModel = entry.defaultModel,
+        )
+      }
+    )
+  private val chatModelSelection = MutableStateFlow<ChatModelSelection>(ChatModelSelection.GlobalAuto)
   private val slots =
     MutableStateFlow(
       listOf(
@@ -74,6 +95,12 @@ class Phase0KeyVaultStub : KeyVaultRepository {
 
   override fun observeIsVaultUnlocked(): StateFlow<Boolean> = vaultUnlocked.asStateFlow()
 
+  override fun observeProviderConfigs(): StateFlow<List<SavedProviderConfig>> =
+    providerConfigs.asStateFlow()
+
+  override fun observeChatModelSelection(): StateFlow<ChatModelSelection> =
+    chatModelSelection.asStateFlow()
+
   override suspend fun storeKey(alias: String, secretChars: CharArray): Result<Unit> {
     secretChars.fill('\u0000')
     return Result.failure(UnsupportedOperationException("Use SecureKeyVault"))
@@ -88,6 +115,40 @@ class Phase0KeyVaultStub : KeyVaultRepository {
 
   override suspend fun updateLlmConfig(config: LlmConfig): Result<Unit> {
     llmConfig.value = config
+    return Result.success(Unit)
+  }
+
+  override suspend fun saveCustomProvider(
+    providerId: String?,
+    displayName: String,
+    baseUrl: String,
+    protocol: LlmProviderType,
+    defaultModel: String,
+  ): Result<SavedProviderConfig> =
+    Result.failure(UnsupportedOperationException("Use SecureKeyVault"))
+
+  override suspend fun deleteCustomProvider(providerId: String): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Use SecureKeyVault"))
+
+  override suspend fun updateProviderFetchedModels(
+    providerId: String,
+    models: List<ProviderModelInfo>,
+  ): Result<Unit> = Result.success(Unit)
+
+  override suspend fun updateProviderEnabledModels(
+    providerId: String,
+    enabledModelIds: List<String>,
+  ): Result<Unit> = Result.success(Unit)
+
+  override suspend fun updateModelTestStatus(
+    providerId: String,
+    modelId: String,
+    status: ModelTestStatus,
+    message: String?,
+  ): Result<Unit> = Result.success(Unit)
+
+  override suspend fun setChatModelSelection(selection: ChatModelSelection): Result<Unit> {
+    chatModelSelection.value = selection
     return Result.success(Unit)
   }
 
