@@ -30,6 +30,8 @@ import kotlinx.coroutines.launch
 
 sealed interface HitlDecision {
   data object Approve : HitlDecision
+  data object AutoAllowSession : HitlDecision
+  data object AlwaysAllow : HitlDecision
   data class EditAndApprove(val editedContent: String) : HitlDecision
   data class Reject(val feedback: String) : HitlDecision
 }
@@ -57,9 +59,27 @@ class AgentOrchestrator(
   private val _messages = MutableStateFlow(initialMessages)
   val messages: StateFlow<List<AgentMessage>> = _messages.asStateFlow()
 
+  private val _autoAllowSession = MutableStateFlow(false)
+  val autoAllowSession: StateFlow<Boolean> = _autoAllowSession.asStateFlow()
+
+  private val _alwaysAllowGlobal = MutableStateFlow(false)
+  val alwaysAllowGlobal: StateFlow<Boolean> = _alwaysAllowGlobal.asStateFlow()
+
   private var activeJob: Job? = null
   private var pendingDeferred: CompletableDeferred<HitlDecision>? = null
   private var pendingToolId: String? = null
+
+  fun setAutoAllowSession(enabled: Boolean) {
+    _autoAllowSession.value = enabled
+  }
+
+  fun setAlwaysAllowGlobal(enabled: Boolean) {
+    _alwaysAllowGlobal.value = enabled
+  }
+
+  fun resetSessionAutoAllow() {
+    _autoAllowSession.value = false
+  }
 
   fun replaceMessages(newMessages: List<AgentMessage>) {
     abortInternal(emitAbortedState = false)
@@ -282,14 +302,13 @@ class AgentOrchestrator(
             latestFileContent,
             "Fix failing test: ${planned.command}",
           )
-        val fixDiff = UnifiedDiffGenerator.computeDiff(latestFileContent, fixContent, debugTargetPath)
         val fixWrite =
           AgentToolCall.WriteFile(
             id = nextId("tc"),
             path = debugTargetPath,
             originalContent = latestFileContent,
             proposedContent = fixContent,
-            diffPreview = fixDiff.lines,
+            diffPreview = emptyList(),
             summary = "Self-debug patch for exit code ${resolvedResult.exitCode} on '${planned.command}'.",
           )
         val fixResult = awaitAndRunHitlTool(project.id, fixWrite)
@@ -531,6 +550,27 @@ class AgentOrchestrator(
     initialToolCall: AgentToolCall,
   ): ToolExecutionResult {
     val msgId = nextId("hitl")
+
+    if (_alwaysAllowGlobal.value || _autoAllowSession.value) {
+      val autoReason = if (_alwaysAllowGlobal.value) "Always allow" else "Session auto-allow"
+      val approvedCall = initialToolCall.withApprovalStatus(ApprovalStatus.APPROVED)
+      appendMessage(
+        AgentMessage(
+          id = msgId,
+          isAgent = true,
+          timestamp = "AUTO",
+          body = "Auto-approved '${approvedCall.toolName}' ($autoReason).",
+          toolCalls = listOf(approvedCall),
+        )
+      )
+      _loopState.value =
+        AgentLoopState.ExecutingTool(approvedCall.toolName, approvedCall.schemaPayloadJson)
+      pauseCheckpoint()
+      val result = toolExecutor.dispatchToolCall(projectId, approvedCall)
+      attachToolResult(msgId, approvedCall, result)
+      return result
+    }
+
     appendMessage(
       AgentMessage(
         id = msgId,
@@ -547,7 +587,7 @@ class AgentOrchestrator(
     _loopState.value =
       AgentLoopState.AwaitingApproval(
         toolCall = initialToolCall,
-        detail = "Review schema & diff for ${initialToolCall.toolName}",
+        detail = "Review summary for ${initialToolCall.toolName}",
       )
 
     val decision =
@@ -561,7 +601,14 @@ class AgentOrchestrator(
     currentCoroutineContext().ensureActive()
 
     return when (decision) {
-      is HitlDecision.Approve -> {
+      is HitlDecision.Approve,
+      is HitlDecision.AutoAllowSession,
+      is HitlDecision.AlwaysAllow -> {
+        if (decision is HitlDecision.AutoAllowSession) {
+          _autoAllowSession.value = true
+        } else if (decision is HitlDecision.AlwaysAllow) {
+          _alwaysAllowGlobal.value = true
+        }
         val approvedCall = initialToolCall.withApprovalStatus(ApprovalStatus.APPROVED)
         updateToolCallInMessages(approvedCall)
         _loopState.value =
@@ -575,15 +622,9 @@ class AgentOrchestrator(
       is HitlDecision.EditAndApprove -> {
         val editedCall =
           if (initialToolCall is AgentToolCall.WriteFile) {
-            val newDiff =
-              UnifiedDiffGenerator.computeDiff(
-                oldContent = initialToolCall.originalContent,
-                newContent = decision.editedContent,
-                filePath = initialToolCall.path,
-              )
             initialToolCall.copy(
               proposedContent = decision.editedContent,
-              diffPreview = newDiff.lines,
+              diffPreview = emptyList(),
               editedByUser = true,
               approvalStatus = ApprovalStatus.APPROVED,
             )
@@ -685,13 +726,13 @@ class AgentOrchestrator(
     val actions = mutableListOf<AgentToolCall>()
 
     if (lower.contains("delete") || lower.contains("remove")) {
-      val diff = UnifiedDiffGenerator.computeDiff(currentContent, "", targetFilePath)
       actions.add(
         AgentToolCall.DeleteFile(
           id = nextId("tc"),
           path = targetFilePath,
           reason = "Operator requested removal of $targetFilePath",
-          diffPreview = diff.lines,
+          diffPreview = emptyList(),
+          originalContent = currentContent,
         )
       )
       return actions
@@ -737,14 +778,13 @@ class AgentOrchestrator(
         set -euo pipefail
         echo "[${project.name}] running sanitized verification check..."
         """.trimIndent() + "\n"
-      val diff = UnifiedDiffGenerator.computeDiff(existingScript, proposedScript, scriptPath)
       actions.add(
         AgentToolCall.WriteFile(
           id = nextId("tc"),
           path = scriptPath,
           originalContent = existingScript,
           proposedContent = proposedScript,
-          diffPreview = diff.lines,
+          diffPreview = emptyList(),
           summary = "Create bash verification script in $scriptPath.",
         )
       )
@@ -752,14 +792,13 @@ class AgentOrchestrator(
     }
 
     val proposedContent = synthesizePatchedContent(targetFilePath, currentContent, prompt)
-    val diff = UnifiedDiffGenerator.computeDiff(currentContent, proposedContent, targetFilePath)
     actions.add(
       AgentToolCall.WriteFile(
         id = nextId("tc"),
         path = targetFilePath,
         originalContent = currentContent,
         proposedContent = proposedContent,
-        diffPreview = diff.lines,
+        diffPreview = emptyList(),
         summary = "Update $targetFilePath based on task: \"$prompt\".",
       )
     )
@@ -793,18 +832,12 @@ class AgentOrchestrator(
         else -> "// Revised per operator feedback: $feedback"
       }
     val revisedContent = "$noteLine\n${rejected.proposedContent}"
-    val diff =
-      UnifiedDiffGenerator.computeDiff(
-        oldContent = rejected.originalContent,
-        newContent = revisedContent,
-        filePath = rejected.path,
-      )
     return AgentToolCall.WriteFile(
       id = nextId("tc"),
       path = rejected.path,
       originalContent = rejected.originalContent,
       proposedContent = revisedContent,
-      diffPreview = diff.lines,
+      diffPreview = emptyList(),
       summary = "Revised patch incorporating feedback: \"$feedback\".",
     )
   }

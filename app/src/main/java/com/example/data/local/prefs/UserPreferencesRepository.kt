@@ -17,6 +17,7 @@ data class UserPreferences(
   val activeProjectId: String? = null,
   val sandboxWssUrl: String = "",
   val isMarketTelemetryEnabled: Boolean = false,
+  val alwaysAllowAgentChanges: Boolean = false,
 )
 
 /**
@@ -37,6 +38,7 @@ class UserPreferencesRepository(
         activeProjectId = prefs[KEY_ACTIVE_PROJECT_ID],
         sandboxWssUrl = prefs[KEY_SANDBOX_WSS_URL].orEmpty(),
         isMarketTelemetryEnabled = prefs[KEY_MARKET_TELEMETRY_ENABLED] ?: false,
+        alwaysAllowAgentChanges = prefs[KEY_ALWAYS_ALLOW_AGENT_CHANGES] ?: false,
       )
     }
 
@@ -54,6 +56,10 @@ class UserPreferencesRepository(
 
   suspend fun setMarketTelemetryEnabled(enabled: Boolean) {
     dataStore.edit { it[KEY_MARKET_TELEMETRY_ENABLED] = enabled }
+  }
+
+  suspend fun setAlwaysAllowAgentChanges(enabled: Boolean) {
+    dataStore.edit { it[KEY_ALWAYS_ALLOW_AGENT_CHANGES] = enabled }
   }
 
   companion object {
@@ -80,5 +86,6 @@ class UserPreferencesRepository(
     private val KEY_ACTIVE_PROJECT_ID = stringPreferencesKey("active_project_id")
     private val KEY_SANDBOX_WSS_URL = stringPreferencesKey("sandbox_wss_url")
     private val KEY_MARKET_TELEMETRY_ENABLED = booleanPreferencesKey("market_telemetry_enabled")
+    private val KEY_ALWAYS_ALLOW_AGENT_CHANGES = booleanPreferencesKey("always_allow_agent_changes")
   }
 }

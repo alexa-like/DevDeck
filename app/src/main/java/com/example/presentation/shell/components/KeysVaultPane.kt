@@ -98,6 +98,8 @@ fun KeysVaultPane(
   onOpenRepoPicker: () -> Unit,
   onRequestGitPush: (commitMessage: String) -> Unit,
   onOpenBranchPrSheet: () -> Unit = {},
+  isAlwaysAllowEnabled: Boolean = false,
+  onSetAlwaysAllow: (Boolean) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -495,6 +497,59 @@ fun KeysVaultPane(
                   checkedTrackColor = MaterialTheme.colorScheme.primary,
                 ),
               modifier = Modifier.testTag("market_telemetry_toggle"),
+            )
+          }
+        }
+      }
+
+      // 3c. Persistent Always-Allow Agent Changes Toggle
+      item {
+        Surface(
+          shape = MaterialTheme.shapes.small,
+          color = MaterialTheme.colorScheme.surface,
+          border = BorderStroke(1.dp, ShellTheme.colors.border),
+          tonalElevation = 0.dp,
+          shadowElevation = 0.dp,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier.weight(1f),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Security,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(20.dp),
+              )
+              Spacer(modifier = Modifier.width(10.dp))
+              Column {
+                Text(
+                  text = "Always Allow Agent Changes",
+                  style = MaterialTheme.typography.titleSmall,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                  text = "Automatically approve agent tool actions across sessions",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = ShellTheme.colors.secondaryText,
+                )
+              }
+            }
+            Switch(
+              checked = isAlwaysAllowEnabled,
+              onCheckedChange = onSetAlwaysAllow,
+              colors =
+                SwitchDefaults.colors(
+                  checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                  checkedTrackColor = MaterialTheme.colorScheme.primary,
+                ),
+              modifier = Modifier.testTag("always_allow_toggle"),
             )
           }
         }

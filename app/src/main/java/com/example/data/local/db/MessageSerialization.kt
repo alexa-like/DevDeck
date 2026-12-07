@@ -74,6 +74,7 @@ internal object MessageSerialization {
             is AgentToolCall.DeleteFile -> {
               put("path", call.path)
               put("reason", call.reason)
+              if (call.originalContent.isNotEmpty()) put("originalContent", call.originalContent)
               if (call.rejectionFeedback != null) put("rejectionFeedback", call.rejectionFeedback)
             }
             is AgentToolCall.CreateDir -> {
@@ -139,14 +140,13 @@ internal object MessageSerialization {
               val path = obj.optString("path")
               val original = obj.optString("originalContent")
               val proposed = obj.optString("proposedContent")
-              val diff = UnifiedDiffGenerator.computeDiff(original, proposed, path)
               add(
                 AgentToolCall.WriteFile(
                   id = id,
                   path = path,
                   originalContent = original,
                   proposedContent = proposed,
-                  diffPreview = diff.lines,
+                  diffPreview = emptyList(),
                   summary = obj.optString("summary"),
                   editedByUser = obj.optBoolean("editedByUser", false),
                   rejectionFeedback = obj.optString("rejectionFeedback", "").ifEmpty { null },
@@ -161,6 +161,7 @@ internal object MessageSerialization {
                   id = id,
                   path = obj.optString("path"),
                   reason = obj.optString("reason"),
+                  originalContent = obj.optString("originalContent", ""),
                   rejectionFeedback = obj.optString("rejectionFeedback", "").ifEmpty { null },
                   approvalStatus = status,
                 )

@@ -401,6 +401,10 @@ class Phase6PolishAndSecurityTest {
       }
     }
 
+    composeRule.onNodeWithTag("hitl_summary_card").assertIsDisplayed()
+    composeRule.onNodeWithTag("unified_diff_viewer").assertDoesNotExist()
+    composeRule.onNodeWithTag("hitl_show_details_toggle").performClick()
+    composeRule.waitForIdle()
     composeRule.onNodeWithTag("unified_diff_viewer").assertIsDisplayed()
     composeRule.onNodeWithText("fun legacyCode() = Unit").assertIsDisplayed()
   }

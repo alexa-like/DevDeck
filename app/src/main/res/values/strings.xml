@@ -24,4 +24,10 @@
     <string name="cd_clear_chat">Clear conversation history</string>
     <string name="cd_edit_file">Edit selected file</string>
     <string name="cd_save_file">Save file changes</string>
+    <string name="action_accept">Accept</string>
+    <string name="action_decline">Decline</string>
+    <string name="action_auto_allow_session">Auto-allow this session</string>
+    <string name="action_always_allow">Always allow</string>
+    <string name="action_show_details">Show Details</string>
+    <string name="action_hide_details">Hide Details</string>
 </resources>

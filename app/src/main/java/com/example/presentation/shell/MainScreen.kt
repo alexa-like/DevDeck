@@ -185,6 +185,16 @@ fun MainScreen(
                       onEvent(MainUiEvent.OpenToolApproval(toolCall))
                     },
                     onInspectPendingHitl = openFirstPendingApproval,
+                    isSessionAutoAllowEnabled = uiState.isSessionAutoAllowEnabled,
+                    isAlwaysAllowEnabled = uiState.isAlwaysAllowEnabled,
+                    onDisableAutoAllow = {
+                      if (uiState.isSessionAutoAllowEnabled) {
+                        onEvent(MainUiEvent.SetSessionAutoAllow(false))
+                      }
+                      if (uiState.isAlwaysAllowEnabled) {
+                        onEvent(MainUiEvent.SetAlwaysAllow(false))
+                      }
+                    },
                   )
 
             WorkspaceTab.FILES ->
@@ -254,6 +264,8 @@ fun MainScreen(
                   onEvent(MainUiEvent.RequestGitPushApproval(commitMessage))
                 },
                 onOpenBranchPrSheet = { onEvent(MainUiEvent.SetBranchPrSheetOpen(true)) },
+                isAlwaysAllowEnabled = uiState.isAlwaysAllowEnabled,
+                onSetAlwaysAllow = { enabled -> onEvent(MainUiEvent.SetAlwaysAllow(enabled)) },
               )
             }
           }

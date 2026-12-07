@@ -15,6 +15,7 @@ import com.example.data.sandbox.SandboxTerminalClient
 import com.example.data.security.SecureKeyVault
 import com.example.domain.agent.AgentOrchestrator
 import com.example.domain.agent.FileToolExecutor
+import com.example.domain.agent.HitlDecision
 import com.example.domain.model.AgentLoopState
 import com.example.domain.model.AgentMessage
 import com.example.domain.model.AgentToolCall
@@ -120,6 +121,7 @@ class MainViewModel(
   @Volatile private var loadedMessagesProjectId: String? = null
   @Volatile private var hasUserModifiedTheme: Boolean = false
   @Volatile private var hasUserModifiedTelemetry: Boolean = false
+  @Volatile private var hasUserModifiedAlwaysAllow: Boolean = false
   @Volatile private var hasUserSelectedProject: Boolean = false
   private val startupReady = CompletableDeferred<Unit>()
   private val persistMessagesMutex = Mutex()
@@ -175,6 +177,10 @@ class MainViewModel(
                 else prefs.isMarketTelemetryEnabled,
             )
           }
+        }
+
+        if (!hasUserModifiedAlwaysAllow) {
+          orchestrator.setAlwaysAllowGlobal(prefs.alwaysAllowAgentChanges)
         }
 
         if (_uiState.value.isMarketTelemetryEnabled) {
@@ -253,6 +259,18 @@ class MainViewModel(
             }
           }
         }
+      }
+      .launchIn(viewModelScope)
+
+    orchestrator.autoAllowSession
+      .onEach { enabled ->
+        _uiState.update { it.copy(isSessionAutoAllowEnabled = enabled) }
+      }
+      .launchIn(viewModelScope)
+
+    orchestrator.alwaysAllowGlobal
+      .onEach { enabled ->
+        _uiState.update { it.copy(isAlwaysAllowEnabled = enabled) }
       }
       .launchIn(viewModelScope)
 
@@ -382,6 +400,8 @@ class MainViewModel(
       }
 
       is MainUiEvent.ClearConversation -> {
+        orchestrator.resetSessionAutoAllow()
+        _uiState.update { it.copy(selectedToolForApproval = null) }
         viewModelScope.launch {
           startupReady.await()
           val project = _uiState.value.activeProject
@@ -410,7 +430,28 @@ class MainViewModel(
 
       is MainUiEvent.SubmitHitlDecision -> {
         _uiState.update { it.copy(selectedToolForApproval = null) }
+        when (event.decision) {
+          is HitlDecision.AlwaysAllow -> {
+            hasUserModifiedAlwaysAllow = true
+            orchestrator.setAlwaysAllowGlobal(true)
+            viewModelScope.launch { userPreferencesRepository.setAlwaysAllowAgentChanges(true) }
+          }
+          is HitlDecision.AutoAllowSession -> {
+            orchestrator.setAutoAllowSession(true)
+          }
+          else -> Unit
+        }
         orchestrator.submitApprovalDecision(event.toolCallId, event.decision)
+      }
+
+      is MainUiEvent.SetSessionAutoAllow -> {
+        orchestrator.setAutoAllowSession(event.enabled)
+      }
+
+      is MainUiEvent.SetAlwaysAllow -> {
+        hasUserModifiedAlwaysAllow = true
+        orchestrator.setAlwaysAllowGlobal(event.enabled)
+        viewModelScope.launch { userPreferencesRepository.setAlwaysAllowAgentChanges(event.enabled) }
       }
 
       is MainUiEvent.ToggleDirectory -> {
@@ -904,12 +945,14 @@ class MainViewModel(
   }
 
   private fun switchToProject(project: ProjectContext) {
+    orchestrator.resetSessionAutoAllow()
     _uiState.update {
       it.copy(
         activeProject = project,
         isProjectSwitcherOpen = false,
         expandedDirectories = emptySet(),
         selectedFilePreview = null,
+        selectedToolForApproval = null,
         fileActionError = null,
       )
     }

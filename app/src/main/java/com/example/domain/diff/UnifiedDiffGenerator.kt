@@ -121,47 +121,90 @@ object UnifiedDiffGenerator {
   ): List<DiffOp> {
     val m = oldLines.size
     val n = newLines.size
-    val dp = Array(m + 1) { IntArray(n + 1) }
 
-    for (i in m - 1 downTo 0) {
-      for (j in n - 1 downTo 0) {
-        dp[i][j] =
-          if (oldLines[i] == newLines[j]) {
-            dp[i + 1][j + 1] + 1
-          } else {
-            maxOf(dp[i + 1][j], dp[i][j + 1])
+    var prefix = 0
+    val minLen = minOf(m, n)
+    while (prefix < minLen && oldLines[prefix] == newLines[prefix]) {
+      prefix++
+    }
+
+    var suffix = 0
+    while (
+      suffix < (minLen - prefix) &&
+        oldLines[m - 1 - suffix] == newLines[n - 1 - suffix]
+    ) {
+      suffix++
+    }
+
+    val result = ArrayList<DiffOp>(maxOf(m, n))
+    for (k in 0 until prefix) {
+      result.add(DiffOp.Equal(oldLines[k]))
+    }
+
+    val oldMidEnd = m - suffix
+    val newMidEnd = n - suffix
+    val midM = oldMidEnd - prefix
+    val midN = newMidEnd - prefix
+
+    if (midM > 0 || midN > 0) {
+      val matrixCells = midM.toLong() * midN.toLong()
+      if (matrixCells <= MAX_LCS_MATRIX_CELLS) {
+        val dp = Array(midM + 1) { IntArray(midN + 1) }
+        for (i in midM - 1 downTo 0) {
+          val oldLine = oldLines[prefix + i]
+          for (j in midN - 1 downTo 0) {
+            dp[i][j] =
+              if (oldLine == newLines[prefix + j]) {
+                dp[i + 1][j + 1] + 1
+              } else {
+                maxOf(dp[i + 1][j], dp[i][j + 1])
+              }
           }
+        }
+
+        var i = 0
+        var j = 0
+        while (i < midM && j < midN) {
+          when {
+            oldLines[prefix + i] == newLines[prefix + j] -> {
+              result.add(DiffOp.Equal(oldLines[prefix + i]))
+              i++
+              j++
+            }
+            dp[i + 1][j] >= dp[i][j + 1] -> {
+              result.add(DiffOp.Delete(oldLines[prefix + i]))
+              i++
+            }
+            else -> {
+              result.add(DiffOp.Insert(newLines[prefix + j]))
+              j++
+            }
+          }
+        }
+        while (i < midM) {
+          result.add(DiffOp.Delete(oldLines[prefix + i]))
+          i++
+        }
+        while (j < midN) {
+          result.add(DiffOp.Insert(newLines[prefix + j]))
+          j++
+        }
+      } else {
+        // Linear-space fallback for very large changed regions to avoid OOM/ANR
+        for (i in prefix until oldMidEnd) {
+          result.add(DiffOp.Delete(oldLines[i]))
+        }
+        for (j in prefix until newMidEnd) {
+          result.add(DiffOp.Insert(newLines[j]))
+        }
       }
     }
 
-    val result = mutableListOf<DiffOp>()
-    var i = 0
-    var j = 0
-    while (i < m && j < n) {
-      when {
-        oldLines[i] == newLines[j] -> {
-          result.add(DiffOp.Equal(oldLines[i]))
-          i++
-          j++
-        }
-        dp[i + 1][j] >= dp[i][j + 1] -> {
-          result.add(DiffOp.Delete(oldLines[i]))
-          i++
-        }
-        else -> {
-          result.add(DiffOp.Insert(newLines[j]))
-          j++
-        }
-      }
-    }
-    while (i < m) {
-      result.add(DiffOp.Delete(oldLines[i]))
-      i++
-    }
-    while (j < n) {
-      result.add(DiffOp.Insert(newLines[j]))
-      j++
+    for (k in (m - suffix) until m) {
+      result.add(DiffOp.Equal(oldLines[k]))
     }
     return result
   }
+
+  private const val MAX_LCS_MATRIX_CELLS = 400_000L
 }

@@ -617,13 +617,12 @@ class LiveAgentLlmClient(
         val path = args.optString("path", "untitled.txt")
         val proposedContent = args.optString("content", "")
         val originalContent = fileRepository.readFile(project.id, path).getOrElse { "" }
-        val diff = UnifiedDiffGenerator.computeDiff(originalContent, proposedContent, path)
         AgentToolCall.WriteFile(
           id = id,
           path = path,
           originalContent = originalContent,
           proposedContent = proposedContent,
-          diffPreview = diff.lines,
+          diffPreview = emptyList(),
           summary = args.optString("summary", "Update $path"),
         )
       }
@@ -631,12 +630,12 @@ class LiveAgentLlmClient(
       "delete_file" -> {
         val path = args.optString("path", "")
         val existing = fileRepository.readFile(project.id, path).getOrElse { "" }
-        val diff = UnifiedDiffGenerator.computeDiff(existing, "", path)
         AgentToolCall.DeleteFile(
           id = id,
           path = path,
           reason = args.optString("reason", "Requested by LLM agent"),
-          diffPreview = diff.lines,
+          diffPreview = emptyList(),
+          originalContent = existing,
         )
       }
 

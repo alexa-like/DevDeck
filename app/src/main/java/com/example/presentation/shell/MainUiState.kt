@@ -58,6 +58,8 @@ data class MainUiState(
   val isMarketSheetOpen: Boolean = false,
   val selectedToolForApproval: AgentToolCall? = null,
   val selectedKeySlot: ProviderKeySlot? = null,
+  val isSessionAutoAllowEnabled: Boolean = false,
+  val isAlwaysAllowEnabled: Boolean = false,
 ) {
   val isAgentRunning: Boolean
     get() =
@@ -93,6 +95,8 @@ sealed interface MainUiEvent {
   data object AbortAgent : MainUiEvent
   data class OpenToolApproval(val toolCall: AgentToolCall?) : MainUiEvent
   data class SubmitHitlDecision(val toolCallId: String, val decision: HitlDecision) : MainUiEvent
+  data class SetSessionAutoAllow(val enabled: Boolean) : MainUiEvent
+  data class SetAlwaysAllow(val enabled: Boolean) : MainUiEvent
   data class ToggleDirectory(val path: String) : MainUiEvent
   data class OpenFilePreview(val node: FileNode) : MainUiEvent
   data object CloseFilePreview : MainUiEvent

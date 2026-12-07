@@ -44,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -84,6 +85,9 @@ fun AgentWorkspacePane(
   onOpenKeysVault: () -> Unit,
   onInspectToolCall: (AgentToolCall) -> Unit,
   onInspectPendingHitl: () -> Unit = {},
+  isSessionAutoAllowEnabled: Boolean = false,
+  isAlwaysAllowEnabled: Boolean = false,
+  onDisableAutoAllow: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var promptText by remember { mutableStateOf("") }
@@ -107,6 +111,41 @@ fun AgentWorkspacePane(
       onInspectPendingHitl = onInspectPendingHitl,
     )
     HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+
+    if (isAlwaysAllowEnabled || isSessionAutoAllowEnabled) {
+      Surface(
+        color = ShellTheme.colors.surfaceSubtle,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth().testTag("auto_allow_active_banner"),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text =
+              if (isAlwaysAllowEnabled) "Auto-allow active: Always allow"
+              else "Auto-allow active: This session",
+            style = ShellCodeTextStyles.toolBadge,
+            color = ShellTheme.colors.diffAddedText,
+            modifier = Modifier.weight(1f),
+          )
+          TextButton(
+            onClick = onDisableAutoAllow,
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("disable_auto_allow_button"),
+          ) {
+            Text(
+              text = "Turn Off",
+              style = MaterialTheme.typography.labelSmall,
+              color = ShellTheme.colors.dangerAccent,
+            )
+          }
+        }
+      }
+      HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+    }
 
     if (!isActiveLlmConfigured) {
       Surface(
@@ -613,7 +652,7 @@ private fun ToolCallSchemaRow(
             modifier = Modifier.size(14.dp),
           )
           Text(
-            text = "Tap to inspect unified diff & approve, edit, or reject",
+            text = "Tap to review summary & accept or decline",
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
             color = MaterialTheme.colorScheme.onSurface,
           )

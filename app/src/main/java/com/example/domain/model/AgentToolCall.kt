@@ -85,6 +85,7 @@ sealed interface AgentToolCall {
     val path: String,
     val reason: String,
     val diffPreview: List<DiffLine> = emptyList(),
+    val originalContent: String = "",
     val rejectionFeedback: String? = null,
     override val approvalStatus: ApprovalStatus = ApprovalStatus.PENDING_APPROVAL,
   ) : AgentToolCall {
