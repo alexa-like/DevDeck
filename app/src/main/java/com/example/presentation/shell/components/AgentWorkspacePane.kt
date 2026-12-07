@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -73,6 +74,7 @@ import com.example.domain.model.ApprovalStatus
 import com.example.domain.model.ChatModelSelection
 import com.example.domain.model.LlmConfig
 import com.example.domain.model.SavedProviderConfig
+import com.example.domain.model.SavedSandboxProviderConfig
 import com.example.domain.model.ToolExecutionResult
 import com.example.domain.model.ToolRiskLevel
 import com.example.ui.theme.ShellCodeTextStyles
@@ -95,6 +97,9 @@ fun AgentWorkspacePane(
   onInspectToolCall: (AgentToolCall) -> Unit,
   onInspectPendingHitl: () -> Unit = {},
   onSelectChatModel: (ChatModelSelection) -> Unit = {},
+  sandboxProviders: List<SavedSandboxProviderConfig> = emptyList(),
+  activeSandboxProviderId: String = "docker_local",
+  onSelectSandboxProvider: (String) -> Unit = {},
   isSessionAutoAllowEnabled: Boolean = false,
   isAlwaysAllowEnabled: Boolean = false,
   onDisableAutoAllow: () -> Unit = {},
@@ -271,11 +276,25 @@ fun AgentWorkspacePane(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        ChatInputModelSelector(
-          providerConfigs = providerConfigs,
-          currentSelection = chatModelSelection,
-          onSelectModel = onSelectChatModel,
-        )
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          ChatInputModelSelector(
+            providerConfigs = providerConfigs,
+            currentSelection = chatModelSelection,
+            onSelectModel = onSelectChatModel,
+          )
+          if (sandboxProviders.isNotEmpty()) {
+            ChatInputSandboxSelector(
+              sandboxProviders = sandboxProviders,
+              activeSandboxProviderId = activeSandboxProviderId,
+              onSelectSandbox = onSelectSandboxProvider,
+              onOpenManageSandboxes = onOpenKeysVault,
+            )
+          }
+        }
 
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -345,6 +364,136 @@ fun AgentWorkspacePane(
 }
 
 @Composable
+private fun ChatInputSandboxSelector(
+  sandboxProviders: List<SavedSandboxProviderConfig>,
+  activeSandboxProviderId: String,
+  onSelectSandbox: (String) -> Unit,
+  onOpenManageSandboxes: () -> Unit,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  val activeProvider =
+    remember(sandboxProviders, activeSandboxProviderId) {
+      sandboxProviders.firstOrNull { it.providerId == activeSandboxProviderId }
+        ?: sandboxProviders.firstOrNull { it.isLocalFallback }
+    }
+  val readyProviders =
+    remember(sandboxProviders) {
+      sandboxProviders.filter { it.isReadyToActivate }
+    }
+
+  Box {
+    Surface(
+      shape = MaterialTheme.shapes.extraSmall,
+      color = ShellTheme.colors.surfaceSubtle,
+      border =
+        BorderStroke(
+          1.dp,
+          if (activeProvider?.isLocalFallback == false) ShellTheme.colors.diffAddedText
+          else ShellTheme.colors.border,
+        ),
+      tonalElevation = 0.dp,
+      shadowElevation = 0.dp,
+      modifier =
+        Modifier.minimumInteractiveComponentSize()
+          .testTag("chat_sandbox_selector_button")
+          .clickable { expanded = true },
+    ) {
+      Row(
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.Dns,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.onSurface,
+          modifier = Modifier.size(14.dp),
+        )
+        Text(
+          text = activeProvider?.displayName ?: "Docker / Local",
+          style = ShellCodeTextStyles.toolBadge,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Icon(
+          imageVector = Icons.Outlined.KeyboardArrowDown,
+          contentDescription = "Select active sandbox",
+          tint = MaterialTheme.colorScheme.onSurface,
+          modifier = Modifier.size(16.dp),
+        )
+      }
+    }
+
+    DropdownMenu(
+      expanded = expanded,
+      onDismissRequest = { expanded = false },
+      modifier = Modifier.testTag("chat_sandbox_dropdown"),
+    ) {
+      Text(
+        text = "SANDBOX ENVIRONMENT",
+        style = ShellCodeTextStyles.toolBadge,
+        color = ShellTheme.colors.secondaryText,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+      )
+      HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+
+      readyProviders.forEach { provider ->
+        val isActive = provider.providerId == activeSandboxProviderId
+        DropdownMenuItem(
+          text = {
+            Column {
+              Text(
+                text = provider.displayName,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = provider.endpointTargetLabel,
+                style = ShellCodeTextStyles.codeSnippet,
+                color = ShellTheme.colors.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          },
+          trailingIcon = {
+            if (isActive) {
+              Icon(
+                imageVector = Icons.Outlined.Check,
+                contentDescription = "Active sandbox",
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          },
+          onClick = {
+            onSelectSandbox(provider.providerId)
+            expanded = false
+          },
+          modifier = Modifier.testTag("sandbox_select_option_${provider.providerId}"),
+        )
+      }
+
+      HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+      DropdownMenuItem(
+        text = {
+          Text(
+            text = "Manage Sandboxes...",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        },
+        onClick = {
+          expanded = false
+          onOpenManageSandboxes()
+        },
+        modifier = Modifier.testTag("sandbox_selector_manage_button"),
+      )
+    }
+  }
+}
+
+@Composable
 private fun ChatInputModelSelector(
   providerConfigs: List<SavedProviderConfig>,
   currentSelection: ChatModelSelection,
@@ -356,7 +505,7 @@ private fun ChatInputModelSelector(
       providerConfigs.filter { it.isKeyConfigured && it.enabledModelIds.isNotEmpty() }
     }
 
-  Box(modifier = Modifier.fillMaxWidth()) {
+  Box {
     Surface(
       shape = MaterialTheme.shapes.extraSmall,
       color = ShellTheme.colors.surfaceSubtle,

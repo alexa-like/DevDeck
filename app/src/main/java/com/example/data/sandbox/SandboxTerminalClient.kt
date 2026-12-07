@@ -2,6 +2,7 @@ package com.example.data.sandbox
 
 import com.example.domain.model.CommandExecutionResult
 import com.example.domain.model.SandboxConnectionState
+import com.example.domain.model.SavedSandboxProviderConfig
 import com.example.domain.model.TerminalLine
 import com.example.domain.model.TerminalStreamKind
 import com.example.domain.repository.SandboxTransport
@@ -50,6 +51,7 @@ class SandboxTerminalClient(
       .readTimeout(0, TimeUnit.MILLISECONDS)
       .build(),
   private val simulatedChunkDelayMs: Long = 80L,
+  private val sandboxProviderClient: SandboxProviderClient? = null,
 ) : SandboxTransport {
 
   private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -91,6 +93,7 @@ class SandboxTerminalClient(
   private var remoteStderrAcc = StringBuilder()
   private var manualDisconnect = false
   @Volatile private var activeRemoteEndpointUrl: String? = null
+  @Volatile private var activeSandboxProvider: SavedSandboxProviderConfig? = null
 
   override fun observeConnectionState(): StateFlow<SandboxConnectionState> =
     _connectionState.asStateFlow()
@@ -105,7 +108,26 @@ class SandboxTerminalClient(
   override fun observeIsCommandRunning(): StateFlow<Boolean> = _isCommandRunning.asStateFlow()
 
   override fun currentEndpointUrl(): String? =
-    if (_connectionState.value == SandboxConnectionState.CONNECTED) activeRemoteEndpointUrl else null
+    when {
+      _connectionState.value == SandboxConnectionState.CONNECTED -> activeRemoteEndpointUrl
+      activeSandboxProvider != null && activeSandboxProvider?.isLocalFallback == false ->
+        activeSandboxProvider?.endpointTargetLabel
+      else -> null
+    }
+
+  override fun setActiveSandboxProvider(provider: SavedSandboxProviderConfig?) {
+    val previousId = activeSandboxProvider?.providerId
+    activeSandboxProvider = provider
+    if (provider != null && provider.providerId != previousId) {
+      val modeLabel =
+        if (provider.isLocalFallback) "Docker / Local Execution (fallback)"
+        else "${provider.displayName} (${provider.endpointTargetLabel})"
+      appendLine(
+        TerminalStreamKind.SYSTEM,
+        "\u001B[36m[sandbox] active provider switched to $modeLabel\u001B[0m",
+      )
+    }
+  }
 
   override suspend fun connectRemote(
     endpointWss: String,
@@ -205,11 +227,20 @@ class SandboxTerminalClient(
     _isCommandRunning.value = true
 
     return try {
+      val cloudProvider = activeSandboxProvider
       val result =
-        if (_connectionState.value == SandboxConnectionState.CONNECTED && webSocket != null) {
-          executeOverRemoteWebSocket(projectId, cleanCmd, workingDir, startMs)
-        } else {
-          executeInSimulatedSandbox(projectId, cleanCmd, workingDir, startMs)
+        when {
+          _connectionState.value == SandboxConnectionState.CONNECTED && webSocket != null ->
+            executeOverRemoteWebSocket(projectId, cleanCmd, workingDir, startMs)
+          cloudProvider != null &&
+            !cloudProvider.isLocalFallback &&
+            cloudProvider.isConfigured &&
+            sandboxProviderClient != null &&
+            !cloudProvider.baseUrl.startsWith("wss://") &&
+            !cloudProvider.baseUrl.startsWith("ws://") ->
+            executeOverCloudSandboxRest(cloudProvider, projectId, cleanCmd, workingDir)
+          else ->
+            executeInSimulatedSandbox(projectId, cleanCmd, workingDir, startMs)
         }
       _lastExitCode.value = result.exitCode
       Result.success(result)
@@ -284,6 +315,33 @@ class SandboxTerminalClient(
       val res = deferred.await()
       res.copy(durationMs = System.currentTimeMillis() - startMs)
     }
+  }
+
+  private suspend fun executeOverCloudSandboxRest(
+    provider: SavedSandboxProviderConfig,
+    projectId: String,
+    command: String,
+    workingDir: String,
+  ): CommandExecutionResult {
+    val client =
+      sandboxProviderClient ?: throw IllegalStateException("SandboxProviderClient unavailable.")
+    appendLine(
+      TerminalStreamKind.SYSTEM,
+      "\u001B[36m[${provider.slug}] executing via ${provider.displayName}...\u001B[0m",
+    )
+    val res = client.executeCloudCommand(provider, projectId, command, workingDir).getOrThrow()
+    if (res.stdout.isNotBlank()) {
+      res.stdout.lines().forEach { appendLine(TerminalStreamKind.STDOUT, it) }
+    }
+    if (res.stderr.isNotBlank()) {
+      res.stderr.lines().forEach { appendLine(TerminalStreamKind.STDERR, it) }
+    }
+    appendLine(
+      if (res.exitCode == 0) TerminalStreamKind.SYSTEM else TerminalStreamKind.STDERR,
+      if (res.exitCode == 0) "\u001B[32m[exit 0]\u001B[0m" else "\u001B[31m[exit ${res.exitCode}]\u001B[0m",
+      exitCode = res.exitCode,
+    )
+    return res
   }
 
   private suspend fun executeInSimulatedSandbox(

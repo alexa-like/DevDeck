@@ -11,6 +11,7 @@ import com.example.data.local.PersistentWorkspaceRepository
 import com.example.data.local.db.ShellPilotDatabase
 import com.example.data.local.prefs.UserPreferencesRepository
 import com.example.data.market.MarketStreamEngine
+import com.example.data.sandbox.SandboxProviderClient
 import com.example.data.sandbox.SandboxTerminalClient
 import com.example.data.security.SecureKeyVault
 import com.example.domain.agent.AgentOrchestrator
@@ -24,8 +25,12 @@ import com.example.domain.model.GitSyncAction
 import com.example.domain.model.MarketStreamMode
 import com.example.domain.model.ModelTestStatus
 import com.example.domain.model.ProjectContext
+import com.example.domain.model.SandboxAdapterKind
+import com.example.domain.model.SandboxAuthScheme
+import com.example.domain.model.SavedSandboxProviderConfig
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.WorkspaceFilePreview
+import com.example.presentation.shell.components.CUSTOM_SANDBOX_SELECTION_ID
 import com.example.domain.repository.AgentLlmClient
 import com.example.domain.repository.GitHubAuthPort
 import com.example.domain.repository.GitSyncPort
@@ -61,6 +66,7 @@ class MainViewModel(
   private val workspaceRepository: PersistentWorkspaceRepository,
   private val userPreferencesRepository: UserPreferencesRepository,
   private val llmClient: AgentLlmClient,
+  private val sandboxProviderClient: SandboxProviderClient = SandboxProviderClient(keyVaultRepository),
 ) : AndroidViewModel(application) {
 
   constructor(application: Application) : this(
@@ -81,7 +87,9 @@ class MainViewModel(
         workspaceDao = workspaceDao,
       )
     val gitAuthManager = GitHubAuthManager(application, keyVault, gitClient)
-    val sandboxTransport: SandboxTransport = SandboxTerminalClient(fileRepository)
+    val sandboxProviderClient = SandboxProviderClient(keyVault)
+    val sandboxTransport: SandboxTransport =
+      SandboxTerminalClient(fileRepository, sandboxProviderClient = sandboxProviderClient)
     val marketStreamSource: MarketStreamSource = MarketStreamEngine()
     val llmClient: AgentLlmClient = LiveAgentLlmClient(keyVault, fileRepository)
     val workspaceRepository = PersistentWorkspaceRepository(workspaceDao, fileRepository)
@@ -114,6 +122,7 @@ class MainViewModel(
     workspaceRepository = deps.workspaceRepository,
     userPreferencesRepository = deps.userPreferencesRepository,
     llmClient = deps.llmClient,
+    sandboxProviderClient = deps.sandboxProviderClient,
   )
 
   private val initialProjects = workspaceRepository.getAvailableProjects()
@@ -303,6 +312,25 @@ class MainViewModel(
     keyVaultRepository
       .observeChatModelSelection()
       .onEach { selection -> _uiState.update { it.copy(chatModelSelection = selection) } }
+      .launchIn(viewModelScope)
+
+    keyVaultRepository
+      .observeSandboxProviders()
+      .onEach { providers ->
+        _uiState.update { it.copy(sandboxProviders = providers) }
+        val active =
+          providers.firstOrNull { it.providerId == _uiState.value.activeSandboxProviderId }
+        sandboxTransport.setActiveSandboxProvider(active)
+      }
+      .launchIn(viewModelScope)
+
+    keyVaultRepository
+      .observeActiveSandboxProviderId()
+      .onEach { activeId ->
+        _uiState.update { it.copy(activeSandboxProviderId = activeId) }
+        val active = _uiState.value.sandboxProviders.firstOrNull { it.providerId == activeId }
+        sandboxTransport.setActiveSandboxProvider(active)
+      }
       .launchIn(viewModelScope)
 
     gitHubAuthPort.authState
@@ -979,6 +1007,258 @@ class MainViewModel(
       is MainUiEvent.SelectChatModel -> {
         viewModelScope.launch {
           keyVaultRepository.setChatModelSelection(event.selection)
+        }
+      }
+
+      is MainUiEvent.SelectSandboxConfigProvider -> {
+        _uiState.update {
+          it.copy(
+            selectedSandboxProviderIdForConfig = event.providerId,
+            sandboxValidationMessage = null,
+            sandboxValidationSuccess = null,
+          )
+        }
+      }
+
+      is MainUiEvent.TestSandboxProviderConnection -> {
+        if (_uiState.value.isTestingSandboxConnection) return
+        _uiState.update {
+          it.copy(
+            isTestingSandboxConnection = true,
+            sandboxValidationMessage = "Testing sandbox connection...",
+            sandboxValidationSuccess = null,
+          )
+        }
+        viewModelScope.launch {
+          val isCustom = event.providerId == CUSTOM_SANDBOX_SELECTION_ID
+          val config =
+            if (isCustom) {
+              SavedSandboxProviderConfig(
+                providerId = CUSTOM_SANDBOX_SELECTION_ID,
+                displayName = event.customName.trim().ifBlank { "Custom Sandbox" },
+                slug = "custom",
+                subtitle = "Custom Sandbox Endpoint",
+                adapterKind = SandboxAdapterKind.CUSTOM_REST,
+                authScheme = SandboxAuthScheme.BEARER,
+                baseUrl = event.customBaseUrl.trim().trimEnd('/'),
+                testEndpointPath = "/health",
+                keystoreAlias = "byok_custom_sbx_temp",
+                isCustom = true,
+              )
+            } else {
+              _uiState.value.sandboxProviders.firstOrNull { it.providerId == event.providerId }
+            }
+
+          if (config == null) {
+            _uiState.update {
+              it.copy(
+                isTestingSandboxConnection = false,
+                sandboxValidationMessage = "Unknown sandbox provider selected.",
+                sandboxValidationSuccess = false,
+              )
+            }
+            return@launch
+          }
+
+          sandboxProviderClient
+            .testSandboxConnection(
+              provider = config,
+              primaryKeyInput = event.primaryKeyInput,
+              secondaryKeyInput = event.secondaryKeyInput,
+              customBaseUrlOverride =
+                if (config.isCustom && event.customBaseUrl.isNotBlank()) event.customBaseUrl.trim()
+                else null,
+            )
+            .onSuccess { msg ->
+              _uiState.update {
+                it.copy(
+                  isTestingSandboxConnection = false,
+                  sandboxValidationMessage = msg,
+                  sandboxValidationSuccess = true,
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  isTestingSandboxConnection = false,
+                  sandboxValidationMessage = err.message ?: "Sandbox connection test failed.",
+                  sandboxValidationSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.SaveAndActivatePreconfiguredSandbox -> {
+        val provider =
+          _uiState.value.sandboxProviders.firstOrNull { it.providerId == event.providerId } ?: return
+        viewModelScope.launch {
+          val primaryRes =
+            if (event.primaryKey.isNotBlank()) {
+              keyVaultRepository.storeKey(provider.keystoreAlias, event.primaryKey.toCharArray())
+            } else {
+              Result.success(Unit)
+            }
+          if (primaryRes.isFailure) {
+            _uiState.update {
+              it.copy(
+                sandboxValidationMessage =
+                  primaryRes.exceptionOrNull()?.message ?: "Failed to store sandbox key.",
+                sandboxValidationSuccess = false,
+              )
+            }
+            return@launch
+          }
+          val secAlias = provider.secondaryKeystoreAlias
+          if (provider.requiresSecondarySecret && secAlias != null && event.secondaryKey.isNotBlank()) {
+            val secRes = keyVaultRepository.storeKey(secAlias, event.secondaryKey.toCharArray())
+            if (secRes.isFailure) {
+              _uiState.update {
+                it.copy(
+                  sandboxValidationMessage =
+                    secRes.exceptionOrNull()?.message ?: "Failed to store secondary secret.",
+                  sandboxValidationSuccess = false,
+                )
+              }
+              return@launch
+            }
+          }
+          keyVaultRepository
+            .setActiveSandboxProvider(provider.providerId)
+            .onSuccess {
+              _uiState.update {
+                it.copy(
+                  sandboxValidationMessage = "Saved & activated ${provider.displayName}.",
+                  sandboxValidationSuccess = true,
+                  vaultStatusMessage =
+                    "Active sandbox set to ${provider.displayName} (${provider.endpointTargetLabel}).",
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  sandboxValidationMessage = err.message ?: "Failed to activate sandbox.",
+                  sandboxValidationSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.SaveAndActivateCustomSandbox -> {
+        viewModelScope.launch {
+          keyVaultRepository
+            .saveCustomSandboxProvider(
+              providerId = event.providerId,
+              displayName = event.displayName,
+              baseUrl = event.baseUrl,
+            )
+            .onSuccess { saved ->
+              val keyTrimmed = event.apiKey.trim()
+              if (keyTrimmed.isNotEmpty()) {
+                val storeRes =
+                  keyVaultRepository.storeKey(saved.keystoreAlias, keyTrimmed.toCharArray())
+                if (storeRes.isFailure) {
+                  _uiState.update {
+                    it.copy(
+                      sandboxValidationMessage =
+                        storeRes.exceptionOrNull()?.message ?: "Failed to store sandbox key.",
+                      sandboxValidationSuccess = false,
+                    )
+                  }
+                  return@onSuccess
+                }
+              }
+              keyVaultRepository
+                .setActiveSandboxProvider(saved.providerId)
+                .onSuccess {
+                  _uiState.update {
+                    it.copy(
+                      selectedSandboxProviderIdForConfig = saved.providerId,
+                      sandboxValidationMessage = "Saved & activated ${saved.displayName}.",
+                      sandboxValidationSuccess = true,
+                      vaultStatusMessage = "Active sandbox set to ${saved.displayName}.",
+                    )
+                  }
+                }
+                .onFailure { err ->
+                  _uiState.update {
+                    it.copy(
+                      selectedSandboxProviderIdForConfig = saved.providerId,
+                      sandboxValidationMessage = err.message ?: "Saved custom sandbox; add API key to activate.",
+                      sandboxValidationSuccess = false,
+                    )
+                  }
+                }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  sandboxValidationMessage = err.message ?: "Invalid custom sandbox configuration.",
+                  sandboxValidationSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.ActivateSandboxProvider -> {
+        viewModelScope.launch {
+          keyVaultRepository
+            .setActiveSandboxProvider(event.providerId)
+            .onSuccess {
+              val active =
+                _uiState.value.sandboxProviders.firstOrNull { it.providerId == event.providerId }
+              _uiState.update {
+                it.copy(
+                  vaultStatusMessage =
+                    "Active sandbox switched to ${active?.displayName ?: event.providerId}.",
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(vaultStatusMessage = err.message ?: "Unable to activate sandbox.")
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.RevokeSandboxProviderKey -> {
+        viewModelScope.launch {
+          keyVaultRepository.revokeKey(event.provider.keystoreAlias)
+          event.provider.secondaryKeystoreAlias?.let { keyVaultRepository.revokeKey(it) }
+          _uiState.update {
+            it.copy(
+              sandboxValidationMessage = "Revoked credentials for ${event.provider.displayName}.",
+              sandboxValidationSuccess = null,
+              vaultStatusMessage = "Revoked credentials for ${event.provider.displayName}.",
+            )
+          }
+        }
+      }
+
+      is MainUiEvent.DeleteCustomSandboxProvider -> {
+        viewModelScope.launch {
+          keyVaultRepository
+            .deleteCustomSandboxProvider(event.providerId)
+            .onSuccess {
+              _uiState.update {
+                it.copy(
+                  selectedSandboxProviderIdForConfig = "e2b",
+                  sandboxValidationMessage = null,
+                  sandboxValidationSuccess = null,
+                  vaultStatusMessage = "Deleted custom sandbox provider.",
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(vaultStatusMessage = err.message ?: "Failed to delete custom sandbox.")
+              }
+            }
         }
       }
 

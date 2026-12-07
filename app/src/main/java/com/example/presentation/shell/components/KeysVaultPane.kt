@@ -69,6 +69,7 @@ import com.example.domain.model.GitWorkspaceSyncState
 import com.example.domain.model.LlmProviderType
 import com.example.domain.model.ProviderKeySlot
 import com.example.domain.model.SavedProviderConfig
+import com.example.domain.model.SavedSandboxProviderConfig
 import com.example.ui.theme.ShellCodeTextStyles
 import com.example.ui.theme.ShellTheme
 
@@ -122,6 +123,34 @@ fun KeysVaultPane(
   onOpenBranchPrSheet: () -> Unit = {},
   isAlwaysAllowEnabled: Boolean = false,
   onSetAlwaysAllow: (Boolean) -> Unit = {},
+  sandboxProviders: List<SavedSandboxProviderConfig> = emptyList(),
+  activeSandboxProviderId: String = "docker_local",
+  selectedSandboxProviderId: String = "e2b",
+  isTestingSandboxConnection: Boolean = false,
+  sandboxValidationMessage: String? = null,
+  sandboxValidationSuccess: Boolean? = null,
+  onSelectSandboxConfigProvider: (String) -> Unit = {},
+  onTestSandboxConnection: (
+    providerId: String,
+    primaryKeyInput: String,
+    secondaryKeyInput: String,
+    customName: String,
+    customBaseUrl: String,
+  ) -> Unit = { _, _, _, _, _ -> },
+  onSaveAndActivatePreconfiguredSandbox: (
+    providerId: String,
+    primaryKey: String,
+    secondaryKey: String,
+  ) -> Unit = { _, _, _ -> },
+  onSaveAndActivateCustomSandbox: (
+    providerId: String?,
+    displayName: String,
+    baseUrl: String,
+    apiKey: String,
+  ) -> Unit = { _, _, _, _ -> },
+  onActivateSandboxProvider: (String) -> Unit = {},
+  onRevokeSandboxKey: (SavedSandboxProviderConfig) -> Unit = {},
+  onDeleteCustomSandbox: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -272,6 +301,27 @@ fun KeysVaultPane(
           onTestSingleModel = onTestSingleModel,
           onSaveEnabledModels = onSaveEnabledModels,
         )
+      }
+
+      // 2b. Cloud & Local Sandbox Provider Management Section
+      if (sandboxProviders.isNotEmpty()) {
+        item {
+          SandboxProviderSection(
+            providers = sandboxProviders,
+            activeSandboxProviderId = activeSandboxProviderId,
+            selectedSandboxProviderId = selectedSandboxProviderId,
+            isTestingConnection = isTestingSandboxConnection,
+            validationMessage = sandboxValidationMessage,
+            validationSuccess = sandboxValidationSuccess,
+            onSelectProvider = onSelectSandboxConfigProvider,
+            onTestConnection = onTestSandboxConnection,
+            onSaveAndActivatePreconfigured = onSaveAndActivatePreconfiguredSandbox,
+            onSaveAndActivateCustom = onSaveAndActivateCustomSandbox,
+            onActivateProvider = onActivateSandboxProvider,
+            onRevokeSandboxKey = onRevokeSandboxKey,
+            onDeleteCustomSandbox = onDeleteCustomSandbox,
+          )
+        }
       }
 
       // 3. Biometric Vault Gate Toggle

@@ -190,6 +190,11 @@ fun MainScreen(
                     onSelectChatModel = { selection ->
                       onEvent(MainUiEvent.SelectChatModel(selection))
                     },
+                    sandboxProviders = uiState.sandboxProviders,
+                    activeSandboxProviderId = uiState.activeSandboxProviderId,
+                    onSelectSandboxProvider = { providerId ->
+                      onEvent(MainUiEvent.ActivateSandboxProvider(providerId))
+                    },
                     isSessionAutoAllowEnabled = uiState.isSessionAutoAllowEnabled,
                     isAlwaysAllowEnabled = uiState.isAlwaysAllowEnabled,
                     onDisableAutoAllow = {
@@ -315,6 +320,54 @@ fun MainScreen(
                 onOpenBranchPrSheet = { onEvent(MainUiEvent.SetBranchPrSheetOpen(true)) },
                 isAlwaysAllowEnabled = uiState.isAlwaysAllowEnabled,
                 onSetAlwaysAllow = { enabled -> onEvent(MainUiEvent.SetAlwaysAllow(enabled)) },
+                sandboxProviders = uiState.sandboxProviders,
+                activeSandboxProviderId = uiState.activeSandboxProviderId,
+                selectedSandboxProviderId = uiState.selectedSandboxProviderIdForConfig,
+                isTestingSandboxConnection = uiState.isTestingSandboxConnection,
+                sandboxValidationMessage = uiState.sandboxValidationMessage,
+                sandboxValidationSuccess = uiState.sandboxValidationSuccess,
+                onSelectSandboxConfigProvider = { providerId ->
+                  onEvent(MainUiEvent.SelectSandboxConfigProvider(providerId))
+                },
+                onTestSandboxConnection = { providerId, primaryKey, secondaryKey, customName, customUrl ->
+                  onEvent(
+                    MainUiEvent.TestSandboxProviderConnection(
+                      providerId = providerId,
+                      primaryKeyInput = primaryKey,
+                      secondaryKeyInput = secondaryKey,
+                      customName = customName,
+                      customBaseUrl = customUrl,
+                    )
+                  )
+                },
+                onSaveAndActivatePreconfiguredSandbox = { providerId, primaryKey, secondaryKey ->
+                  onEvent(
+                    MainUiEvent.SaveAndActivatePreconfiguredSandbox(
+                      providerId = providerId,
+                      primaryKey = primaryKey,
+                      secondaryKey = secondaryKey,
+                    )
+                  )
+                },
+                onSaveAndActivateCustomSandbox = { providerId, name, baseUrl, apiKey ->
+                  onEvent(
+                    MainUiEvent.SaveAndActivateCustomSandbox(
+                      providerId = providerId,
+                      displayName = name,
+                      baseUrl = baseUrl,
+                      apiKey = apiKey,
+                    )
+                  )
+                },
+                onActivateSandboxProvider = { providerId ->
+                  onEvent(MainUiEvent.ActivateSandboxProvider(providerId))
+                },
+                onRevokeSandboxKey = { provider ->
+                  onEvent(MainUiEvent.RevokeSandboxProviderKey(provider))
+                },
+                onDeleteCustomSandbox = { providerId ->
+                  onEvent(MainUiEvent.DeleteCustomSandboxProvider(providerId))
+                },
               )
             }
           }

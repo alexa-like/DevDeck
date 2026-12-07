@@ -10,9 +10,13 @@ import com.example.domain.model.LlmConfig
 import com.example.domain.model.LlmProviderType
 import com.example.domain.model.ModelTestStatus
 import com.example.domain.model.PRECONFIGURED_PROVIDERS
+import com.example.domain.model.PRECONFIGURED_SANDBOX_PROVIDERS
 import com.example.domain.model.ProviderKeySlot
 import com.example.domain.model.ProviderModelInfo
+import com.example.domain.model.SandboxAdapterKind
+import com.example.domain.model.SandboxAuthScheme
 import com.example.domain.model.SavedProviderConfig
+import com.example.domain.model.SavedSandboxProviderConfig
 import com.example.domain.repository.KeyVaultRepository
 import java.security.GeneralSecurityException
 import java.util.Locale
@@ -63,6 +67,9 @@ class SecureKeyVault(
         _providerConfigs.value,
       )
     )
+  private val _sandboxProviders = MutableStateFlow(buildSandboxProviders())
+  private val _activeSandboxProviderId =
+    MutableStateFlow(loadActiveSandboxProviderId(_sandboxProviders.value))
 
   override fun observeKeySlots(): Flow<List<ProviderKeySlot>> = _slots.asStateFlow()
 
@@ -78,6 +85,12 @@ class SecureKeyVault(
 
   override fun observeChatModelSelection(): StateFlow<ChatModelSelection> =
     _chatModelSelection.asStateFlow()
+
+  override fun observeSandboxProviders(): StateFlow<List<SavedSandboxProviderConfig>> =
+    _sandboxProviders.asStateFlow()
+
+  override fun observeActiveSandboxProviderId(): StateFlow<String> =
+    _activeSandboxProviderId.asStateFlow()
 
   override suspend fun storeKey(alias: String, secretChars: CharArray): Result<Unit> =
     mutex.withLock {
@@ -119,6 +132,17 @@ class SecureKeyVault(
             if (pointsToRevoked) {
               persistChatSelectionLocked(ChatModelSelection.GlobalAuto)
             }
+          }
+          val affectedSandbox =
+            _sandboxProviders.value.firstOrNull {
+              it.keystoreAlias == alias || it.secondaryKeystoreAlias == alias
+            }
+          if (
+            affectedSandbox != null &&
+              affectedSandbox.providerId == _activeSandboxProviderId.value &&
+              !affectedSandbox.isReadyToActivate
+          ) {
+            persistActiveSandboxProviderLocked(DEFAULT_SANDBOX_PROVIDER_ID)
           }
         }
       }
@@ -363,6 +387,84 @@ class SecureKeyVault(
       }
     }
 
+  override suspend fun saveCustomSandboxProvider(
+    providerId: String?,
+    displayName: String,
+    baseUrl: String,
+  ): Result<SavedSandboxProviderConfig> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val cleanName = displayName.trim()
+          require(cleanName.isNotEmpty()) { "Sandbox provider name cannot be blank." }
+          val cleanUrl = baseUrl.trim().trimEnd('/')
+          require(isValidSandboxEndpointUrl(cleanUrl)) {
+            "Sandbox Base Endpoint URL must use HTTPS or WSS (or localhost/127.0.0.1 for local dev)."
+          }
+
+          val existingList = loadCustomSandboxDefsLocked().toMutableList()
+          val slug = ChatModelSelection.toSlug(cleanName)
+          val resolvedId =
+            providerId?.takeIf { it.isNotBlank() }
+              ?: generateUniqueCustomSandboxId(slug, existingList.map { it.providerId }.toSet())
+          val sanitizedId = resolvedId.lowercase(Locale.US).replace(Regex("[^a-z0-9_]"), "_")
+          val alias = "byok_custom_sbx_$sanitizedId"
+          val existingDef = existingList.firstOrNull { it.providerId == resolvedId }
+
+          val newDef =
+            CustomSandboxDef(
+              providerId = resolvedId,
+              displayName = cleanName,
+              slug = slug,
+              baseUrl = cleanUrl,
+              keystoreAlias = existingDef?.keystoreAlias ?: alias,
+            )
+
+          val idx = existingList.indexOfFirst { it.providerId == resolvedId }
+          if (idx >= 0) existingList[idx] = newDef else existingList.add(newDef)
+          saveCustomSandboxDefsLocked(existingList)
+          refreshStateLocked()
+          _sandboxProviders.value.first { it.providerId == resolvedId }
+        }
+      }
+    }
+
+  override suspend fun deleteCustomSandboxProvider(providerId: String): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val existingList = loadCustomSandboxDefsLocked().toMutableList()
+          val target =
+            existingList.firstOrNull { it.providerId == providerId }
+              ?: throw IllegalArgumentException("Custom sandbox '$providerId' not found.")
+          existingList.removeAll { it.providerId == providerId }
+          saveCustomSandboxDefsLocked(existingList)
+
+          prefs.edit().remove(secretPrefKey(target.keystoreAlias)).commit()
+          refreshStateLocked()
+
+          if (_activeSandboxProviderId.value == providerId) {
+            persistActiveSandboxProviderLocked(DEFAULT_SANDBOX_PROVIDER_ID)
+          }
+        }
+      }
+    }
+
+  override suspend fun setActiveSandboxProvider(providerId: String): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val target =
+            _sandboxProviders.value.firstOrNull { it.providerId == providerId }
+              ?: throw IllegalArgumentException("Unknown sandbox provider '$providerId'.")
+          require(target.isReadyToActivate) {
+            "Configure API credentials for ${target.displayName} before activating."
+          }
+          persistActiveSandboxProviderLocked(target.providerId)
+        }
+      }
+    }
+
   override suspend fun setBiometricLockEnabled(enabled: Boolean) {
     mutex.withLock {
       withContext(ioDispatcher) {
@@ -380,11 +482,18 @@ class SecureKeyVault(
     _isVaultUnlocked.value = unlocked
     _slots.value = buildSlotSnapshots()
     _providerConfigs.value = buildProviderConfigs()
+    _sandboxProviders.value = buildSandboxProviders()
   }
 
   private fun refreshStateLocked() {
     _slots.value = buildSlotSnapshots()
     _providerConfigs.value = buildProviderConfigs()
+    _sandboxProviders.value = buildSandboxProviders()
+  }
+
+  private fun persistActiveSandboxProviderLocked(providerId: String) {
+    prefs.edit().putString(PREF_ACTIVE_SANDBOX_PROVIDER, providerId).commit()
+    _activeSandboxProviderId.value = providerId
   }
 
   private fun persistChatSelectionLocked(selection: ChatModelSelection) {
@@ -666,9 +775,152 @@ class SecureKeyVault(
     prefs.edit().putString(PREF_PROVIDER_METADATA_JSON, root.toString()).commit()
   }
 
+  private fun loadActiveSandboxProviderId(providers: List<SavedSandboxProviderConfig>): String {
+    val saved = prefs.getString(PREF_ACTIVE_SANDBOX_PROVIDER, DEFAULT_SANDBOX_PROVIDER_ID)
+      ?.takeIf { it.isNotBlank() }
+      ?: DEFAULT_SANDBOX_PROVIDER_ID
+    val match = providers.firstOrNull { it.providerId == saved && it.isReadyToActivate }
+    return match?.providerId ?: DEFAULT_SANDBOX_PROVIDER_ID
+  }
+
+  private fun buildSandboxProviders(): List<SavedSandboxProviderConfig> {
+    val unlocked = _isVaultUnlocked.value
+    val customDefs = loadCustomSandboxDefsLocked()
+
+    val defaults =
+      PRECONFIGURED_SANDBOX_PROVIDERS.map { entry ->
+        val primary = prefs.getString(secretPrefKey(entry.keystoreAlias), null)
+        val hasPrimary = !primary.isNullOrBlank()
+        val secondary =
+          entry.secondaryKeystoreAlias?.let { alias -> prefs.getString(secretPrefKey(alias), null) }
+        val hasSecondary = !entry.requiresSecondarySecret || !secondary.isNullOrBlank()
+
+        val configured =
+          if (entry.isLocalFallback) true else hasPrimary && hasSecondary
+
+        val maskedPrimary =
+          when {
+            !hasPrimary -> null
+            unlocked -> maskSecret(primary!!)
+            else -> "LOCKED"
+          }
+        val maskedSecondary =
+          when {
+            secondary.isNullOrBlank() -> null
+            unlocked -> maskSecret(secondary)
+            else -> "LOCKED"
+          }
+
+        SavedSandboxProviderConfig(
+          providerId = entry.id,
+          displayName = entry.displayName,
+          slug = entry.slug,
+          subtitle = entry.subtitle,
+          adapterKind = entry.adapterKind,
+          authScheme = entry.authScheme,
+          baseUrl = entry.defaultBaseUrl,
+          testEndpointPath = entry.testEndpointPath,
+          keystoreAlias = entry.keystoreAlias,
+          secondaryKeystoreAlias = entry.secondaryKeystoreAlias,
+          primaryKeyLabel = entry.primaryKeyLabel,
+          secondaryKeyLabel = entry.secondaryKeyLabel,
+          requiresSecondarySecret = entry.requiresSecondarySecret,
+          isCustom = false,
+          isLocalFallback = entry.isLocalFallback,
+          isConfigured = configured,
+          maskedPrimaryPreview = maskedPrimary,
+          maskedSecondaryPreview = maskedSecondary,
+        )
+      }
+
+    val customs =
+      customDefs.map { def ->
+        val stored = prefs.getString(secretPrefKey(def.keystoreAlias), null)
+        val configured = !stored.isNullOrBlank()
+        val masked =
+          when {
+            !configured -> null
+            unlocked -> maskSecret(stored!!)
+            else -> "LOCKED"
+          }
+        SavedSandboxProviderConfig(
+          providerId = def.providerId,
+          displayName = def.displayName,
+          slug = def.slug,
+          subtitle = "Custom Sandbox Endpoint",
+          adapterKind = SandboxAdapterKind.CUSTOM_REST,
+          authScheme = SandboxAuthScheme.BEARER,
+          baseUrl = def.baseUrl,
+          testEndpointPath = "/health",
+          keystoreAlias = def.keystoreAlias,
+          isCustom = true,
+          isLocalFallback = false,
+          isConfigured = configured,
+          maskedPrimaryPreview = masked,
+        )
+      }
+
+    return defaults + customs
+  }
+
+  private fun loadCustomSandboxDefsLocked(): List<CustomSandboxDef> {
+    val raw = prefs.getString(PREF_CUSTOM_SANDBOXES_JSON, null) ?: return emptyList()
+    return runCatching {
+      val arr = JSONArray(raw)
+      buildList {
+        for (i in 0 until arr.length()) {
+          val obj = arr.optJSONObject(i) ?: continue
+          val id = obj.optString("providerId")
+          val name = obj.optString("displayName")
+          val slug = obj.optString("slug")
+          val baseUrl = obj.optString("baseUrl")
+          val alias = obj.optString("keystoreAlias")
+          if (id.isNotBlank() && name.isNotBlank() && baseUrl.isNotBlank() && alias.isNotBlank()) {
+            add(
+              CustomSandboxDef(
+                providerId = id,
+                displayName = name,
+                slug = slug.ifBlank { ChatModelSelection.toSlug(name) },
+                baseUrl = baseUrl,
+                keystoreAlias = alias,
+              )
+            )
+          }
+        }
+      }
+    }.getOrDefault(emptyList())
+  }
+
+  private fun saveCustomSandboxDefsLocked(defs: List<CustomSandboxDef>) {
+    val arr = JSONArray()
+    defs.forEach { def ->
+      arr.put(
+        JSONObject().apply {
+          put("providerId", def.providerId)
+          put("displayName", def.displayName)
+          put("slug", def.slug)
+          put("baseUrl", def.baseUrl)
+          put("keystoreAlias", def.keystoreAlias)
+        }
+      )
+    }
+    prefs.edit().putString(PREF_CUSTOM_SANDBOXES_JSON, arr.toString()).commit()
+  }
+
+  private fun generateUniqueCustomSandboxId(slug: String, existingIds: Set<String>): String {
+    val cleanSlug = slug.replace('-', '_').take(18).ifEmpty { "sandbox" }
+    var candidate = "custom_sbx_$cleanSlug"
+    var idx = 2
+    while (candidate in existingIds) {
+      candidate = "custom_sbx_${cleanSlug}_$idx"
+      idx++
+    }
+    return candidate
+  }
+
   private fun isAllowedAlias(alias: String): Boolean {
     if (alias in KNOWN_ALIASES) return true
-    return CUSTOM_ALIAS_REGEX.matches(alias)
+    return CUSTOM_ALIAS_REGEX.matches(alias) || CUSTOM_SANDBOX_ALIAS_REGEX.matches(alias)
   }
 
   private fun generateUniqueCustomProviderId(slug: String, existingIds: Set<String>): String {
@@ -699,6 +951,14 @@ class SecureKeyVault(
     val defaultModel: String,
   )
 
+  private data class CustomSandboxDef(
+    val providerId: String,
+    val displayName: String,
+    val slug: String,
+    val baseUrl: String,
+    val keystoreAlias: String,
+  )
+
   private data class ProviderModelMetadata(
     val fetchedModels: List<ProviderModelInfo> = emptyList(),
     val enabledModelIds: List<String> = emptyList(),
@@ -717,6 +977,7 @@ class SecureKeyVault(
     const val ALIAS_OPENAI = "byok_openai_api_key"
     const val ALIAS_GITHUB_PAT = "byok_github_pat"
     const val ALIAS_SANDBOX_WSS = "byok_sandbox_wss_bearer"
+    const val DEFAULT_SANDBOX_PROVIDER_ID = "docker_local"
 
     private const val ENCRYPTED_PREFS_FILE = "shellpilot_byok_vault"
     private const val PREF_BIOMETRIC_ENABLED = "vault_biometric_enabled"
@@ -726,11 +987,16 @@ class SecureKeyVault(
     private const val PREF_CUSTOM_PROVIDERS_JSON = "llm_custom_providers_json"
     private const val PREF_PROVIDER_METADATA_JSON = "llm_provider_metadata_json"
     private const val PREF_CHAT_MODEL_SELECTION = "llm_chat_model_selection"
+    private const val PREF_CUSTOM_SANDBOXES_JSON = "sandbox_custom_providers_json"
+    private const val PREF_ACTIVE_SANDBOX_PROVIDER = "sandbox_active_provider_id"
 
     private val CUSTOM_ALIAS_REGEX = Regex("^byok_custom_[a-z0-9_]{2,48}$")
+    private val CUSTOM_SANDBOX_ALIAS_REGEX = Regex("^byok_custom_sbx_[a-z0-9_]{2,48}$")
 
     private val KNOWN_ALIASES =
       (PRECONFIGURED_PROVIDERS.map { it.keystoreAlias } +
+        PRECONFIGURED_SANDBOX_PROVIDERS.map { it.keystoreAlias } +
+        PRECONFIGURED_SANDBOX_PROVIDERS.mapNotNull { it.secondaryKeystoreAlias } +
         listOf(ALIAS_GITHUB_PAT, ALIAS_SANDBOX_WSS))
         .toSet()
 
@@ -772,6 +1038,12 @@ class SecureKeyVault(
       url.startsWith("https://") ||
         url.startsWith("http://localhost") ||
         url.startsWith("http://127.0.0.1")
+
+    internal fun isValidSandboxEndpointUrl(url: String): Boolean =
+      isValidEndpointUrl(url) ||
+        url.startsWith("wss://") ||
+        url.startsWith("ws://localhost") ||
+        url.startsWith("ws://127.0.0.1")
 
     private fun secretPrefKey(alias: String): String = "secret_$alias"
 

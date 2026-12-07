@@ -18,6 +18,7 @@ import com.example.domain.model.ProjectContext
 import com.example.domain.model.ProviderKeySlot
 import com.example.domain.model.SandboxConnectionState
 import com.example.domain.model.SavedProviderConfig
+import com.example.domain.model.SavedSandboxProviderConfig
 import com.example.domain.model.TerminalLine
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.WorkspaceFilePreview
@@ -53,6 +54,12 @@ data class MainUiState(
   val isFetchingModels: Boolean = false,
   val testingModelIds: Set<String> = emptySet(),
   val isTestingLlmConnection: Boolean = false,
+  val sandboxProviders: List<SavedSandboxProviderConfig> = emptyList(),
+  val activeSandboxProviderId: String = "docker_local",
+  val selectedSandboxProviderIdForConfig: String = "e2b",
+  val isTestingSandboxConnection: Boolean = false,
+  val sandboxValidationMessage: String? = null,
+  val sandboxValidationSuccess: Boolean? = null,
   val isBiometricLockEnabled: Boolean = false,
   val isVaultUnlocked: Boolean = true,
   val vaultStatusMessage: String? = null,
@@ -166,6 +173,28 @@ sealed interface MainUiEvent {
     val enabledModelIds: List<String>,
   ) : MainUiEvent
   data class SelectChatModel(val selection: ChatModelSelection) : MainUiEvent
+  data class SelectSandboxConfigProvider(val providerId: String) : MainUiEvent
+  data class TestSandboxProviderConnection(
+    val providerId: String,
+    val primaryKeyInput: String,
+    val secondaryKeyInput: String,
+    val customName: String,
+    val customBaseUrl: String,
+  ) : MainUiEvent
+  data class SaveAndActivatePreconfiguredSandbox(
+    val providerId: String,
+    val primaryKey: String,
+    val secondaryKey: String,
+  ) : MainUiEvent
+  data class SaveAndActivateCustomSandbox(
+    val providerId: String?,
+    val displayName: String,
+    val baseUrl: String,
+    val apiKey: String,
+  ) : MainUiEvent
+  data class ActivateSandboxProvider(val providerId: String) : MainUiEvent
+  data class RevokeSandboxProviderKey(val provider: SavedSandboxProviderConfig) : MainUiEvent
+  data class DeleteCustomSandboxProvider(val providerId: String) : MainUiEvent
   data class SetBiometricLockEnabled(val enabled: Boolean) : MainUiEvent
   data class SetVaultUnlocked(val unlocked: Boolean) : MainUiEvent
   data class SetVaultStatusMessage(val message: String?) : MainUiEvent

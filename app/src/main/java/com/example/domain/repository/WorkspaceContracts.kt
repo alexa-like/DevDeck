@@ -19,6 +19,7 @@ import com.example.domain.model.ProviderKeySlot
 import com.example.domain.model.ProviderModelInfo
 import com.example.domain.model.SandboxConnectionState
 import com.example.domain.model.SavedProviderConfig
+import com.example.domain.model.SavedSandboxProviderConfig
 import com.example.domain.model.TerminalLine
 import com.example.domain.model.ToolExecutionResult
 import kotlinx.coroutines.flow.Flow
@@ -36,6 +37,8 @@ interface KeyVaultRepository {
   fun observeIsVaultUnlocked(): StateFlow<Boolean>
   fun observeProviderConfigs(): StateFlow<List<SavedProviderConfig>>
   fun observeChatModelSelection(): StateFlow<ChatModelSelection>
+  fun observeSandboxProviders(): StateFlow<List<SavedSandboxProviderConfig>>
+  fun observeActiveSandboxProviderId(): StateFlow<String>
   suspend fun storeKey(alias: String, secretChars: CharArray): Result<Unit>
   suspend fun revokeKey(alias: String): Result<Unit>
   suspend fun readSecret(alias: String): String?
@@ -64,6 +67,13 @@ interface KeyVaultRepository {
     message: String? = null,
   ): Result<Unit>
   suspend fun setChatModelSelection(selection: ChatModelSelection): Result<Unit>
+  suspend fun saveCustomSandboxProvider(
+    providerId: String?,
+    displayName: String,
+    baseUrl: String,
+  ): Result<SavedSandboxProviderConfig>
+  suspend fun deleteCustomSandboxProvider(providerId: String): Result<Unit>
+  suspend fun setActiveSandboxProvider(providerId: String): Result<Unit>
   suspend fun setBiometricLockEnabled(enabled: Boolean)
   fun setVaultUnlocked(unlocked: Boolean)
 }
@@ -175,6 +185,7 @@ interface SandboxTransport {
   suspend fun sendInterrupt()
   fun clearTerminal()
   fun currentEndpointUrl(): String? = null
+  fun setActiveSandboxProvider(provider: SavedSandboxProviderConfig?) {}
 }
 
 /**

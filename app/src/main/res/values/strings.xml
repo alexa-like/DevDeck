@@ -37,4 +37,9 @@
     <string name="action_test_model">Test</string>
     <string name="label_custom_provider">Custom Provider</string>
     <string name="label_model_auto">Auto</string>
+    <string name="section_sandbox_providers">SANDBOX ENVIRONMENTS</string>
+    <string name="label_custom_sandbox">Custom Sandbox</string>
+    <string name="action_test_connection">Test Connection</string>
+    <string name="action_save_and_activate">Save &amp; Activate</string>
+    <string name="action_set_active_sandbox">Set Active</string>
 </resources>

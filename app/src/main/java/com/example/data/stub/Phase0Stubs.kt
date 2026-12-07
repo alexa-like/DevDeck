@@ -7,10 +7,12 @@ import com.example.domain.model.LlmConfig
 import com.example.domain.model.LlmProviderType
 import com.example.domain.model.ModelTestStatus
 import com.example.domain.model.PRECONFIGURED_PROVIDERS
+import com.example.domain.model.PRECONFIGURED_SANDBOX_PROVIDERS
 import com.example.domain.model.ProjectContext
 import com.example.domain.model.ProviderKeySlot
 import com.example.domain.model.ProviderModelInfo
 import com.example.domain.model.SavedProviderConfig
+import com.example.domain.model.SavedSandboxProviderConfig
 import com.example.domain.repository.KeyVaultRepository
 import com.example.domain.repository.WorkspaceShellRepository
 import kotlinx.coroutines.flow.Flow
@@ -41,6 +43,29 @@ class Phase0KeyVaultStub : KeyVaultRepository {
       }
     )
   private val chatModelSelection = MutableStateFlow<ChatModelSelection>(ChatModelSelection.GlobalAuto)
+  private val sandboxProviders =
+    MutableStateFlow(
+      PRECONFIGURED_SANDBOX_PROVIDERS.map { entry ->
+        SavedSandboxProviderConfig(
+          providerId = entry.id,
+          displayName = entry.displayName,
+          slug = entry.slug,
+          subtitle = entry.subtitle,
+          adapterKind = entry.adapterKind,
+          authScheme = entry.authScheme,
+          baseUrl = entry.defaultBaseUrl,
+          testEndpointPath = entry.testEndpointPath,
+          keystoreAlias = entry.keystoreAlias,
+          secondaryKeystoreAlias = entry.secondaryKeystoreAlias,
+          primaryKeyLabel = entry.primaryKeyLabel,
+          secondaryKeyLabel = entry.secondaryKeyLabel,
+          requiresSecondarySecret = entry.requiresSecondarySecret,
+          isLocalFallback = entry.isLocalFallback,
+          isConfigured = entry.isLocalFallback,
+        )
+      }
+    )
+  private val activeSandboxProviderId = MutableStateFlow("docker_local")
   private val slots =
     MutableStateFlow(
       listOf(
@@ -101,6 +126,12 @@ class Phase0KeyVaultStub : KeyVaultRepository {
   override fun observeChatModelSelection(): StateFlow<ChatModelSelection> =
     chatModelSelection.asStateFlow()
 
+  override fun observeSandboxProviders(): StateFlow<List<SavedSandboxProviderConfig>> =
+    sandboxProviders.asStateFlow()
+
+  override fun observeActiveSandboxProviderId(): StateFlow<String> =
+    activeSandboxProviderId.asStateFlow()
+
   override suspend fun storeKey(alias: String, secretChars: CharArray): Result<Unit> {
     secretChars.fill('\u0000')
     return Result.failure(UnsupportedOperationException("Use SecureKeyVault"))
@@ -149,6 +180,21 @@ class Phase0KeyVaultStub : KeyVaultRepository {
 
   override suspend fun setChatModelSelection(selection: ChatModelSelection): Result<Unit> {
     chatModelSelection.value = selection
+    return Result.success(Unit)
+  }
+
+  override suspend fun saveCustomSandboxProvider(
+    providerId: String?,
+    displayName: String,
+    baseUrl: String,
+  ): Result<SavedSandboxProviderConfig> =
+    Result.failure(UnsupportedOperationException("Use SecureKeyVault"))
+
+  override suspend fun deleteCustomSandboxProvider(providerId: String): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Use SecureKeyVault"))
+
+  override suspend fun setActiveSandboxProvider(providerId: String): Result<Unit> {
+    activeSandboxProviderId.value = providerId
     return Result.success(Unit)
   }
 
