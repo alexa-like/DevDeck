@@ -30,6 +30,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -288,5 +289,121 @@ class ProotRuntimeAndProvisionerTest {
       .performScrollToNode(hasTestTag("proot_diagnostic_card"))
     composeRule.onNodeWithTag("run_runtime_diagnostic_button").performScrollTo().performClick()
     assertTrue(diagnosticClicked)
+  }
+
+  @Test
+  fun `resolveUbuntuArm64RootfsUrls matches latest tarball from directory HTML and provides 24_04_5 fallback`() {
+    val server = MockWebServer()
+    val indexHtml =
+      """
+      <html><body>
+        <a href="ubuntu-base-24.04-base-arm64.tar.gz">ubuntu-base-24.04-base-arm64.tar.gz</a>
+        <a href="ubuntu-base-24.04.3-base-arm64.tar.gz">ubuntu-base-24.04.3-base-arm64.tar.gz</a>
+        <a href="ubuntu-base-24.04.5-base-arm64.tar.gz">ubuntu-base-24.04.5-base-arm64.tar.gz</a>
+        <a href="ubuntu-base-24.04.10-base-arm64.tar.gz">ubuntu-base-24.04.10-base-arm64.tar.gz</a>
+        <a href="ubuntu-base-24.04.5-base-amd64.tar.gz">ubuntu-base-24.04.5-base-amd64.tar.gz</a>
+      </body></html>
+      """.trimIndent()
+    server.enqueue(MockResponse().setResponseCode(200).setBody(indexHtml))
+    server.enqueue(MockResponse().setResponseCode(404))
+    server.start()
+
+    try {
+      val indexUrl = server.url("/ubuntu-base/releases/noble/release/").toString()
+      val client = OkHttpClient()
+
+      val resolved =
+        ProotLinuxManager.resolveUbuntuArm64RootfsUrls(
+          okHttpClient = client,
+          releaseIndexUrl = indexUrl,
+        )
+      assertEquals(
+        listOf(
+          "${indexUrl}ubuntu-base-24.04.10-base-arm64.tar.gz",
+          "${indexUrl}ubuntu-base-24.04.5-base-arm64.tar.gz",
+          "${indexUrl}ubuntu-base-24.04.3-base-arm64.tar.gz",
+          "${indexUrl}ubuntu-base-24.04-base-arm64.tar.gz",
+          ProotLinuxManager.FALLBACK_UBUNTU_ARM64_URL,
+        ),
+        resolved,
+      )
+
+      val fallbackOnly =
+        ProotLinuxManager.resolveUbuntuArm64RootfsUrls(
+          okHttpClient = client,
+          releaseIndexUrl = indexUrl,
+        )
+      assertEquals(listOf(ProotLinuxManager.FALLBACK_UBUNTU_ARM64_URL), fallbackOnly)
+      assertEquals(
+        "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
+        ProotLinuxManager.FALLBACK_UBUNTU_ARM64_URL,
+      )
+    } finally {
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun `cliProvisioner resolves latest rootfs dynamically from index before downloading`() = runTest {
+    val files = tempFolder.newFolder("files_dyn")
+    val cache = tempFolder.newFolder("cache_dyn")
+    val rootfsDir = File(files, "ubuntu-rootfs")
+
+    val rootfsTarGz =
+      buildTarGzBytes(
+        listOf(
+          Triple("bin/", ByteArray(0), 493),
+          Triple("bin/sh", "#!/bin/sh\n".toByteArray(), 493),
+          Triple("usr/bin/", ByteArray(0), 493),
+          Triple("usr/bin/apt-get", "#!/bin/sh\n".toByteArray(), 493),
+        )
+      )
+
+    val server = MockWebServer()
+    server.enqueue(
+      MockResponse()
+        .setResponseCode(200)
+        .setBody("""<a href="ubuntu-base-24.04.5-base-arm64.tar.gz">latest</a>""")
+    )
+    server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(rootfsTarGz)))
+    server.start()
+
+    try {
+      val indexUrl = server.url("/ubuntu-base/releases/noble/release/").toString()
+      val provisioner = CliProvisioner()
+      val res =
+        provisioner.provisionEnvironment(
+          rootfsDir = rootfsDir,
+          cacheDir = cache,
+          hasProotBinaries = true,
+          forceReinstall = true,
+          resolveRootfsUrls = { client, onLog ->
+            ProotLinuxManager.resolveUbuntuArm64RootfsUrls(
+              okHttpClient = client,
+              releaseIndexUrl = indexUrl,
+              fallbackUrl = server.url("/fallback.tar.gz").toString(),
+              onLog = onLog,
+            )
+          },
+        ) { cmd, _, _, _ ->
+          CommandExecutionResult(
+            command = cmd,
+            exitCode = 0,
+            stdout = "ok",
+            stderr = "",
+            durationMs = 5L,
+            sandboxMode = SandboxConnectionState.CONNECTED,
+          )
+        }
+
+      assertTrue(res.isSuccess)
+      assertEquals("/ubuntu-base/releases/noble/release/", server.takeRequest().path)
+      assertEquals(
+        "/ubuntu-base/releases/noble/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
+        server.takeRequest().path,
+      )
+    } finally {
+      server.shutdown()
+    }
   }
 }

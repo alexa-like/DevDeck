@@ -25,7 +25,7 @@ class CliProvisioner(
       .connectTimeout(20, TimeUnit.SECONDS)
       .readTimeout(120, TimeUnit.SECONDS)
       .build(),
-  private val rootfsUrls: List<String> = DEFAULT_UBUNTU_ARM64_URLS,
+  private val rootfsUrls: List<String> = emptyList(),
 ) {
 
   private val _progress = MutableStateFlow(ProotSetupProgress())
@@ -36,6 +36,7 @@ class CliProvisioner(
     cacheDir: File,
     hasProotBinaries: Boolean,
     forceReinstall: Boolean = false,
+    resolveRootfsUrls: ((OkHttpClient, (String) -> Unit) -> List<String>)? = null,
     runInProot: suspend (
       command: String,
       workingDir: String,
@@ -71,7 +72,7 @@ class CliProvisioner(
         val cliMarker = File(rootfsDir, MARKER_CLI_READY)
 
         if (forceReinstall || !rootfsMarker.exists()) {
-          downloadAndExtractRootfs(rootfsDir, cacheDir)
+          downloadAndExtractRootfs(rootfsDir, cacheDir, resolveRootfsUrls)
         } else {
           appendLog("[rootfs] Ubuntu 24.04 ARM64 rootfs already extracted at ${rootfsDir.absolutePath}")
         }
@@ -141,7 +142,11 @@ class CliProvisioner(
       }
     }
 
-  private fun downloadAndExtractRootfs(rootfsDir: File, cacheDir: File) {
+  private fun downloadAndExtractRootfs(
+    rootfsDir: File,
+    cacheDir: File,
+    resolveRootfsUrls: ((OkHttpClient, (String) -> Unit) -> List<String>)? = null,
+  ) {
     if (!cacheDir.exists()) cacheDir.mkdirs()
     val archiveFile = File(cacheDir, "ubuntu-base-24.04-arm64.tar.gz")
 
@@ -151,9 +156,19 @@ class CliProvisioner(
       status = "Downloading Ubuntu 24.04 ARM64 base rootfs...",
     )
 
+    val candidateUrls =
+      when {
+        rootfsUrls.isNotEmpty() -> rootfsUrls
+        resolveRootfsUrls != null -> resolveRootfsUrls(okHttpClient) { appendLog(it) }
+        else ->
+          ProotLinuxManager.resolveUbuntuArm64RootfsUrls(okHttpClient = okHttpClient) {
+            appendLog(it)
+          }
+      }
+
     var lastError: Throwable? = null
     var downloaded = false
-    for (url in rootfsUrls) {
+    for (url in candidateUrls) {
       appendLog("[download] fetching $url")
       val attempt = runCatching {
         val request = Request.Builder().url(url).get().build()
@@ -297,11 +312,6 @@ class CliProvisioner(
       "npm install -g @anthropic-ai/claude-code @openai/codex && mkdir -p /root/projects"
 
     val DEFAULT_UBUNTU_ARM64_URLS: List<String> =
-      listOf(
-        "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.2-base-arm64.tar.gz",
-        "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.1-base-arm64.tar.gz",
-        "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04-base-arm64.tar.gz",
-        "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/daily/current/noble-base-arm64.tar.gz",
-      )
+      listOf(ProotLinuxManager.FALLBACK_UBUNTU_ARM64_URL)
   }
 }

@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /**
  * Manages the on-device Proot and Linux process execution environment.
@@ -158,6 +160,9 @@ class ProotLinuxManager(
         cacheDir = tmpCache,
         hasProotBinaries = isProotAvailable() && isLoaderAvailable(),
         forceReinstall = forceReinstall,
+        resolveRootfsUrls = { client, onLog ->
+          resolveUbuntuArm64RootfsUrls(okHttpClient = client, onLog = onLog)
+        },
       ) { cmd, cwd, timeoutMs, onLine ->
         executeCommand(
           command = cmd,
@@ -361,5 +366,59 @@ class ProotLinuxManager(
       }
     }
     return totalBytes / (1024L * 1024L)
+  }
+
+  companion object {
+    private const val TAG_COMPANION = "ProotLinuxManager"
+    const val NOBLE_RELEASE_INDEX_URL =
+      "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/"
+    const val FALLBACK_UBUNTU_ARM64_URL =
+      "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.5-base-arm64.tar.gz"
+    private val UBUNTU_ARM64_ROOTFS_REGEX =
+      Regex("""ubuntu-base-24\.04(?:\.(\d+))?-base-arm64\.tar\.gz""")
+
+    internal fun parseUbuntuArm64Filenames(html: String): List<String> =
+      UBUNTU_ARM64_ROOTFS_REGEX
+        .findAll(html)
+        .map { match ->
+          val patch = match.groupValues[1].toIntOrNull() ?: 0
+          match.value to patch
+        }
+        .distinctBy { it.first }
+        .sortedByDescending { it.second }
+        .map { it.first }
+        .toList()
+
+    fun resolveUbuntuArm64RootfsUrls(
+      okHttpClient: OkHttpClient,
+      releaseIndexUrl: String = NOBLE_RELEASE_INDEX_URL,
+      fallbackUrl: String = FALLBACK_UBUNTU_ARM64_URL,
+      onLog: ((String) -> Unit)? = null,
+    ): List<String> {
+      val baseUrl = if (releaseIndexUrl.endsWith("/")) releaseIndexUrl else "$releaseIndexUrl/"
+      onLog?.invoke("[download] checking release index $baseUrl")
+      val matchedUrls =
+        runCatching {
+          val request = Request.Builder().url(baseUrl).get().build()
+          okHttpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+              throw IllegalStateException("HTTP ${response.code} from $baseUrl")
+            }
+            val html = response.body?.string().orEmpty()
+            val filenames = parseUbuntuArm64Filenames(html)
+            if (filenames.isEmpty()) {
+              onLog?.invoke("[download] no Ubuntu 24.04 ARM64 tarballs found in index; using fallback")
+            } else {
+              onLog?.invoke("[download] matched latest rootfs: ${filenames.first()}")
+            }
+            filenames.map { "$baseUrl$it" }
+          }
+        }.onFailure { err ->
+          runCatching { Log.w(TAG_COMPANION, "Failed to query Ubuntu release index", err) }
+          onLog?.invoke("[download] index lookup failed (${err.message}); using fallback")
+        }.getOrDefault(emptyList())
+
+      return (matchedUrls + fallbackUrl).distinct()
+    }
   }
 }
