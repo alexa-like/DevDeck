@@ -15,9 +15,11 @@ import com.example.domain.model.FileNode
 import com.example.domain.model.GitHubAuthState
 import com.example.domain.model.GitHubRepoSummary
 import com.example.domain.model.GitWorkspaceSyncState
+import com.example.domain.model.LivePreviewState
 import com.example.domain.model.LlmConfig
 import com.example.domain.model.LlmProviderType
 import com.example.domain.model.MarketTelemetrySnapshot
+import com.example.domain.model.PreviewViewportMode
 import com.example.domain.model.ProjectContext
 import com.example.domain.model.ProviderKeySlot
 import com.example.domain.model.RecentChatSummary
@@ -97,6 +99,8 @@ data class MainUiState(
   val sandboxUsage: SandboxUsageSnapshot? = null,
   val externalConnectors: List<ExternalConnectorState> =
     ExternalConnectorType.entries.map { ExternalConnectorState(type = it) },
+  val livePreviewState: LivePreviewState = LivePreviewState(),
+  val isPreviewViewerOpen: Boolean = false,
 ) {
   val isAgentRunning: Boolean
     get() =
@@ -252,4 +256,14 @@ sealed interface MainUiEvent {
     val tokenInput: String,
   ) : MainUiEvent
   data class DisconnectExternalTool(val type: ExternalConnectorType) : MainUiEvent
+  data object OpenLivePreview : MainUiEvent
+  data object CloseLivePreview : MainUiEvent
+  data object StartOrResumeLivePreview : MainUiEvent
+  data object RefreshLivePreview : MainUiEvent
+  data class NavigatePreviewRoute(val routeOrUrl: String) : MainUiEvent
+  data class SwitchPreviewViewport(val mode: PreviewViewportMode) : MainUiEvent
+  data object StopLivePreview : MainUiEvent
+  data object ClearPreviewConsoleLogs : MainUiEvent
+  data class RecordPreviewConsoleMessage(val isError: Boolean, val message: String) : MainUiEvent
+  data class AskAgentToFixPreviewError(val errorSummary: String) : MainUiEvent
 }

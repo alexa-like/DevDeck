@@ -53,4 +53,15 @@
     <string name="cd_navigate_back">Navigate back</string>
     <string name="env_vars_coming_soon_title">Under Development / Coming Soon</string>
     <string name="env_vars_coming_soon_body">Workspace environmental variable profiles, encrypted .env syncing, and runtime secret injection are currently in development for an upcoming release.</string>
+    <string name="action_live_preview">Live Preview</string>
+    <string name="action_open_external_browser">Open in External Browser</string>
+    <string name="action_resume_preview">Resume Preview</string>
+    <string name="action_stop_preview">Stop</string>
+    <string name="action_ask_agent_fix">Ask Agent to Fix</string>
+    <string name="cd_refresh_preview">Refresh live preview</string>
+    <string name="cd_close_preview">Close live preview</string>
+    <string name="cd_open_external_browser">Open preview URL in external browser</string>
+    <string name="cd_viewport_mobile">Switch to mobile viewport</string>
+    <string name="cd_viewport_desktop">Switch to desktop viewport</string>
+    <string name="cd_toggle_console_drawer">Toggle console and server logs</string>
 </resources>

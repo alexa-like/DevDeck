@@ -219,10 +219,10 @@ fun TerminalPane(
           Modifier.fillMaxSize()
             .horizontalScroll(rememberScrollState())
             .testTag("terminal_output_list"),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        items(lines, key = { it.id }) { line ->
+        items(lines, key = { it.id }, contentType = { "terminal_line" }) { line ->
           val defaultColor =
             when (line.kind) {
               TerminalStreamKind.SYSTEM -> ShellTheme.colors.secondaryText

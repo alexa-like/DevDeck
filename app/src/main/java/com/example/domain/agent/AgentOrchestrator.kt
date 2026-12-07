@@ -5,6 +5,7 @@ import com.example.domain.model.AgentLoopState
 import com.example.domain.model.AgentMessage
 import com.example.domain.model.AgentToolCall
 import com.example.domain.model.ApprovalStatus
+import com.example.domain.model.GitSyncAction
 import com.example.domain.model.ProjectContext
 import com.example.domain.model.ToolExecutionResult
 import com.example.domain.repository.AgentLlmClient
@@ -49,6 +50,7 @@ class AgentOrchestrator(
   dispatcher: CoroutineDispatcher = Dispatchers.Default,
   private val llmClient: AgentLlmClient? = null,
   private val sandboxTransport: SandboxTransport? = null,
+  private val onWorkspaceFilesMutated: ((project: ProjectContext, paths: List<String>) -> Unit)? = null,
 ) {
   private val scope = CoroutineScope(SupervisorJob() + dispatcher)
   private val idCounter = AtomicInteger(100)
@@ -68,6 +70,7 @@ class AgentOrchestrator(
   private var activeJob: Job? = null
   private var pendingDeferred: CompletableDeferred<HitlDecision>? = null
   private var pendingToolId: String? = null
+  @Volatile private var activeProjectForCallback: ProjectContext? = null
 
   fun setAutoAllowSession(enabled: Boolean) {
     _autoAllowSession.value = enabled
@@ -95,6 +98,7 @@ class AgentOrchestrator(
     if (cleanPrompt.isEmpty()) return
 
     abortInternal(emitAbortedState = false)
+    activeProjectForCallback = project
 
     appendMessage(
       AgentMessage(
@@ -139,6 +143,7 @@ class AgentOrchestrator(
     toolCall: AgentToolCall,
   ) {
     abortInternal(emitAbortedState = false)
+    activeProjectForCallback = project
     activeJob =
       scope.launch {
         try {
@@ -927,6 +932,38 @@ class AgentOrchestrator(
           )
         } else {
           msg
+        }
+      }
+    }
+    if (result.success) {
+      val mutatedPaths =
+        when (updatedCall) {
+          is AgentToolCall.WriteFile -> listOf(updatedCall.path)
+          is AgentToolCall.DeleteFile -> listOf(updatedCall.path)
+          is AgentToolCall.CreateDir -> listOf(updatedCall.path)
+          is AgentToolCall.GitSync ->
+            if (updatedCall.action == GitSyncAction.PULL) listOf(updatedCall.repoFullName) else emptyList()
+          is AgentToolCall.RunCommand -> {
+            val lowerCmd = updatedCall.command.lowercase()
+            if (lowerCmd.contains("dev") ||
+              lowerCmd.contains("start") ||
+              lowerCmd.contains("serve") ||
+              lowerCmd.contains("uvicorn") ||
+              lowerCmd.contains("flask") ||
+              lowerCmd.contains("streamlit") ||
+              lowerCmd.contains("http.server") ||
+              lowerCmd.contains("python")
+            ) {
+              listOf(updatedCall.command)
+            } else {
+              emptyList()
+            }
+          }
+          else -> emptyList()
+        }
+      if (mutatedPaths.isNotEmpty()) {
+        activeProjectForCallback?.let { proj ->
+          onWorkspaceFilesMutated?.invoke(proj, mutatedPaths)
         }
       }
     }

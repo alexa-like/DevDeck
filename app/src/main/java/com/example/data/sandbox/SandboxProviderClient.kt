@@ -353,6 +353,175 @@ class SandboxProviderClient(
       }
     }
 
+  suspend fun startDevServerAndExposePort(
+    provider: SavedSandboxProviderConfig,
+    projectId: String,
+    startCommand: String,
+    port: Int,
+    workingDir: String,
+  ): Result<CloudPreviewDeployment> =
+    withContext(ioDispatcher) {
+      runCatching {
+        val resolvedBaseUrl = (baseUrlOverride ?: provider.baseUrl).trim().trimEnd('/')
+        require(SecureKeyVault.isValidEndpointUrl(resolvedBaseUrl)) {
+          "${provider.displayName} requires an HTTPS REST endpoint."
+        }
+        val primaryKey = keyVault.readSecret(provider.keystoreAlias).orEmpty().trim()
+        require(primaryKey.isNotEmpty()) {
+          "Missing ${provider.primaryKeyLabel} for ${provider.displayName}."
+        }
+        val secondaryKey =
+          if (provider.requiresSecondarySecret) {
+            provider.secondaryKeystoreAlias?.let { keyVault.readSecret(it) }.orEmpty().trim()
+          } else {
+            ""
+          }
+        if (provider.requiresSecondarySecret) {
+          require(secondaryKey.isNotEmpty()) {
+            "Missing ${provider.secondaryKeyLabel ?: "secondary secret"} for ${provider.displayName}."
+          }
+        }
+
+        val execPath =
+          when (provider.adapterKind) {
+            SandboxAdapterKind.E2B -> "/sandboxes/exec"
+            SandboxAdapterKind.DAYTONA -> "/sandbox/exec"
+            SandboxAdapterKind.MODAL -> "/v1/apps/exec"
+            SandboxAdapterKind.CODESANDBOX -> "/v1/vm/exec"
+            SandboxAdapterKind.GITPOD -> "/v1/environments/exec"
+            SandboxAdapterKind.FLY_MACHINES -> "/v1/apps/exec"
+            SandboxAdapterKind.RUNLOOP -> "/v1/devboxes/exec"
+            SandboxAdapterKind.CODESPACES -> "/user/codespaces/exec"
+            SandboxAdapterKind.NORTHFLANK -> "/v1/projects/exec"
+            SandboxAdapterKind.CUSTOM_REST -> "/exec"
+            SandboxAdapterKind.DOCKER_LOCAL -> "/exec"
+          }
+
+        val payloadJson =
+          JSONObject().apply {
+            put("project_id", projectId)
+            put("command", startCommand)
+            put("cwd", workingDir)
+            put("provider", provider.providerId)
+            put("expose_port", port)
+            put("port", port)
+            put("background", true)
+            put("preview", true)
+          }.toString()
+
+        val request =
+          buildAuthorizedRequest(
+            url = "$resolvedBaseUrl$execPath",
+            provider = provider,
+            primaryKey = primaryKey,
+            secondaryKey = secondaryKey,
+          )
+            .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        okHttpClient.newCall(request).execute().use { response ->
+          val bodyText = response.body?.string().orEmpty()
+          if (!response.isSuccessful) {
+            val errMsg = extractErrorMessage(bodyText).ifBlank { response.message }
+            throw IllegalStateException("${provider.displayName} HTTP ${response.code}: $errMsg")
+          }
+          val parsed = runCatching { JSONObject(bodyText) }.getOrNull()
+          val sandboxId =
+            parsed?.let { obj ->
+              listOf("sandbox_id", "sandboxId", "id", "devbox_id", "environment_id", "machine_id", "app_name")
+                .firstNotNullOfOrNull { key ->
+                  obj.optString(key, "").takeIf { it.isNotBlank() }
+                }
+            }
+          val explicitUrl =
+            parsed?.let { obj ->
+              listOf("preview_url", "public_url", "forwarded_url", "url", "app_url", "host")
+                .firstNotNullOfOrNull { key ->
+                  obj.optString(key, "").takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                }
+            }
+          val resolvedPort = parsed?.optInt("port", port)?.takeIf { it in 1..65535 } ?: port
+          val previewUrl =
+            explicitUrl ?: deriveForwardedPreviewUrl(provider.adapterKind, resolvedBaseUrl, sandboxId, resolvedPort, projectId)
+
+          CloudPreviewDeployment(
+            previewUrl = previewUrl,
+            port = resolvedPort,
+            sandboxId = sandboxId,
+            stdout = parsed?.optString("stdout", "").orEmpty().trimEnd(),
+            stderr = parsed?.optString("stderr", "").orEmpty().trimEnd(),
+            isDerivedUrl = explicitUrl == null,
+          )
+        }
+      }
+    }
+
+  suspend fun stopCloudPreview(
+    provider: SavedSandboxProviderConfig,
+    projectId: String,
+    sandboxId: String?,
+  ): Result<Unit> =
+    withContext(ioDispatcher) {
+      runCatching {
+        if (provider.isLocalFallback || sandboxId.isNullOrBlank()) return@runCatching Unit
+        val resolvedBaseUrl = (baseUrlOverride ?: provider.baseUrl).trim().trimEnd('/')
+        if (!SecureKeyVault.isValidEndpointUrl(resolvedBaseUrl)) return@runCatching Unit
+        val primaryKey = keyVault.readSecret(provider.keystoreAlias).orEmpty().trim()
+        if (primaryKey.isEmpty()) return@runCatching Unit
+        val secondaryKey =
+          if (provider.requiresSecondarySecret) {
+            provider.secondaryKeystoreAlias?.let { keyVault.readSecret(it) }.orEmpty().trim()
+          } else {
+            ""
+          }
+        val payload =
+          JSONObject().apply {
+            put("project_id", projectId)
+            put("sandbox_id", sandboxId)
+            put("action", "stop_preview")
+          }.toString()
+        val request =
+          buildAuthorizedRequest(
+            url = "$resolvedBaseUrl/sandboxes/stop",
+            provider = provider,
+            primaryKey = primaryKey,
+            secondaryKey = secondaryKey,
+          )
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        runCatching { okHttpClient.newCall(request).execute().close() }
+        Unit
+      }
+    }
+
+  private fun deriveForwardedPreviewUrl(
+    adapterKind: SandboxAdapterKind,
+    baseUrl: String,
+    sandboxId: String?,
+    port: Int,
+    projectId: String,
+  ): String {
+    val cleanId =
+      (sandboxId ?: projectId)
+        .lowercase()
+        .replace(Regex("[^a-z0-9-]"), "-")
+        .trim('-')
+        .ifBlank { "preview" }
+    return when (adapterKind) {
+      SandboxAdapterKind.E2B -> "https://$port-$cleanId.e2b.app"
+      SandboxAdapterKind.DAYTONA -> "https://$port-$cleanId.daytona.app"
+      SandboxAdapterKind.MODAL -> "https://$cleanId-$port.modal.run"
+      SandboxAdapterKind.CODESANDBOX -> "https://$cleanId-$port.csb.app"
+      SandboxAdapterKind.GITPOD -> "https://$port-$cleanId.gitpod.io"
+      SandboxAdapterKind.FLY_MACHINES -> "https://$cleanId.fly.dev"
+      SandboxAdapterKind.RUNLOOP -> "https://$port-$cleanId.runloop.dev"
+      SandboxAdapterKind.CODESPACES -> "https://$cleanId-$port.app.github.dev"
+      SandboxAdapterKind.NORTHFLANK -> "https://$port-$cleanId.code.run"
+      SandboxAdapterKind.CUSTOM_REST,
+      SandboxAdapterKind.DOCKER_LOCAL -> "${baseUrl.trimEnd('/')}/preview/$port"
+    }
+  }
+
   private fun buildAuthorizedRequest(
     url: String,
     provider: SavedSandboxProviderConfig,
@@ -407,3 +576,12 @@ class SandboxProviderClient(
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
   }
 }
+
+data class CloudPreviewDeployment(
+  val previewUrl: String,
+  val port: Int,
+  val sandboxId: String?,
+  val stdout: String = "",
+  val stderr: String = "",
+  val isDerivedUrl: Boolean = false,
+)

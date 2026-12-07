@@ -231,24 +231,24 @@ fun FileExplorerPane(
 
     LazyColumn(
       modifier = Modifier.weight(1f).fillMaxWidth().testTag("file_explorer_list"),
-      contentPadding = PaddingValues(vertical = 8.dp),
+      contentPadding = PaddingValues(vertical = 4.dp),
     ) {
-      items(visibleNodes, key = { it.path }) { node ->
+      items(visibleNodes, key = { it.path }, contentType = { "file_node" }) { node ->
         val isExpanded = node.path in expandedDirectories
         val isSelected = selectedPreview?.path == node.path
         Row(
           modifier =
             Modifier.fillMaxWidth()
-              .heightIn(min = 48.dp)
+              .heightIn(min = 44.dp)
               .testTag("file_node_${node.name}")
               .clickable {
                 if (node.isDirectory) onToggleDirectory(node.path) else onSelectFile(node)
               }
               .padding(
-                start = (16 + node.depth * 18).dp,
-                end = 16.dp,
-                top = 8.dp,
-                bottom = 8.dp,
+                start = (14 + node.depth * 14).dp,
+                end = 12.dp,
+                top = 5.dp,
+                bottom = 5.dp,
               ),
           verticalAlignment = Alignment.CenterVertically,
         ) {

@@ -785,6 +785,7 @@ internal fun UnifiedDiffBlock(
           itemsIndexed(
             items = pagedLines,
             key = { index, diff -> "${pageStart + index}_${diff.lineNumber}_${diff.type.name}" },
+            contentType = { _, diff -> diff.type.name },
           ) { _, diff ->
             val bgColor =
               when (diff.type) {

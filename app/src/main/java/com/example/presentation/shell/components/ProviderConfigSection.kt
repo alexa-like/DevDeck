@@ -734,7 +734,7 @@ fun ProviderConfigSection(
                 .testTag("fetched_models_list"),
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            items(filteredModels, key = { it.id }) { model ->
+            items(filteredModels, key = { it.id }, contentType = { "model_item" }) { model ->
               val isChecked = model.id in draftEnabledModels
               val isTestingThis = model.id in testingModelIds
 

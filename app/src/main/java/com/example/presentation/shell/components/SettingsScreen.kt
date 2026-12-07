@@ -248,8 +248,8 @@ private fun SettingsTopBar(
       modifier =
         Modifier.fillMaxWidth()
           .statusBarsPadding()
-          .heightIn(min = 56.dp)
-          .padding(horizontal = 8.dp, vertical = 4.dp),
+          .heightIn(min = 50.dp)
+          .padding(horizontal = 6.dp, vertical = 4.dp),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -286,7 +286,7 @@ private fun SettingsTopBar(
               1.dp,
               if (isVaultUnlocked) ShellTheme.colors.diffAddedText else ShellTheme.colors.dangerAccent,
             ),
-          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
           modifier = Modifier.heightIn(min = 48.dp).testTag("settings_vault_lock_badge"),
         ) {
           Icon(
@@ -294,7 +294,7 @@ private fun SettingsTopBar(
             contentDescription = stringResource(R.string.action_unlock_vault),
             tint =
               if (isVaultUnlocked) ShellTheme.colors.diffAddedText else ShellTheme.colors.dangerAccent,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(15.dp),
           )
           Spacer(modifier = Modifier.width(6.dp))
           Text(
@@ -318,10 +318,10 @@ private fun SettingsMenuList(
 ) {
   LazyColumn(
     modifier = modifier.testTag("settings_menu_list"),
-    contentPadding = PaddingValues(16.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+    contentPadding = PaddingValues(12.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    items(SettingsSection.entries, key = { it.name }) { section ->
+    items(SettingsSection.entries, key = { it.name }, contentType = { "settings_section" }) { section ->
       val isSelected = section == selectedSection
       val badgeText =
         when (section) {
@@ -361,25 +361,25 @@ private fun SettingsMenuList(
         shadowElevation = 0.dp,
         modifier =
           Modifier.fillMaxWidth()
-            .heightIn(min = 64.dp)
+            .heightIn(min = 52.dp)
             .testTag("settings_section_card_${section.name.lowercase()}")
             .clickable { onSelectSection(section) },
       ) {
         Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.weight(1f),
           ) {
             Icon(
               imageVector = sectionIcon(section),
               contentDescription = null,
               tint = MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.size(20.dp),
+              modifier = Modifier.size(18.dp),
             )
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
               Text(
@@ -410,7 +410,7 @@ private fun SettingsMenuList(
               imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
               contentDescription = null,
               tint = ShellTheme.colors.secondaryText,
-              modifier = Modifier.size(18.dp),
+              modifier = Modifier.size(16.dp),
             )
           }
         }
@@ -1181,7 +1181,7 @@ private fun SecuritySettingsPane(
     }
 
     // 3. Hardware Keystore Vault Slots (Biometric gated when locked)
-    items(uiState.keySlots, key = { it.id }) { slot ->
+    items(uiState.keySlots, key = { it.id }, contentType = { "key_slot" }) { slot ->
       Surface(
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surface,

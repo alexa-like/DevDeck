@@ -83,14 +83,14 @@ fun SidebarDrawerContent(
     drawerContainerColor = MaterialTheme.colorScheme.surface,
     drawerContentColor = MaterialTheme.colorScheme.onSurface,
     drawerTonalElevation = 0.dp,
-    modifier = modifier.widthIn(max = 336.dp).fillMaxHeight().testTag("sidebar_drawer"),
+    modifier = modifier.widthIn(max = 312.dp).fillMaxHeight().testTag("sidebar_drawer"),
   ) {
     Column(
       modifier = Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding(),
     ) {
       // Header + New Chat button
       Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
@@ -102,7 +102,7 @@ fun SidebarDrawerContent(
             imageVector = Icons.Outlined.History,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(17.dp),
           )
           Text(
             text = stringResource(R.string.sidebar_recent_chats),
@@ -116,13 +116,13 @@ fun SidebarDrawerContent(
             onClick = onStartNewChat,
             shape = MaterialTheme.shapes.extraSmall,
             border = BorderStroke(1.dp, ShellTheme.colors.border),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
             modifier = Modifier.heightIn(min = 48.dp).testTag("sidebar_new_chat_button"),
           ) {
             Icon(
               imageVector = Icons.Outlined.AddComment,
               contentDescription = null,
-              modifier = Modifier.size(15.dp),
+              modifier = Modifier.size(14.dp),
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(stringResource(R.string.action_new_chat), style = MaterialTheme.typography.labelSmall)
@@ -154,7 +154,7 @@ fun SidebarDrawerContent(
           Icon(
             imageVector = Icons.Outlined.Search,
             contentDescription = null,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(17.dp),
           )
         },
         trailingIcon = {
@@ -166,7 +166,7 @@ fun SidebarDrawerContent(
               Icon(
                 imageVector = Icons.Outlined.Close,
                 contentDescription = "Clear search",
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(15.dp),
               )
             }
           }
@@ -182,17 +182,17 @@ fun SidebarDrawerContent(
           ),
         modifier =
           Modifier.fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 4.dp)
             .testTag("sidebar_chat_search_input"),
       )
 
       HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
 
-      // Recent Chats History List
+      // Recent Chats History List (virtualized & optimized)
       LazyColumn(
         modifier = Modifier.weight(1f).fillMaxWidth().testTag("sidebar_recent_chats_list"),
-        contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         if (filteredChats.isEmpty()) {
           item {
@@ -205,7 +205,7 @@ fun SidebarDrawerContent(
               modifier = Modifier.fillMaxWidth(),
             ) {
               Column(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
               ) {
@@ -213,7 +213,7 @@ fun SidebarDrawerContent(
                   imageVector = Icons.Outlined.ChatBubbleOutline,
                   contentDescription = null,
                   tint = ShellTheme.colors.secondaryText,
-                  modifier = Modifier.size(22.dp),
+                  modifier = Modifier.size(20.dp),
                 )
                 Text(
                   text =
@@ -226,7 +226,7 @@ fun SidebarDrawerContent(
             }
           }
         } else {
-          items(filteredChats, key = { it.projectId }) { chat ->
+          items(filteredChats, key = { it.projectId }, contentType = { "recent_chat" }) { chat ->
             val isActive = chat.projectId == activeProjectId
             Surface(
               shape = MaterialTheme.shapes.small,
@@ -243,13 +243,13 @@ fun SidebarDrawerContent(
               shadowElevation = 0.dp,
               modifier =
                 Modifier.fillMaxWidth()
-                  .heightIn(min = 56.dp)
+                  .heightIn(min = 50.dp)
                   .testTag("recent_chat_item_${chat.projectId}")
                   .clickable { onSelectChat(chat.projectId) },
             ) {
               Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
               ) {
                 Row(
                   modifier = Modifier.fillMaxWidth(),
@@ -294,18 +294,18 @@ fun SidebarDrawerContent(
         shadowElevation = 0.dp,
         modifier =
           Modifier.fillMaxWidth()
-            .heightIn(min = 64.dp)
+            .heightIn(min = 54.dp)
             .testTag("sidebar_settings_button")
             .clickable(onClick = onOpenSettings),
       ) {
         Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.weight(1f),
           ) {
             Surface(
@@ -313,7 +313,7 @@ fun SidebarDrawerContent(
               color = MaterialTheme.colorScheme.primary,
               tonalElevation = 0.dp,
               shadowElevation = 0.dp,
-              modifier = Modifier.size(36.dp),
+              modifier = Modifier.size(32.dp),
             ) {
               Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -329,7 +329,7 @@ fun SidebarDrawerContent(
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
               Text(
                 text = stringResource(R.string.action_settings),
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
               )
               Text(
@@ -345,6 +345,7 @@ fun SidebarDrawerContent(
             imageVector = Icons.Outlined.Settings,
             contentDescription = stringResource(R.string.action_settings),
             tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(20.dp),
           )
         }
       }

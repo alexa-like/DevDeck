@@ -884,7 +884,8 @@ class LiveAgentLlmClient(
       1. Inspect files with read_file or list_dir before proposing edits.
       2. Mutating actions (write_file, delete_file, create_dir, run_command, git_sync pull/commit/push) require operator HITL approval.
       3. Keep patches minimal, secure, and strictly scoped inside the workspace. Never invent credentials.
-      4. When finished, return a concise plain-language summary with no tool calls.
+      4. When you create or update web apps (React/Vite/Next.js/HTML), backend APIs (Node/FastAPI/Flask), or scripts, ShellPilot automatically detects the project, starts the dev server in the active sandbox, forwards the port for Live Preview, and hot-reloads on subsequent edits.
+      5. When finished, return a concise plain-language summary with no tool calls.
     """.trimIndent()
   }
 

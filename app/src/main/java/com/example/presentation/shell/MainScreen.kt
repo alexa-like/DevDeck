@@ -78,6 +78,8 @@ import com.example.presentation.shell.components.FileExplorerPane
 import com.example.presentation.shell.components.GitHubBranchPrSheet
 import com.example.presentation.shell.components.GitHubRepoPickerSheet
 import com.example.presentation.shell.components.KeySlotEditorSheet
+import com.example.presentation.shell.components.LivePreviewModalDialog
+import com.example.presentation.shell.components.LivePreviewPaneContent
 import com.example.presentation.shell.components.MarketTelemetrySheet
 import com.example.presentation.shell.components.ProjectSwitcherSheet
 import com.example.presentation.shell.components.SandboxConnectionSheet
@@ -109,7 +111,11 @@ fun MainScreen(
     scope.launch { drawerState.close() }
   }
 
-  BackHandler(enabled = !drawerState.isOpen && !uiState.isSettingsOpen && uiState.activeTab != WorkspaceTab.AGENT) {
+  BackHandler(enabled = uiState.isPreviewViewerOpen && !uiState.isSettingsOpen) {
+    onEvent(MainUiEvent.CloseLivePreview)
+  }
+
+  BackHandler(enabled = !drawerState.isOpen && !uiState.isSettingsOpen && !uiState.isPreviewViewerOpen && uiState.activeTab != WorkspaceTab.AGENT) {
     onEvent(MainUiEvent.SelectTab(WorkspaceTab.AGENT))
   }
 
@@ -162,6 +168,8 @@ fun MainScreen(
     } else {
       BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWideLayout = maxWidth >= 600.dp
+        val isSplitPreviewSupported = maxWidth >= 840.dp
+        val showSplitPreview = isSplitPreviewSupported && uiState.isPreviewViewerOpen
 
         Scaffold(
           modifier = Modifier.fillMaxSize(),
@@ -260,6 +268,12 @@ fun MainScreen(
                         onOpenSandboxSettings = {
                           onEvent(MainUiEvent.OpenSettings(SettingsSection.SANDBOX))
                         },
+                        livePreviewState = uiState.livePreviewState,
+                        onOpenLivePreview = { onEvent(MainUiEvent.OpenLivePreview) },
+                        onStartOrResumeLivePreview = {
+                          onEvent(MainUiEvent.StartOrResumeLivePreview)
+                        },
+                        onStopLivePreview = { onEvent(MainUiEvent.StopLivePreview) },
                       )
 
                     WorkspaceTab.FILES ->
@@ -300,7 +314,50 @@ fun MainScreen(
                 }
               }
             }
+
+            if (showSplitPreview) {
+              VerticalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+              Box(
+                modifier = Modifier.weight(1f).fillMaxSize().testTag("split_live_preview_pane"),
+              ) {
+                LivePreviewPaneContent(
+                  previewState = uiState.livePreviewState,
+                  onRefresh = { onEvent(MainUiEvent.RefreshLivePreview) },
+                  onNavigateRoute = { onEvent(MainUiEvent.NavigatePreviewRoute(it)) },
+                  onSelectViewport = { onEvent(MainUiEvent.SwitchPreviewViewport(it)) },
+                  onStopPreview = { onEvent(MainUiEvent.StopLivePreview) },
+                  onResumePreview = { onEvent(MainUiEvent.StartOrResumeLivePreview) },
+                  onClearLogs = { onEvent(MainUiEvent.ClearPreviewConsoleLogs) },
+                  onWebConsoleMessage = { isErr, msg ->
+                    onEvent(MainUiEvent.RecordPreviewConsoleMessage(isErr, msg))
+                  },
+                  onAskAgentToFix = { err ->
+                    onEvent(MainUiEvent.AskAgentToFixPreviewError(err))
+                  },
+                  onClose = { onEvent(MainUiEvent.CloseLivePreview) },
+                )
+              }
+            }
           }
+        }
+
+        if (uiState.isPreviewViewerOpen && !showSplitPreview) {
+          LivePreviewModalDialog(
+            previewState = uiState.livePreviewState,
+            onRefresh = { onEvent(MainUiEvent.RefreshLivePreview) },
+            onNavigateRoute = { onEvent(MainUiEvent.NavigatePreviewRoute(it)) },
+            onSelectViewport = { onEvent(MainUiEvent.SwitchPreviewViewport(it)) },
+            onStopPreview = { onEvent(MainUiEvent.StopLivePreview) },
+            onResumePreview = { onEvent(MainUiEvent.StartOrResumeLivePreview) },
+            onClearLogs = { onEvent(MainUiEvent.ClearPreviewConsoleLogs) },
+            onWebConsoleMessage = { isErr, msg ->
+              onEvent(MainUiEvent.RecordPreviewConsoleMessage(isErr, msg))
+            },
+            onAskAgentToFix = { err ->
+              onEvent(MainUiEvent.AskAgentToFixPreviewError(err))
+            },
+            onDismiss = { onEvent(MainUiEvent.CloseLivePreview) },
+          )
         }
       }
     }
@@ -419,8 +476,8 @@ private fun ShellTopBar(
       Row(
         modifier =
           Modifier.fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .heightIn(min = 50.dp)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
@@ -442,7 +499,7 @@ private fun ShellTopBar(
           }
 
           Surface(
-            shape = MaterialTheme.shapes.small,
+            shape = MaterialTheme.shapes.extraSmall,
             color = ShellTheme.colors.surfaceSubtle,
             border = BorderStroke(1.dp, ShellTheme.colors.border),
             tonalElevation = 0.dp,
@@ -454,13 +511,13 @@ private fun ShellTopBar(
                 .clickable(onClick = onOpenProjectSwitcher),
           ) {
             Row(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Column(modifier = Modifier.weight(1f, fill = false)) {
                 Text(
                   text = uiState.activeProject.name,
-                  style = MaterialTheme.typography.titleMedium,
+                  style = MaterialTheme.typography.titleSmall,
                   color = MaterialTheme.colorScheme.onSurface,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
@@ -473,12 +530,12 @@ private fun ShellTopBar(
                   overflow = TextOverflow.Ellipsis,
                 )
               }
-              Spacer(modifier = Modifier.width(6.dp))
+              Spacer(modifier = Modifier.width(4.dp))
               Icon(
                 imageVector = Icons.Outlined.KeyboardArrowDown,
                 contentDescription = stringResource(R.string.cd_switch_project),
                 tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(16.dp),
               )
             }
           }
@@ -490,7 +547,7 @@ private fun ShellTopBar(
         ) {
           if (uiState.gitSyncState.boundRepoFullName != null) {
             Surface(
-              shape = MaterialTheme.shapes.small,
+              shape = MaterialTheme.shapes.extraSmall,
               color = ShellTheme.colors.surfaceSubtle,
               border = BorderStroke(1.dp, ShellTheme.colors.border),
               tonalElevation = 0.dp,
@@ -501,14 +558,14 @@ private fun ShellTopBar(
                   .clickable(onClick = onOpenBranchPrSheet),
             ) {
               Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 Icon(
                   imageVector = Icons.AutoMirrored.Outlined.CallSplit,
                   contentDescription = "Manage branches and pull requests",
                   tint = MaterialTheme.colorScheme.onSurface,
-                  modifier = Modifier.size(14.dp),
+                  modifier = Modifier.size(13.dp),
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
@@ -524,7 +581,7 @@ private fun ShellTopBar(
 
           if (uiState.pendingApprovalCount > 0) {
             Surface(
-              shape = MaterialTheme.shapes.small,
+              shape = MaterialTheme.shapes.extraSmall,
               color = MaterialTheme.colorScheme.surface,
               border = BorderStroke(1.dp, ShellTheme.colors.dangerAccent),
               tonalElevation = 0.dp,
@@ -538,7 +595,7 @@ private fun ShellTopBar(
                 text = "${uiState.pendingApprovalCount} HITL",
                 style = ShellCodeTextStyles.toolBadge,
                 color = ShellTheme.colors.dangerAccent,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
               )
             }
           }

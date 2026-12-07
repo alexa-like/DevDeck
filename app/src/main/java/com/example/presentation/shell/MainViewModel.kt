@@ -25,6 +25,7 @@ import com.example.domain.model.ExternalConnectorState
 import com.example.domain.model.ExternalConnectorType
 import com.example.domain.model.GitHubAuthState
 import com.example.domain.model.GitSyncAction
+import com.example.domain.model.LivePreviewStatus
 import com.example.domain.model.MarketStreamMode
 import com.example.domain.model.ModelTestStatus
 import com.example.domain.model.ProjectContext
@@ -37,6 +38,7 @@ import com.example.domain.model.SettingsSection
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.WorkspaceFilePreview
 import com.example.domain.model.WorkspaceTab
+import com.example.domain.preview.LivePreviewManager
 import com.example.presentation.shell.components.CUSTOM_SANDBOX_SELECTION_ID
 import com.example.domain.repository.AgentLlmClient
 import com.example.domain.repository.GitHubAuthPort
@@ -75,6 +77,12 @@ class MainViewModel(
   private val llmClient: AgentLlmClient,
   private val sandboxProviderClient: SandboxProviderClient = SandboxProviderClient(keyVaultRepository),
   private val externalConnectorClient: ExternalConnectorClient = ExternalConnectorClient(keyVaultRepository),
+  private val livePreviewManager: LivePreviewManager =
+    LivePreviewManager(
+      fileRepository = fileRepository,
+      sandboxTransport = sandboxTransport,
+      sandboxProviderClient = sandboxProviderClient,
+    ),
 ) : AndroidViewModel(application) {
 
   constructor(application: Application) : this(
@@ -103,6 +111,12 @@ class MainViewModel(
     val llmClient: AgentLlmClient = LiveAgentLlmClient(keyVault, fileRepository)
     val workspaceRepository = PersistentWorkspaceRepository(workspaceDao, fileRepository)
     val userPreferencesRepository = UserPreferencesRepository.create(application)
+    val livePreviewManager =
+      LivePreviewManager(
+        fileRepository = fileRepository,
+        sandboxTransport = sandboxTransport,
+        sandboxProviderClient = sandboxProviderClient,
+      )
     val orchestrator =
       AgentOrchestrator(
         fileRepository = fileRepository,
@@ -116,6 +130,9 @@ class MainViewModel(
         initialMessages = workspaceRepository.getInitialMessages(),
         llmClient = llmClient,
         sandboxTransport = sandboxTransport,
+        onWorkspaceFilesMutated = { project, paths ->
+          livePreviewManager.onWorkspaceFilesChangedAsync(project, paths)
+        },
       )
   }
 
@@ -133,6 +150,7 @@ class MainViewModel(
     llmClient = deps.llmClient,
     sandboxProviderClient = deps.sandboxProviderClient,
     externalConnectorClient = deps.externalConnectorClient,
+    livePreviewManager = deps.livePreviewManager,
   )
 
   private val initialProjects = workspaceRepository.getAvailableProjects()
@@ -285,6 +303,20 @@ class MainViewModel(
         ) {
           refreshGitStatusInternal(activeProjectIdFlow.value)
         }
+        if (loopState is AgentLoopState.Observing &&
+          (loopState.toolName == "write_file" ||
+            loopState.toolName == "delete_file" ||
+            loopState.toolName == "create_dir")
+        ) {
+          val activeProj = _uiState.value.activeProject
+          livePreviewManager.onWorkspaceFilesChangedAsync(activeProj, listOf(loopState.toolName))
+        }
+      }
+      .launchIn(viewModelScope)
+
+    livePreviewManager.previewState
+      .onEach { preview ->
+        _uiState.update { it.copy(livePreviewState = preview) }
       }
       .launchIn(viewModelScope)
 
@@ -371,6 +403,7 @@ class MainViewModel(
         val active =
           providers.firstOrNull { it.providerId == _uiState.value.activeSandboxProviderId }
         sandboxTransport.setActiveSandboxProvider(active)
+        livePreviewManager.setActiveSandboxProvider(active)
       }
       .launchIn(viewModelScope)
 
@@ -380,6 +413,7 @@ class MainViewModel(
         _uiState.update { it.copy(activeSandboxProviderId = activeId) }
         val active = _uiState.value.sandboxProviders.firstOrNull { it.providerId == activeId }
         sandboxTransport.setActiveSandboxProvider(active)
+        livePreviewManager.setActiveSandboxProvider(active)
         viewModelScope.launch { refreshSandboxUsageInternal(fetchRemote = false) }
       }
       .launchIn(viewModelScope)
@@ -496,7 +530,8 @@ class MainViewModel(
 
       is MainUiEvent.ClearConversation -> {
         orchestrator.resetSessionAutoAllow()
-        _uiState.update { it.copy(selectedToolForApproval = null) }
+        livePreviewManager.stopPreviewAsync("Cleared chat conversation")
+        _uiState.update { it.copy(selectedToolForApproval = null, isPreviewViewerOpen = false) }
         viewModelScope.launch {
           startupReady.await()
           val project = _uiState.value.activeProject
@@ -632,6 +667,10 @@ class MainViewModel(
                 )
               }
               refreshGitStatusInternal(projectId)
+              livePreviewManager.onWorkspaceFilesChangedAsync(
+                _uiState.value.activeProject,
+                listOf(event.relativePath),
+              )
             }
             .onFailure { error ->
               _uiState.update { it.copy(fileActionError = error.message) }
@@ -694,7 +733,8 @@ class MainViewModel(
       }
 
       is MainUiEvent.DisconnectSandbox -> {
-        _uiState.update { it.copy(isSandboxConfigOpen = false) }
+        livePreviewManager.stopPreviewAsync("Disconnected sandbox")
+        _uiState.update { it.copy(isSandboxConfigOpen = false, isPreviewViewerOpen = false) }
         viewModelScope.launch { sandboxTransport.disconnect() }
       }
 
@@ -1389,6 +1429,10 @@ class MainViewModel(
             .pullRepositoryIntoWorkspace(projectId, event.repoFullName, event.branch)
             .onSuccess { fileCount ->
               refreshGitStatusInternal(projectId)
+              livePreviewManager.onWorkspaceFilesChangedAsync(
+                _uiState.value.activeProject,
+                listOf(event.repoFullName),
+              )
               _uiState.update {
                 it.copy(
                   gitSyncState = it.gitSyncState.copy(isSyncing = false),
@@ -1611,6 +1655,8 @@ class MainViewModel(
 
       is MainUiEvent.StartNewChat -> {
         hasUserSelectedProject = true
+        livePreviewManager.stopPreviewAsync("Started new chat session")
+        _uiState.update { it.copy(isPreviewViewerOpen = false) }
         viewModelScope.launch {
           startupReady.await()
           val nextIndex = _uiState.value.projects.size + 1
@@ -1636,11 +1682,13 @@ class MainViewModel(
       }
 
       is MainUiEvent.DisconnectActiveSandbox -> {
+        livePreviewManager.stopPreviewAsync("Disconnected active sandbox")
         viewModelScope.launch {
           sandboxTransport.disconnect()
           keyVaultRepository.setActiveSandboxProvider("docker_local")
           _uiState.update {
             it.copy(
+              isPreviewViewerOpen = false,
               sandboxEndpointUrl = "",
               sandboxValidationMessage = "Disconnected active sandbox.",
               sandboxValidationSuccess = null,
@@ -1725,15 +1773,91 @@ class MainViewModel(
           }
         }
       }
+
+      is MainUiEvent.OpenLivePreview -> {
+        _uiState.update { it.copy(isPreviewViewerOpen = true) }
+        livePreviewManager.touchActivity()
+        val current = livePreviewManager.previewState.value
+        if (current.status == LivePreviewStatus.IDLE ||
+          current.status == LivePreviewStatus.PAUSED_IDLE ||
+          current.projectId != _uiState.value.activeProject.id
+        ) {
+          val proj = _uiState.value.activeProject
+          val provider = currentActiveSandboxProvider()
+          viewModelScope.launch {
+            livePreviewManager.restartPreview(proj, provider)
+          }
+        }
+      }
+
+      is MainUiEvent.CloseLivePreview -> {
+        _uiState.update { it.copy(isPreviewViewerOpen = false) }
+        livePreviewManager.touchActivity()
+      }
+
+      is MainUiEvent.StartOrResumeLivePreview -> {
+        val proj = _uiState.value.activeProject
+        val provider = currentActiveSandboxProvider()
+        viewModelScope.launch {
+          livePreviewManager.restartPreview(proj, provider)
+        }
+      }
+
+      is MainUiEvent.RefreshLivePreview -> {
+        livePreviewManager.triggerManualReload()
+      }
+
+      is MainUiEvent.NavigatePreviewRoute -> {
+        livePreviewManager.navigateToRouteOrUrl(event.routeOrUrl)
+      }
+
+      is MainUiEvent.SwitchPreviewViewport -> {
+        livePreviewManager.setViewportMode(event.mode)
+      }
+
+      is MainUiEvent.StopLivePreview -> {
+        _uiState.update { it.copy(isPreviewViewerOpen = false) }
+        livePreviewManager.stopPreviewAsync("Preview server stopped by operator")
+      }
+
+      is MainUiEvent.ClearPreviewConsoleLogs -> {
+        livePreviewManager.clearConsoleLogs()
+      }
+
+      is MainUiEvent.RecordPreviewConsoleMessage -> {
+        livePreviewManager.recordWebConsoleMessage(event.isError, event.message)
+      }
+
+      is MainUiEvent.AskAgentToFixPreviewError -> {
+        _uiState.update {
+          it.copy(
+            isPreviewViewerOpen = false,
+            activeTab = WorkspaceTab.AGENT,
+          )
+        }
+        val project = _uiState.value.activeProject
+        orchestrator.startTask(
+          project,
+          "Debug and fix this error observed in Live Preview:\n${event.errorSummary}",
+        )
+      }
     }
+  }
+
+  private fun currentActiveSandboxProvider(): SavedSandboxProviderConfig? {
+    val state = _uiState.value
+    return state.sandboxProviders.firstOrNull { it.providerId == state.activeSandboxProviderId }
+      ?: state.sandboxProviders.firstOrNull { it.isLocalFallback }
   }
 
   private fun switchToProject(project: ProjectContext) {
     orchestrator.resetSessionAutoAllow()
+    livePreviewManager.stopPreviewAsync("Switched project to ${project.name}")
     _uiState.update {
       it.copy(
         activeProject = project,
         isProjectSwitcherOpen = false,
+        isPreviewViewerOpen = false,
         expandedDirectories = emptySet(),
         selectedFilePreview = null,
         selectedToolForApproval = null,
@@ -1771,6 +1895,10 @@ class MainViewModel(
             )
           }
           refreshGitStatusInternal(projectId)
+          livePreviewManager.onWorkspaceFilesChangedAsync(
+            _uiState.value.activeProject,
+            listOf(relativePath),
+          )
         }
         .onFailure { error ->
           _uiState.update { it.copy(fileActionError = error.message) }
@@ -2061,6 +2189,7 @@ class MainViewModel(
 
   override fun onCleared() {
     super.onCleared()
+    livePreviewManager.close()
     (marketStreamSource as? MarketStreamEngine)?.close()
     (sandboxTransport as? SandboxTerminalClient)?.close()
   }
