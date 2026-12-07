@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">ShellPilot</string>
+    <string name="cd_toggle_theme">Toggle light or dark theme</string>
+    <string name="cd_switch_project">Switch active project</string>
+    <string name="cd_open_approvals">Review pending approvals</string>
+    <string name="cd_close_sheet">Close drawer</string>
+    <string name="cd_abort_agent">Stop active agent run</string>
+    <string name="cd_send_prompt">Send task to autonomous agent</string>
+    <string name="tab_agent">Agent</string>
+    <string name="tab_files">Files</string>
+    <string name="tab_terminal">Terminal</string>
+    <string name="tab_keys">Keys</string>
+    <string name="action_approve">Approve</string>
+    <string name="action_reject">Reject</string>
+    <string name="action_edit_apply">Edit Before Applying</string>
+    <string name="action_apply_edited">Apply Edited</string>
+    <string name="action_stop_agent">Stop Agent</string>
+    <string name="prompt_hint">Instruct agent (e.g. Harden JWT validation)...</string>
+    <string name="action_continue_github">Continue with GitHub</string>
+    <string name="action_sign_out_github">Sign Out / Revoke</string>
+    <string name="action_unlock_vault">Unlock Vault</string>
+    <string name="action_save_key">Save to Keystore</string>
+    <string name="action_revoke_key">Revoke Key</string>
+    <string name="cd_clear_chat">Clear conversation history</string>
+    <string name="cd_edit_file">Edit selected file</string>
+    <string name="cd_save_file">Save file changes</string>
+</resources>

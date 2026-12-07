@@ -1,0 +1,227 @@
+package com.example.domain.model
+
+enum class WorkspaceTab(val label: String) {
+  AGENT("Agent"),
+  FILES("Files"),
+  TERMINAL("Terminal"),
+  KEYS("Keys"),
+}
+
+enum class ThemeMode {
+  SYSTEM,
+  LIGHT,
+  DARK,
+}
+
+sealed interface AgentLoopState {
+  data object Idle : AgentLoopState
+  data class Thinking(val step: Int, val detail: String) : AgentLoopState
+  data class AwaitingApproval(val toolCall: AgentToolCall, val detail: String) : AgentLoopState
+  data class ExecutingTool(val toolName: String, val target: String) : AgentLoopState
+  data class Observing(val toolName: String, val summary: String) : AgentLoopState
+  data class Completed(val summary: String, val stepsExecuted: Int) : AgentLoopState
+  data class Error(val message: String) : AgentLoopState
+  data class Aborted(val reason: String) : AgentLoopState
+}
+
+data class ProjectContext(
+  val id: String,
+  val name: String,
+  val branch: String,
+  val sandboxImage: String,
+  val remotePath: String,
+  val boundRepoFullName: String? = null,
+)
+
+data class AgentMessage(
+  val id: String,
+  val isAgent: Boolean,
+  val timestamp: String,
+  val body: String,
+  val toolCalls: List<AgentToolCall> = emptyList(),
+  val toolResults: List<ToolExecutionResult> = emptyList(),
+)
+
+data class FileNode(
+  val path: String,
+  val name: String,
+  val isDirectory: Boolean,
+  val depth: Int,
+  val statusBadge: String? = null,
+  val isExpanded: Boolean = true,
+)
+
+data class WorkspaceFilePreview(
+  val path: String,
+  val content: String,
+  val byteCount: Int,
+)
+
+enum class TerminalStreamKind {
+  SYSTEM,
+  COMMAND,
+  STDOUT,
+  STDERR,
+}
+
+data class TerminalLine(
+  val id: String,
+  val kind: TerminalStreamKind,
+  val text: String,
+  val exitCode: Int? = null,
+)
+
+enum class SandboxConnectionState {
+  DISCONNECTED,
+  CONNECTING,
+  CONNECTED,
+  SIMULATED,
+}
+
+data class CommandExecutionResult(
+  val command: String,
+  val exitCode: Int,
+  val stdout: String,
+  val stderr: String,
+  val durationMs: Long,
+  val sandboxMode: SandboxConnectionState,
+)
+
+enum class MarketStreamMode {
+  DISCONNECTED,
+  REPLAY_STREAM,
+  LIVE_WSS,
+  PAUSED,
+}
+
+data class MarketTick(
+  val symbol: String,
+  val price: Double,
+  val bid: Double,
+  val ask: Double,
+  val volume: Double,
+  val sequence: Long,
+  val timestampMs: Long,
+) {
+  val spreadBps: Double
+    get() = if (price > 0.0) ((ask - bid) / price) * 10_000.0 else 0.0
+}
+
+data class MarketTelemetrySnapshot(
+  val mode: MarketStreamMode = MarketStreamMode.REPLAY_STREAM,
+  val latestBySymbol: Map<String, MarketTick> = emptyMap(),
+  val totalIngested: Long = 0L,
+  val droppedOrConflated: Long = 0L,
+  val ticksPerSecond: Int = 0,
+)
+
+enum class KeyCategory {
+  LLM_PROVIDER,
+  GIT_PROVIDER,
+  SANDBOX_AUTH,
+}
+
+enum class LlmProviderType(
+  val displayName: String,
+  val slotAlias: String,
+  val defaultModel: String,
+  val defaultBaseUrl: String,
+) {
+  GEMINI(
+    displayName = "Google Gemini",
+    slotAlias = "byok_gemini_api_key",
+    defaultModel = "gemini-2.5-flash",
+    defaultBaseUrl = "https://generativelanguage.googleapis.com",
+  ),
+  ANTHROPIC(
+    displayName = "Anthropic Claude",
+    slotAlias = "byok_anthropic_api_key",
+    defaultModel = "claude-sonnet-4-20250514",
+    defaultBaseUrl = "https://api.anthropic.com",
+  ),
+  OPENAI_COMPATIBLE(
+    displayName = "OpenAI / Custom",
+    slotAlias = "byok_openai_api_key",
+    defaultModel = "gpt-4o-mini",
+    defaultBaseUrl = "https://api.openai.com/v1",
+  ),
+}
+
+data class LlmConfig(
+  val activeProvider: LlmProviderType = LlmProviderType.GEMINI,
+  val modelId: String = LlmProviderType.GEMINI.defaultModel,
+  val customBaseUrl: String = "",
+)
+
+data class GitHubProfile(
+  val username: String,
+  val displayName: String? = null,
+  val avatarUrl: String? = null,
+  val scopes: List<String> = listOf("repo", "read:user"),
+  val isConnected: Boolean = false,
+)
+
+sealed interface GitHubAuthState {
+  data object SignedOut : GitHubAuthState
+  data object Authenticating : GitHubAuthState
+  data class Connected(val profile: GitHubProfile) : GitHubAuthState
+  data class Unavailable(val reason: String) : GitHubAuthState
+  data class Error(val message: String) : GitHubAuthState
+}
+
+data class GitHubRepoSummary(
+  val id: Long,
+  val fullName: String,
+  val name: String,
+  val defaultBranch: String,
+  val isPrivate: Boolean,
+  val description: String = "",
+  val htmlUrl: String = "",
+)
+
+data class GitHubBranch(
+  val name: String,
+  val sha: String,
+  val isProtected: Boolean = false,
+  val isDefault: Boolean = false,
+)
+
+data class GitHubPullRequest(
+  val number: Int,
+  val title: String,
+  val body: String,
+  val headBranch: String,
+  val baseBranch: String,
+  val htmlUrl: String,
+  val state: String = "open",
+  val authorUsername: String = "",
+  val createdAt: String = "",
+  val isDraft: Boolean = false,
+)
+
+data class GitWorkspaceSyncState(
+  val boundRepoFullName: String? = null,
+  val branch: String = "main",
+  val modifiedFiles: List<String> = emptyList(),
+  val addedFiles: List<String> = emptyList(),
+  val isSyncing: Boolean = false,
+  val lastSyncMessage: String? = null,
+  val branches: List<GitHubBranch> = emptyList(),
+  val pullRequests: List<GitHubPullRequest> = emptyList(),
+  val isLoadingBranches: Boolean = false,
+  val isLoadingPulls: Boolean = false,
+)
+
+/**
+ * Metadata-only BYOK slot representation.
+ * Raw secret material stays inside Android Keystore / EncryptedSharedPreferences and never enters UI state.
+ */
+data class ProviderKeySlot(
+  val id: String,
+  val providerName: String,
+  val alias: String,
+  val category: KeyCategory,
+  val storageBackend: String,
+  val isConfigured: Boolean,
+  val maskedPreview: String? = null,
+)

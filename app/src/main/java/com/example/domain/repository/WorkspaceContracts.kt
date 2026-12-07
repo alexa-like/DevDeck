@@ -1,0 +1,178 @@
+package com.example.domain.repository
+
+import com.example.domain.model.AgentMessage
+import com.example.domain.model.AgentToolCall
+import com.example.domain.model.CommandExecutionResult
+import com.example.domain.model.FileNode
+import com.example.domain.model.GitHubAuthState
+import com.example.domain.model.GitHubBranch
+import com.example.domain.model.GitHubPullRequest
+import com.example.domain.model.GitHubRepoSummary
+import com.example.domain.model.GitWorkspaceSyncState
+import com.example.domain.model.LlmConfig
+import com.example.domain.model.LlmProviderType
+import com.example.domain.model.MarketTelemetrySnapshot
+import com.example.domain.model.ProjectContext
+import com.example.domain.model.ProviderKeySlot
+import com.example.domain.model.SandboxConnectionState
+import com.example.domain.model.TerminalLine
+import com.example.domain.model.ToolExecutionResult
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Security-First BYOK port.
+ * Phase 3 backs all operations with Android Keystore MasterKey (AES256-GCM)
+ * and EncryptedSharedPreferences (AES256-SIV / AES256-GCM).
+ */
+interface KeyVaultRepository {
+  fun observeKeySlots(): Flow<List<ProviderKeySlot>>
+  fun observeLlmConfig(): StateFlow<LlmConfig>
+  fun observeBiometricLockEnabled(): StateFlow<Boolean>
+  fun observeIsVaultUnlocked(): StateFlow<Boolean>
+  suspend fun storeKey(alias: String, secretChars: CharArray): Result<Unit>
+  suspend fun revokeKey(alias: String): Result<Unit>
+  suspend fun readSecret(alias: String): String?
+  suspend fun getMaskedPreview(alias: String): String?
+  suspend fun updateLlmConfig(config: LlmConfig): Result<Unit>
+  suspend fun setBiometricLockEnabled(enabled: Boolean)
+  fun setVaultUnlocked(unlocked: Boolean)
+}
+
+/**
+ * GitHub OAuth authentication port backed by Firebase Auth GitHub provider.
+ */
+interface GitHubAuthPort {
+  val authState: StateFlow<GitHubAuthState>
+  val isFirebaseConfigured: Boolean
+  suspend fun refreshSession()
+  suspend fun signOut()
+}
+
+/**
+ * GitHub repository listing, workspace pull, status inspection, and commit/push sync port.
+ */
+interface GitSyncPort {
+  suspend fun listRepositories(): Result<List<GitHubRepoSummary>>
+  suspend fun pullRepositoryIntoWorkspace(
+    projectId: String,
+    repoFullName: String,
+    branch: String,
+  ): Result<Int>
+  suspend fun inspectWorkspaceStatus(projectId: String): Result<GitWorkspaceSyncState>
+  suspend fun commitAndPushWorkspace(
+    projectId: String,
+    repoFullName: String,
+    branch: String,
+    commitMessage: String,
+  ): Result<String>
+  suspend fun listBranches(repoFullName: String): Result<List<GitHubBranch>>
+  suspend fun createBranch(
+    repoFullName: String,
+    newBranchName: String,
+    sourceBranch: String,
+  ): Result<GitHubBranch>
+  suspend fun listPullRequests(
+    repoFullName: String,
+    state: String = "open",
+  ): Result<List<GitHubPullRequest>>
+  suspend fun createPullRequest(
+    repoFullName: String,
+    title: String,
+    body: String,
+    headBranch: String,
+    baseBranch: String,
+    isDraft: Boolean = false,
+  ): Result<GitHubPullRequest>
+}
+
+data class LlmTurnResponse(
+  val assistantMessage: String,
+  val toolCalls: List<AgentToolCall>,
+  val providerUsed: LlmProviderType,
+  val modelUsed: String,
+)
+
+/**
+ * Live streaming multi-provider LLM client (Gemini, Anthropic, OpenAI/Custom).
+ */
+interface AgentLlmClient {
+  suspend fun isConfigured(): Boolean
+  suspend fun testConnection(): Result<String>
+  suspend fun planNextTurn(
+    project: ProjectContext,
+    conversation: List<AgentMessage>,
+    workspaceFiles: List<String>,
+    onTokenDelta: (String) -> Unit = {},
+  ): Result<LlmTurnResponse>
+}
+
+/**
+ * Isolated remote container execution port over secure WebSockets (WSS),
+ * with an offline simulated sandbox fallback for dry-run verification.
+ */
+interface SandboxTransport {
+  fun observeConnectionState(): StateFlow<SandboxConnectionState>
+  fun observeTerminalStream(): StateFlow<List<TerminalLine>>
+  fun observeLastExitCode(): StateFlow<Int?>
+  fun observeCommandHistory(): StateFlow<List<String>>
+  fun observeIsCommandRunning(): StateFlow<Boolean>
+
+  suspend fun connectRemote(
+    endpointWss: String,
+    sessionToken: String,
+    projectId: String,
+  ): Result<Unit>
+
+  suspend fun enableSimulatedMode(projectId: String)
+  suspend fun disconnect(): Result<Unit>
+
+  suspend fun executeCommand(
+    projectId: String,
+    command: String,
+    workingDir: String,
+  ): Result<CommandExecutionResult>
+
+  suspend fun sendInterrupt()
+  fun clearTerminal()
+  fun currentEndpointUrl(): String? = null
+}
+
+/**
+ * Non-blocking, backpressure-aware financial tick ingestion service.
+ */
+interface MarketStreamSource {
+  val telemetry: StateFlow<MarketTelemetrySnapshot>
+  fun startReplayStream()
+  fun connectWebSocket(wssUrl: String)
+  fun pauseStream()
+  fun injectBurst(tickCount: Int = 500)
+}
+
+/**
+ * Sandboxed project file operations scoped strictly inside the active project root.
+ */
+interface WorkspaceFileRepository {
+  fun observeFileTree(projectId: String): Flow<List<FileNode>>
+  suspend fun ensureProjectInitialized(projectId: String)
+  suspend fun listDir(projectId: String, relativePath: String, depth: Int = 3): Result<List<FileNode>>
+  suspend fun readFile(projectId: String, relativePath: String): Result<String>
+  suspend fun writeFile(projectId: String, relativePath: String, content: String): Result<Unit>
+  suspend fun deleteFile(projectId: String, relativePath: String): Result<Unit>
+  suspend fun createDir(projectId: String, relativePath: String): Result<Unit>
+}
+
+/**
+ * Enforces Human-in-the-Loop (HITL) approval before executing mutating or destructive tool schemas.
+ */
+interface ToolExecutor {
+  suspend fun dispatchToolCall(projectId: String, toolCall: AgentToolCall): ToolExecutionResult
+}
+
+/**
+ * Project catalog and initial context provider.
+ */
+interface WorkspaceShellRepository {
+  fun getAvailableProjects(): List<ProjectContext>
+  fun getInitialMessages(): List<AgentMessage>
+}

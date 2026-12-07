@@ -1,0 +1,139 @@
+package com.example.data.stub
+
+import com.example.domain.model.AgentMessage
+import com.example.domain.model.KeyCategory
+import com.example.domain.model.LlmConfig
+import com.example.domain.model.ProjectContext
+import com.example.domain.model.ProviderKeySlot
+import com.example.domain.repository.KeyVaultRepository
+import com.example.domain.repository.WorkspaceShellRepository
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Legacy Phase 0-2 stub kept for isolated test compatibility; runtime uses [com.example.data.security.SecureKeyVault].
+ * Contains zero hardcoded API keys.
+ */
+class Phase0KeyVaultStub : KeyVaultRepository {
+  private val llmConfig = MutableStateFlow(LlmConfig())
+  private val biometricEnabled = MutableStateFlow(false)
+  private val vaultUnlocked = MutableStateFlow(true)
+  private val slots =
+    MutableStateFlow(
+      listOf(
+        ProviderKeySlot(
+          id = "anthropic",
+          providerName = "Anthropic Claude",
+          alias = "byok_anthropic_api_key",
+          category = KeyCategory.LLM_PROVIDER,
+          storageBackend = "Android Keystore · AES256-GCM",
+          isConfigured = false,
+        ),
+        ProviderKeySlot(
+          id = "openai",
+          providerName = "OpenAI Responses",
+          alias = "byok_openai_api_key",
+          category = KeyCategory.LLM_PROVIDER,
+          storageBackend = "Android Keystore · AES256-GCM",
+          isConfigured = false,
+        ),
+        ProviderKeySlot(
+          id = "gemini",
+          providerName = "Google Gemini",
+          alias = "byok_gemini_api_key",
+          category = KeyCategory.LLM_PROVIDER,
+          storageBackend = "Android Keystore · AES256-GCM",
+          isConfigured = false,
+        ),
+        ProviderKeySlot(
+          id = "github",
+          providerName = "GitHub OAuth / PAT",
+          alias = "byok_github_pat",
+          category = KeyCategory.GIT_PROVIDER,
+          storageBackend = "EncryptedSharedPreferences",
+          isConfigured = false,
+        ),
+        ProviderKeySlot(
+          id = "sandbox",
+          providerName = "Remote Sandbox Token",
+          alias = "byok_sandbox_wss_bearer",
+          category = KeyCategory.SANDBOX_AUTH,
+          storageBackend = "Android Keystore · AES256-GCM",
+          isConfigured = false,
+        ),
+      )
+    )
+
+  override fun observeKeySlots(): Flow<List<ProviderKeySlot>> = slots.asStateFlow()
+
+  override fun observeLlmConfig(): StateFlow<LlmConfig> = llmConfig.asStateFlow()
+
+  override fun observeBiometricLockEnabled(): StateFlow<Boolean> = biometricEnabled.asStateFlow()
+
+  override fun observeIsVaultUnlocked(): StateFlow<Boolean> = vaultUnlocked.asStateFlow()
+
+  override suspend fun storeKey(alias: String, secretChars: CharArray): Result<Unit> {
+    secretChars.fill('\u0000')
+    return Result.failure(UnsupportedOperationException("Use SecureKeyVault"))
+  }
+
+  override suspend fun revokeKey(alias: String): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Use SecureKeyVault"))
+
+  override suspend fun readSecret(alias: String): String? = null
+
+  override suspend fun getMaskedPreview(alias: String): String? = null
+
+  override suspend fun updateLlmConfig(config: LlmConfig): Result<Unit> {
+    llmConfig.value = config
+    return Result.success(Unit)
+  }
+
+  override suspend fun setBiometricLockEnabled(enabled: Boolean) {
+    biometricEnabled.value = enabled
+  }
+
+  override fun setVaultUnlocked(unlocked: Boolean) {
+    vaultUnlocked.value = unlocked
+  }
+}
+
+class Phase0WorkspaceShellStub : WorkspaceShellRepository {
+  override fun getAvailableProjects(): List<ProjectContext> =
+    listOf(
+      ProjectContext(
+        id = "proj-api",
+        name = "edge-gateway-ts",
+        branch = "feat/jwt-rotation",
+        sandboxImage = "node:22-alpine · isolated",
+        remotePath = "/workspace/edge-gateway-ts",
+      ),
+      ProjectContext(
+        id = "proj-cli",
+        name = "rust-sandbox-daemon",
+        branch = "main",
+        sandboxImage = "rust:1.83-slim · isolated",
+        remotePath = "/workspace/rust-sandbox-daemon",
+      ),
+      ProjectContext(
+        id = "proj-k8s",
+        name = "infra-manifests",
+        branch = "chore/network-policy",
+        sandboxImage = "python:3.12-alpine · isolated",
+        remotePath = "/workspace/infra-manifests",
+      ),
+    )
+
+  override fun getInitialMessages(): List<AgentMessage> =
+    listOf(
+      AgentMessage(
+        id = "welcome-1",
+        isAgent = true,
+        timestamp = "READY",
+        body =
+          "ShellPilot Phase 2 online: scoped file engine, WebSocket/Simulated sandbox bridge, and conflated market stream telemetry are active.",
+      )
+    )
+}

@@ -1,0 +1,1111 @@
+package com.example.presentation.shell
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.auth.GitHubAuthManager
+import com.example.data.git.GitHubRepositoryClient
+import com.example.data.llm.LiveAgentLlmClient
+import com.example.data.local.LocalWorkspaceFileRepository
+import com.example.data.local.PersistentWorkspaceRepository
+import com.example.data.local.db.ShellPilotDatabase
+import com.example.data.local.prefs.UserPreferencesRepository
+import com.example.data.market.MarketStreamEngine
+import com.example.data.sandbox.SandboxTerminalClient
+import com.example.data.security.SecureKeyVault
+import com.example.domain.agent.AgentOrchestrator
+import com.example.domain.agent.FileToolExecutor
+import com.example.domain.model.AgentLoopState
+import com.example.domain.model.AgentMessage
+import com.example.domain.model.AgentToolCall
+import com.example.domain.model.GitHubAuthState
+import com.example.domain.model.GitSyncAction
+import com.example.domain.model.MarketStreamMode
+import com.example.domain.model.ProjectContext
+import com.example.domain.model.ThemeMode
+import com.example.domain.model.WorkspaceFilePreview
+import com.example.domain.repository.AgentLlmClient
+import com.example.domain.repository.GitHubAuthPort
+import com.example.domain.repository.GitSyncPort
+import com.example.domain.repository.KeyVaultRepository
+import com.example.domain.repository.MarketStreamSource
+import com.example.domain.repository.SandboxTransport
+import com.example.domain.repository.WorkspaceFileRepository
+import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModel(
+  application: Application,
+  private val keyVaultRepository: KeyVaultRepository,
+  private val sandboxTransport: SandboxTransport,
+  private val marketStreamSource: MarketStreamSource,
+  private val fileRepository: WorkspaceFileRepository,
+  private val orchestrator: AgentOrchestrator,
+  private val gitHubAuthPort: GitHubAuthPort,
+  private val gitSyncPort: GitSyncPort,
+  private val workspaceRepository: PersistentWorkspaceRepository,
+  private val userPreferencesRepository: UserPreferencesRepository,
+  private val llmClient: AgentLlmClient,
+) : AndroidViewModel(application) {
+
+  constructor(application: Application) : this(
+    application = application,
+    deps = DefaultDependencies(application),
+  )
+
+  private class DefaultDependencies(application: Application) {
+    val database = ShellPilotDatabase.getInstance(application)
+    val workspaceDao = database.workspaceDao()
+    val keyVault: KeyVaultRepository = SecureKeyVault(application)
+    val fileRepository: WorkspaceFileRepository =
+      LocalWorkspaceFileRepository(File(application.filesDir, "workspaces"))
+    val gitClient =
+      GitHubRepositoryClient(
+        keyVault = keyVault,
+        fileRepository = fileRepository,
+        workspaceDao = workspaceDao,
+      )
+    val gitAuthManager = GitHubAuthManager(application, keyVault, gitClient)
+    val sandboxTransport: SandboxTransport = SandboxTerminalClient(fileRepository)
+    val marketStreamSource: MarketStreamSource = MarketStreamEngine()
+    val llmClient: AgentLlmClient = LiveAgentLlmClient(keyVault, fileRepository)
+    val workspaceRepository = PersistentWorkspaceRepository(workspaceDao, fileRepository)
+    val userPreferencesRepository = UserPreferencesRepository.create(application)
+    val orchestrator =
+      AgentOrchestrator(
+        fileRepository = fileRepository,
+        toolExecutor =
+          FileToolExecutor(
+            fileRepository = fileRepository,
+            sandboxTransport = sandboxTransport,
+            marketStreamSource = marketStreamSource,
+            gitSyncPort = gitClient,
+          ),
+        initialMessages = workspaceRepository.getInitialMessages(),
+        llmClient = llmClient,
+        sandboxTransport = sandboxTransport,
+      )
+  }
+
+  private constructor(application: Application, deps: DefaultDependencies) : this(
+    application = application,
+    keyVaultRepository = deps.keyVault,
+    sandboxTransport = deps.sandboxTransport,
+    marketStreamSource = deps.marketStreamSource,
+    fileRepository = deps.fileRepository,
+    orchestrator = deps.orchestrator,
+    gitHubAuthPort = deps.gitAuthManager,
+    gitSyncPort = deps.gitClient,
+    workspaceRepository = deps.workspaceRepository,
+    userPreferencesRepository = deps.userPreferencesRepository,
+    llmClient = deps.llmClient,
+  )
+
+  private val initialProjects = workspaceRepository.getAvailableProjects()
+  private val activeProjectIdFlow = MutableStateFlow(initialProjects.first().id)
+
+  @Volatile private var loadedMessagesProjectId: String? = null
+  @Volatile private var hasUserModifiedTheme: Boolean = false
+  @Volatile private var hasUserModifiedTelemetry: Boolean = false
+  @Volatile private var hasUserSelectedProject: Boolean = false
+  private val startupReady = CompletableDeferred<Unit>()
+  private val persistMessagesMutex = Mutex()
+
+  private val _uiState =
+    MutableStateFlow(
+      MainUiState(
+        activeProject = initialProjects.first(),
+        projects = initialProjects,
+        messages = workspaceRepository.getInitialMessages(),
+      )
+    )
+  val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+  init {
+    viewModelScope.launch {
+      try {
+        val seededProjects = workspaceRepository.ensureSeeded()
+        val prefs = userPreferencesRepository.preferencesFlow.first()
+        val targetProject =
+          seededProjects.firstOrNull { it.id == prefs.activeProjectId } ?: seededProjects.first()
+
+        if (!hasUserSelectedProject) {
+          fileRepository.ensureProjectInitialized(targetProject.id)
+          val savedMessages = workspaceRepository.loadMessages(targetProject.id, targetProject.name)
+
+          loadedMessagesProjectId = null
+          orchestrator.replaceMessages(savedMessages)
+          loadedMessagesProjectId = targetProject.id
+          activeProjectIdFlow.value = targetProject.id
+
+          _uiState.update { current ->
+            current.copy(
+              themeMode = if (hasUserModifiedTheme) current.themeMode else prefs.themeMode,
+              sandboxEndpointUrl =
+                current.sandboxEndpointUrl.ifBlank { prefs.sandboxWssUrl },
+              isMarketTelemetryEnabled =
+                if (hasUserModifiedTelemetry) current.isMarketTelemetryEnabled
+                else prefs.isMarketTelemetryEnabled,
+              projects = seededProjects,
+              activeProject = targetProject,
+            )
+          }
+          refreshGitStatusInternal(targetProject.id)
+        } else {
+          _uiState.update { current ->
+            current.copy(
+              themeMode = if (hasUserModifiedTheme) current.themeMode else prefs.themeMode,
+              sandboxEndpointUrl =
+                current.sandboxEndpointUrl.ifBlank { prefs.sandboxWssUrl },
+              isMarketTelemetryEnabled =
+                if (hasUserModifiedTelemetry) current.isMarketTelemetryEnabled
+                else prefs.isMarketTelemetryEnabled,
+            )
+          }
+        }
+
+        if (_uiState.value.isMarketTelemetryEnabled) {
+          marketStreamSource.startReplayStream()
+        } else {
+          marketStreamSource.pauseStream()
+        }
+      } finally {
+        startupReady.complete(Unit)
+      }
+    }
+
+    workspaceRepository
+      .observeProjects()
+      .onEach { persistedProjects ->
+        if (persistedProjects.isEmpty()) return@onEach
+        _uiState.update { state ->
+          val updatedActive =
+            persistedProjects.firstOrNull { it.id == state.activeProject.id }
+              ?: persistedProjects.first()
+          state.copy(
+            projects = persistedProjects,
+            activeProject = updatedActive,
+          )
+        }
+      }
+      .launchIn(viewModelScope)
+
+    activeProjectIdFlow
+      .flatMapLatest { projectId -> fileRepository.observeFileTree(projectId) }
+      .onEach { nodes ->
+        _uiState.update { state ->
+          val currentExpanded = state.expandedDirectories
+          val autoExpanded =
+            if (currentExpanded.isEmpty()) {
+              nodes.filter { it.isDirectory && it.isExpanded }.map { it.path }.toSet()
+            } else {
+              currentExpanded
+            }
+          state.copy(
+            fileNodes = nodes,
+            expandedDirectories = autoExpanded,
+          )
+        }
+        refreshGitStatusInternal(activeProjectIdFlow.value)
+      }
+      .launchIn(viewModelScope)
+
+    orchestrator.loopState
+      .onEach { loopState ->
+        _uiState.update { state ->
+          val autoOpenSheet =
+            if (loopState is AgentLoopState.AwaitingApproval) loopState.toolCall
+            else state.selectedToolForApproval
+          state.copy(
+            loopState = loopState,
+            selectedToolForApproval = autoOpenSheet,
+          )
+        }
+        if (loopState is AgentLoopState.Completed ||
+          (loopState is AgentLoopState.Observing && loopState.toolName == "git_sync")
+        ) {
+          refreshGitStatusInternal(activeProjectIdFlow.value)
+        }
+      }
+      .launchIn(viewModelScope)
+
+    orchestrator.messages
+      .onEach { msgs ->
+        _uiState.update { it.copy(messages = msgs) }
+        val targetProjectId = loadedMessagesProjectId
+        if (targetProjectId != null && targetProjectId == activeProjectIdFlow.value) {
+          viewModelScope.launch {
+            persistMessagesMutex.withLock {
+              workspaceRepository.saveMessages(targetProjectId, msgs)
+            }
+          }
+        }
+      }
+      .launchIn(viewModelScope)
+
+    keyVaultRepository
+      .observeKeySlots()
+      .onEach { slots -> _uiState.update { it.copy(keySlots = slots) } }
+      .launchIn(viewModelScope)
+
+    keyVaultRepository
+      .observeLlmConfig()
+      .onEach { config -> _uiState.update { it.copy(llmConfig = config) } }
+      .launchIn(viewModelScope)
+
+    keyVaultRepository
+      .observeBiometricLockEnabled()
+      .onEach { enabled -> _uiState.update { it.copy(isBiometricLockEnabled = enabled) } }
+      .launchIn(viewModelScope)
+
+    keyVaultRepository
+      .observeIsVaultUnlocked()
+      .onEach { unlocked -> _uiState.update { it.copy(isVaultUnlocked = unlocked) } }
+      .launchIn(viewModelScope)
+
+    gitHubAuthPort.authState
+      .onEach { authState ->
+        _uiState.update { it.copy(gitHubAuthState = authState) }
+        if (authState is GitHubAuthState.Connected && _uiState.value.gitHubRepos.isEmpty()) {
+          refreshGitHubReposInternal()
+        }
+      }
+      .launchIn(viewModelScope)
+
+    sandboxTransport
+      .observeConnectionState()
+      .onEach { connState -> _uiState.update { it.copy(sandboxConnectionState = connState) } }
+      .launchIn(viewModelScope)
+
+    sandboxTransport
+      .observeTerminalStream()
+      .onEach { lines -> _uiState.update { it.copy(terminalLines = lines) } }
+      .launchIn(viewModelScope)
+
+    sandboxTransport
+      .observeLastExitCode()
+      .onEach { code -> _uiState.update { it.copy(lastExitCode = code) } }
+      .launchIn(viewModelScope)
+
+    sandboxTransport
+      .observeCommandHistory()
+      .onEach { hist -> _uiState.update { it.copy(commandHistory = hist) } }
+      .launchIn(viewModelScope)
+
+    sandboxTransport
+      .observeIsCommandRunning()
+      .onEach { running -> _uiState.update { it.copy(isTerminalCommandRunning = running) } }
+      .launchIn(viewModelScope)
+
+    marketStreamSource.telemetry
+      .onEach { snapshot -> _uiState.update { it.copy(marketTelemetry = snapshot) } }
+      .launchIn(viewModelScope)
+  }
+
+  fun onEvent(event: MainUiEvent) {
+    when (event) {
+      is MainUiEvent.ToggleTheme -> {
+        hasUserModifiedTheme = true
+        val nextMode = if (event.currentlyDark) ThemeMode.LIGHT else ThemeMode.DARK
+        _uiState.update { it.copy(themeMode = nextMode) }
+        viewModelScope.launch { userPreferencesRepository.setThemeMode(nextMode) }
+      }
+
+      is MainUiEvent.SelectTab -> {
+        _uiState.update { it.copy(activeTab = event.tab) }
+      }
+
+      is MainUiEvent.SetProjectSwitcherOpen -> {
+        _uiState.update { it.copy(isProjectSwitcherOpen = event.open) }
+      }
+
+      is MainUiEvent.SelectProject -> {
+        hasUserSelectedProject = true
+        switchToProject(event.project)
+      }
+
+      is MainUiEvent.CreateProject -> {
+        hasUserSelectedProject = true
+        viewModelScope.launch {
+          startupReady.await()
+          workspaceRepository
+            .createProject(event.name, event.branch, event.sandboxImage)
+            .onSuccess { created -> switchToProject(created) }
+            .onFailure { err ->
+              _uiState.update { it.copy(fileActionError = err.message) }
+            }
+        }
+      }
+
+      is MainUiEvent.RenameProject -> {
+        viewModelScope.launch {
+          startupReady.await()
+          workspaceRepository
+            .renameProject(event.projectId, event.newName)
+            .onFailure { err ->
+              _uiState.update { it.copy(fileActionError = err.message) }
+            }
+        }
+      }
+
+      is MainUiEvent.DeleteProject -> {
+        val currentActiveId = _uiState.value.activeProject.id
+        viewModelScope.launch {
+          startupReady.await()
+          workspaceRepository
+            .deleteProject(event.projectId)
+            .onSuccess {
+              if (event.projectId == currentActiveId) {
+                val fallback = workspaceRepository.observeProjects().first().firstOrNull()
+                if (fallback != null) {
+                  switchToProject(fallback)
+                }
+              }
+            }
+            .onFailure { err ->
+              _uiState.update { it.copy(fileActionError = err.message) }
+            }
+        }
+      }
+
+      is MainUiEvent.ClearConversation -> {
+        viewModelScope.launch {
+          startupReady.await()
+          val project = _uiState.value.activeProject
+          val fresh =
+            persistMessagesMutex.withLock {
+              workspaceRepository.clearMessages(project.id, project.name)
+            }
+          loadedMessagesProjectId = null
+          orchestrator.replaceMessages(fresh)
+          loadedMessagesProjectId = project.id
+        }
+      }
+
+      is MainUiEvent.SubmitAgentPrompt -> {
+        orchestrator.startTask(_uiState.value.activeProject, event.prompt)
+      }
+
+      is MainUiEvent.AbortAgent -> {
+        orchestrator.abort()
+        _uiState.update { it.copy(selectedToolForApproval = null) }
+      }
+
+      is MainUiEvent.OpenToolApproval -> {
+        _uiState.update { it.copy(selectedToolForApproval = event.toolCall) }
+      }
+
+      is MainUiEvent.SubmitHitlDecision -> {
+        _uiState.update { it.copy(selectedToolForApproval = null) }
+        orchestrator.submitApprovalDecision(event.toolCallId, event.decision)
+      }
+
+      is MainUiEvent.ToggleDirectory -> {
+        _uiState.update { state ->
+          val next =
+            if (event.path in state.expandedDirectories) {
+              state.expandedDirectories - event.path
+            } else {
+              state.expandedDirectories + event.path
+            }
+          state.copy(expandedDirectories = next)
+        }
+      }
+
+      is MainUiEvent.OpenFilePreview -> {
+        val projectId = _uiState.value.activeProject.id
+        viewModelScope.launch {
+          fileRepository
+            .readFile(projectId, event.node.path)
+            .onSuccess { content ->
+              _uiState.update {
+                it.copy(
+                  selectedFilePreview =
+                    WorkspaceFilePreview(
+                      path = event.node.path,
+                      content = content,
+                      byteCount = content.length,
+                    ),
+                  fileActionError = null,
+                )
+              }
+            }
+            .onFailure { error ->
+              _uiState.update { it.copy(fileActionError = error.message) }
+            }
+        }
+      }
+
+      is MainUiEvent.CloseFilePreview -> {
+        _uiState.update { it.copy(selectedFilePreview = null) }
+      }
+
+      is MainUiEvent.CreateWorkspaceFile -> {
+        saveFileInternal(event.relativePath, event.content)
+      }
+
+      is MainUiEvent.SaveWorkspaceFile -> {
+        saveFileInternal(event.relativePath, event.content)
+      }
+
+      is MainUiEvent.CreateWorkspaceDir -> {
+        val projectId = _uiState.value.activeProject.id
+        viewModelScope.launch {
+          fileRepository
+            .createDir(projectId, event.relativePath)
+            .onSuccess {
+              _uiState.update { state ->
+                state.copy(
+                  fileActionError = null,
+                  expandedDirectories = state.expandedDirectories + event.relativePath,
+                )
+              }
+            }
+            .onFailure { error ->
+              _uiState.update { it.copy(fileActionError = error.message) }
+            }
+        }
+      }
+
+      is MainUiEvent.DeleteWorkspaceFile -> {
+        val projectId = _uiState.value.activeProject.id
+        viewModelScope.launch {
+          fileRepository
+            .deleteFile(projectId, event.relativePath)
+            .onSuccess {
+              _uiState.update { state ->
+                val clearedPreview =
+                  if (state.selectedFilePreview?.path == event.relativePath) null
+                  else state.selectedFilePreview
+                state.copy(
+                  selectedFilePreview = clearedPreview,
+                  fileActionError = null,
+                )
+              }
+              refreshGitStatusInternal(projectId)
+            }
+            .onFailure { error ->
+              _uiState.update { it.copy(fileActionError = error.message) }
+            }
+        }
+      }
+
+      is MainUiEvent.ClearFileActionError -> {
+        _uiState.update { it.copy(fileActionError = null) }
+      }
+
+      is MainUiEvent.RunTerminalCommand -> {
+        val project = _uiState.value.activeProject
+        viewModelScope.launch {
+          sandboxTransport.executeCommand(project.id, event.command, project.remotePath)
+        }
+      }
+
+      is MainUiEvent.SendTerminalInterrupt -> {
+        viewModelScope.launch { sandboxTransport.sendInterrupt() }
+      }
+
+      is MainUiEvent.ClearTerminal -> {
+        sandboxTransport.clearTerminal()
+      }
+
+      is MainUiEvent.SetSandboxConfigOpen -> {
+        _uiState.update { it.copy(isSandboxConfigOpen = event.open) }
+      }
+
+      is MainUiEvent.ConnectRemoteSandbox -> {
+        val project = _uiState.value.activeProject
+        val cleanUrl = event.endpointWss.trim()
+        _uiState.update {
+          it.copy(isSandboxConfigOpen = false, sandboxEndpointUrl = cleanUrl)
+        }
+        viewModelScope.launch {
+          sandboxTransport.disconnect()
+          userPreferencesRepository.setSandboxWssUrl(cleanUrl)
+          val providedToken = event.sessionToken.trim()
+          val resolvedToken =
+            if (providedToken.isNotEmpty()) {
+              keyVaultRepository.storeKey(SecureKeyVault.ALIAS_SANDBOX_WSS, providedToken.toCharArray())
+              providedToken
+            } else {
+              keyVaultRepository.readSecret(SecureKeyVault.ALIAS_SANDBOX_WSS).orEmpty()
+            }
+          sandboxTransport
+            .connectRemote(cleanUrl, resolvedToken, project.id)
+            .onFailure { err ->
+              _uiState.update { it.copy(vaultStatusMessage = err.message) }
+            }
+        }
+      }
+
+      is MainUiEvent.SwitchToSimulatedSandbox -> {
+        val project = _uiState.value.activeProject
+        _uiState.update { it.copy(isSandboxConfigOpen = false) }
+        viewModelScope.launch { sandboxTransport.enableSimulatedMode(project.id) }
+      }
+
+      is MainUiEvent.DisconnectSandbox -> {
+        _uiState.update { it.copy(isSandboxConfigOpen = false) }
+        viewModelScope.launch { sandboxTransport.disconnect() }
+      }
+
+      is MainUiEvent.SetMarketTelemetryEnabled -> {
+        hasUserModifiedTelemetry = true
+        _uiState.update {
+          it.copy(
+            isMarketTelemetryEnabled = event.enabled,
+            isMarketSheetOpen = if (!event.enabled) false else it.isMarketSheetOpen,
+          )
+        }
+        if (event.enabled) {
+          if (marketStreamSource.telemetry.value.mode == MarketStreamMode.PAUSED) {
+            marketStreamSource.startReplayStream()
+          }
+        } else {
+          marketStreamSource.pauseStream()
+        }
+        viewModelScope.launch {
+          userPreferencesRepository.setMarketTelemetryEnabled(event.enabled)
+        }
+      }
+
+      is MainUiEvent.SetMarketSheetOpen -> {
+        _uiState.update { it.copy(isMarketSheetOpen = event.open) }
+      }
+
+      is MainUiEvent.StartMarketReplay -> {
+        marketStreamSource.startReplayStream()
+      }
+
+      is MainUiEvent.PauseMarketStream -> {
+        marketStreamSource.pauseStream()
+      }
+
+      is MainUiEvent.InjectMarketBurst -> {
+        marketStreamSource.injectBurst(event.count)
+      }
+
+      is MainUiEvent.SelectKeySlot -> {
+        _uiState.update { it.copy(selectedKeySlot = event.slot) }
+      }
+
+      is MainUiEvent.StoreByokKey -> {
+        viewModelScope.launch {
+          val chars = event.secret.toCharArray()
+          keyVaultRepository
+            .storeKey(event.alias, chars)
+            .onSuccess {
+              _uiState.update {
+                it.copy(
+                  selectedKeySlot = null,
+                  vaultStatusMessage = "Encrypted and bound '${event.alias}' in Android Keystore.",
+                )
+              }
+              if (event.alias == SecureKeyVault.ALIAS_GITHUB_PAT) {
+                gitHubAuthPort.refreshSession()
+              }
+            }
+            .onFailure { err ->
+              _uiState.update { it.copy(vaultStatusMessage = err.message ?: "Failed to store key.") }
+            }
+        }
+      }
+
+      is MainUiEvent.RevokeByokKey -> {
+        viewModelScope.launch {
+          keyVaultRepository
+            .revokeKey(event.alias)
+            .onSuccess {
+              _uiState.update {
+                it.copy(
+                  selectedKeySlot = null,
+                  vaultStatusMessage = "Revoked secret '${event.alias}' from Keystore vault.",
+                )
+              }
+              if (event.alias == SecureKeyVault.ALIAS_GITHUB_PAT) {
+                gitHubAuthPort.signOut()
+                _uiState.update { it.copy(gitHubRepos = emptyList()) }
+              }
+            }
+            .onFailure { err ->
+              _uiState.update { it.copy(vaultStatusMessage = err.message ?: "Failed to revoke key.") }
+            }
+        }
+      }
+
+      is MainUiEvent.UpdateLlmConfig -> {
+        viewModelScope.launch {
+          keyVaultRepository
+            .updateLlmConfig(event.config)
+            .onSuccess {
+              _uiState.update {
+                it.copy(
+                  vaultStatusMessage =
+                    "Active LLM set to ${event.config.activeProvider.displayName} (${event.config.modelId.ifBlank { event.config.activeProvider.defaultModel }}).",
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(vaultStatusMessage = err.message ?: "Invalid LLM endpoint configuration.")
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.TestLlmConnection -> {
+        if (_uiState.value.isTestingLlmConnection) return
+        _uiState.update {
+          it.copy(isTestingLlmConnection = true, vaultStatusMessage = "Testing LLM endpoint...")
+        }
+        viewModelScope.launch {
+          llmClient
+            .testConnection()
+            .onSuccess { summary ->
+              _uiState.update {
+                it.copy(isTestingLlmConnection = false, vaultStatusMessage = summary)
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  isTestingLlmConnection = false,
+                  vaultStatusMessage = "LLM connection check failed: ${err.message ?: "Network error"}",
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.SetBiometricLockEnabled -> {
+        viewModelScope.launch {
+          keyVaultRepository.setBiometricLockEnabled(event.enabled)
+        }
+      }
+
+      is MainUiEvent.SetVaultUnlocked -> {
+        keyVaultRepository.setVaultUnlocked(event.unlocked)
+      }
+
+      is MainUiEvent.SetVaultStatusMessage -> {
+        _uiState.update { it.copy(vaultStatusMessage = event.message) }
+      }
+
+      is MainUiEvent.SignInWithGitHub -> {
+        (gitHubAuthPort as? GitHubAuthManager)?.signInWithGitHub(event.activity)
+      }
+
+      is MainUiEvent.SignOutGitHub -> {
+        viewModelScope.launch {
+          gitHubAuthPort.signOut()
+          _uiState.update {
+            it.copy(
+              gitHubRepos = emptyList(),
+              vaultStatusMessage = "Signed out of GitHub and revoked OAuth token.",
+            )
+          }
+        }
+      }
+
+      is MainUiEvent.RefreshGitHubRepos -> {
+        viewModelScope.launch { refreshGitHubReposInternal() }
+      }
+
+      is MainUiEvent.SetGitRepoSheetOpen -> {
+        _uiState.update { it.copy(isGitRepoSheetOpen = event.open) }
+        if (event.open && _uiState.value.gitHubRepos.isEmpty()) {
+          viewModelScope.launch { refreshGitHubReposInternal() }
+        }
+      }
+
+      is MainUiEvent.PullGitHubRepo -> {
+        val projectId = _uiState.value.activeProject.id
+        _uiState.update {
+          it.copy(
+            isGitRepoSheetOpen = false,
+            gitSyncState = it.gitSyncState.copy(isSyncing = true),
+          )
+        }
+        viewModelScope.launch {
+          gitSyncPort
+            .pullRepositoryIntoWorkspace(projectId, event.repoFullName, event.branch)
+            .onSuccess { fileCount ->
+              refreshGitStatusInternal(projectId)
+              _uiState.update {
+                it.copy(
+                  gitSyncState = it.gitSyncState.copy(isSyncing = false),
+                  vaultStatusMessage = "Pulled $fileCount files from ${event.repoFullName}@${event.branch}.",
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  gitSyncState = it.gitSyncState.copy(isSyncing = false),
+                  vaultStatusMessage = "GitHub pull failed: ${err.message}",
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.RefreshGitStatus -> {
+        viewModelScope.launch { refreshGitStatusInternal(_uiState.value.activeProject.id) }
+      }
+
+      is MainUiEvent.RequestGitPushApproval -> {
+        val state = _uiState.value
+        val boundRepo = state.gitSyncState.boundRepoFullName
+        if (boundRepo.isNullOrBlank()) {
+          _uiState.update {
+            it.copy(vaultStatusMessage = "Pull/bind a GitHub repository before pushing changes.")
+          }
+          return
+        }
+        val changed = (state.gitSyncState.modifiedFiles + state.gitSyncState.addedFiles).distinct()
+        val gitPushCall =
+          AgentToolCall.GitSync(
+            id = "git-push-${System.currentTimeMillis()}",
+            action = GitSyncAction.PUSH,
+            repoFullName = boundRepo,
+            branch = state.gitSyncState.branch,
+            commitMessage = event.commitMessage.ifBlank { "Update ${state.activeProject.name} via ShellPilot" },
+            changedFiles = changed,
+            diffSummary = "${changed.size} file(s) staged for commit & push to $boundRepo@${state.gitSyncState.branch}",
+          )
+        orchestrator.requestHitlToolExecution(state.activeProject, gitPushCall)
+      }
+
+      is MainUiEvent.SetBranchPrSheetOpen -> {
+        _uiState.update { it.copy(isBranchPrSheetOpen = event.open) }
+        if (event.open && _uiState.value.gitSyncState.boundRepoFullName != null) {
+          viewModelScope.launch { refreshBranchesAndPullsInternal() }
+        }
+      }
+
+      is MainUiEvent.RefreshBranchesAndPulls -> {
+        viewModelScope.launch { refreshBranchesAndPullsInternal() }
+      }
+
+      is MainUiEvent.CreateGitBranch -> {
+        viewModelScope.launch {
+          val repo = _uiState.value.gitSyncState.boundRepoFullName
+          if (repo.isNullOrBlank()) {
+            _uiState.update { it.copy(vaultStatusMessage = "No GitHub repository bound.") }
+            return@launch
+          }
+          _uiState.update { it.copy(gitSyncState = it.gitSyncState.copy(isLoadingBranches = true)) }
+          gitSyncPort.createBranch(repo, event.newBranchName, event.sourceBranch)
+            .onSuccess { branch ->
+              _uiState.update { it.copy(vaultStatusMessage = "Branch '${branch.name}' created.") }
+              refreshBranchesAndPullsInternal()
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  gitSyncState = it.gitSyncState.copy(isLoadingBranches = false),
+                  vaultStatusMessage = "Create branch failed: ${err.message}",
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.SwitchGitBranch -> {
+        val projectId = _uiState.value.activeProject.id
+        val repo = _uiState.value.gitSyncState.boundRepoFullName
+        if (repo.isNullOrBlank()) {
+          _uiState.update { it.copy(vaultStatusMessage = "No GitHub repository bound.") }
+          return
+        }
+        _uiState.update { it.copy(gitSyncState = it.gitSyncState.copy(isSyncing = true)) }
+        viewModelScope.launch {
+          gitSyncPort.pullRepositoryIntoWorkspace(projectId, repo, event.targetBranch)
+            .onSuccess { fileCount ->
+              _uiState.update { current ->
+                current.copy(
+                  activeProject = current.activeProject.copy(branch = event.targetBranch),
+                  gitSyncState = current.gitSyncState.copy(
+                    isSyncing = false,
+                    branch = event.targetBranch,
+                  ),
+                  vaultStatusMessage = "Switched to branch '${event.targetBranch}' ($fileCount files loaded).",
+                )
+              }
+              refreshGitStatusInternal(projectId)
+              refreshBranchesAndPullsInternal()
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  gitSyncState = it.gitSyncState.copy(isSyncing = false),
+                  vaultStatusMessage = "Switch branch failed: ${err.message}",
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.CreateGitPullRequest -> {
+        viewModelScope.launch {
+          val repo = _uiState.value.gitSyncState.boundRepoFullName
+          if (repo.isNullOrBlank()) {
+            _uiState.update { it.copy(vaultStatusMessage = "No GitHub repository bound.") }
+            return@launch
+          }
+          _uiState.update { it.copy(gitSyncState = it.gitSyncState.copy(isLoadingPulls = true)) }
+          gitSyncPort.createPullRequest(
+            repoFullName = repo,
+            title = event.title,
+            body = event.body,
+            headBranch = event.headBranch,
+            baseBranch = event.baseBranch,
+            isDraft = event.isDraft,
+          )
+            .onSuccess { pr ->
+              _uiState.update {
+                it.copy(
+                  vaultStatusMessage = "Opened Pull Request #${pr.number}: ${pr.title}",
+                  lastAiPrDraft = null,
+                )
+              }
+              refreshBranchesAndPullsInternal()
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  gitSyncState = it.gitSyncState.copy(isLoadingPulls = false),
+                  vaultStatusMessage = "Create PR failed: ${err.message}",
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.DraftPrWithAi -> {
+        viewModelScope.launch {
+          draftPrWithAiInternal(event.headBranch, event.baseBranch)
+        }
+      }
+    }
+  }
+
+  private fun switchToProject(project: ProjectContext) {
+    _uiState.update {
+      it.copy(
+        activeProject = project,
+        isProjectSwitcherOpen = false,
+        expandedDirectories = emptySet(),
+        selectedFilePreview = null,
+        fileActionError = null,
+      )
+    }
+    viewModelScope.launch {
+      startupReady.await()
+      userPreferencesRepository.setActiveProjectId(project.id)
+      fileRepository.ensureProjectInitialized(project.id)
+      val msgs = workspaceRepository.loadMessages(project.id, project.name)
+      loadedMessagesProjectId = null
+      orchestrator.replaceMessages(msgs)
+      loadedMessagesProjectId = project.id
+      activeProjectIdFlow.value = project.id
+      refreshGitStatusInternal(project.id)
+    }
+  }
+
+  private fun saveFileInternal(relativePath: String, content: String) {
+    val projectId = _uiState.value.activeProject.id
+    viewModelScope.launch {
+      fileRepository
+        .writeFile(projectId, relativePath, content)
+        .onSuccess {
+          _uiState.update {
+            it.copy(
+              fileActionError = null,
+              selectedFilePreview =
+                WorkspaceFilePreview(
+                  path = relativePath,
+                  content = content,
+                  byteCount = content.length,
+                ),
+            )
+          }
+          refreshGitStatusInternal(projectId)
+        }
+        .onFailure { error ->
+          _uiState.update { it.copy(fileActionError = error.message) }
+        }
+    }
+  }
+
+  private suspend fun refreshGitHubReposInternal() {
+    _uiState.update { it.copy(isLoadingRepos = true) }
+    gitSyncPort
+      .listRepositories()
+      .onSuccess { repos ->
+        _uiState.update { it.copy(gitHubRepos = repos, isLoadingRepos = false) }
+      }
+      .onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isLoadingRepos = false,
+            vaultStatusMessage = err.message ?: "Unable to fetch GitHub repositories.",
+          )
+        }
+      }
+  }
+
+  private suspend fun refreshGitStatusInternal(projectId: String) {
+    gitSyncPort.inspectWorkspaceStatus(projectId).onSuccess { status ->
+      _uiState.update { current ->
+        current.copy(
+          gitSyncState = status.copy(
+            branches = current.gitSyncState.branches,
+            pullRequests = current.gitSyncState.pullRequests,
+            isLoadingBranches = current.gitSyncState.isLoadingBranches,
+            isLoadingPulls = current.gitSyncState.isLoadingPulls,
+          )
+        )
+      }
+    }
+  }
+
+  private suspend fun refreshBranchesAndPullsInternal() {
+    val repo = _uiState.value.gitSyncState.boundRepoFullName ?: return
+    _uiState.update {
+      it.copy(
+        gitSyncState = it.gitSyncState.copy(
+          isLoadingBranches = true,
+          isLoadingPulls = true,
+        )
+      )
+    }
+    val branchesResult = gitSyncPort.listBranches(repo)
+    val pullsResult = gitSyncPort.listPullRequests(repo)
+
+    _uiState.update { current ->
+      current.copy(
+        gitSyncState = current.gitSyncState.copy(
+          branches = branchesResult.getOrDefault(current.gitSyncState.branches),
+          pullRequests = pullsResult.getOrDefault(current.gitSyncState.pullRequests),
+          isLoadingBranches = false,
+          isLoadingPulls = false,
+        ),
+        vaultStatusMessage =
+          if (branchesResult.isFailure) "Fetch branches: ${branchesResult.exceptionOrNull()?.message}"
+          else if (pullsResult.isFailure) "Fetch PRs: ${pullsResult.exceptionOrNull()?.message}"
+          else current.vaultStatusMessage,
+      )
+    }
+  }
+
+  private suspend fun draftPrWithAiInternal(headBranch: String, baseBranch: String) {
+    _uiState.update { it.copy(isDraftingPrWithAi = true) }
+    try {
+      val state = _uiState.value
+      val repoName = state.gitSyncState.boundRepoFullName ?: state.activeProject.name
+      val modified = (state.gitSyncState.modifiedFiles + state.gitSyncState.addedFiles).distinct()
+
+      val defaultTitle =
+        if (modified.isNotEmpty()) "feat: update ${modified.first().substringAfterLast('/')}"
+        else "feat: sync $headBranch into $baseBranch"
+
+      val fileSamples = StringBuilder()
+      for (file in modified.take(4)) {
+        val content = fileRepository.readFile(state.activeProject.id, file).getOrNull()
+        if (!content.isNullOrBlank()) {
+          fileSamples.appendLine("### File: $file")
+          fileSamples.appendLine("```")
+          fileSamples.appendLine(content.take(400))
+          fileSamples.appendLine("```")
+        }
+      }
+
+      val prompt =
+        """
+        Generate a GitHub PR Title and Description for merging '$headBranch' into '$baseBranch' in '$repoName'.
+        Modified files: ${modified.joinToString(", ")}
+        $fileSamples
+        Format your response exactly as:
+        TITLE: <one-line title>
+        DESCRIPTION:
+        ## Summary
+        - <bullet points>
+        ## Testing & Verification
+        - <bullet points>
+        """.trimIndent()
+
+      val result =
+        llmClient.planNextTurn(
+          project = state.activeProject,
+          conversation =
+            listOf(
+              AgentMessage(
+                id = "pr-ai-prompt-${System.currentTimeMillis()}",
+                isAgent = false,
+                timestamp = "NOW",
+                body = prompt,
+              )
+            ),
+          workspaceFiles = modified,
+        )
+
+      val text = result.getOrNull()?.assistantMessage.orEmpty()
+      val title =
+        if (text.contains("TITLE:")) {
+          text.substringAfter("TITLE:").substringBefore("DESCRIPTION:").trim().lines().firstOrNull()?.ifBlank { defaultTitle } ?: defaultTitle
+        } else {
+          defaultTitle
+        }
+      val body =
+        if (text.contains("DESCRIPTION:")) {
+          text.substringAfter("DESCRIPTION:").trim()
+        } else if (text.isNotBlank()) {
+          text
+        } else {
+          """
+          ## Summary
+          - Merged changes from `$headBranch` into `$baseBranch`.
+          - Changed files: ${modified.joinToString(", ")}
+
+          ## Testing & Verification
+          - Verified locally inside ShellPilot isolated sandbox environment.
+          """.trimIndent()
+        }
+
+      _uiState.update {
+        it.copy(
+          isDraftingPrWithAi = false,
+          lastAiPrDraft = title to body,
+          vaultStatusMessage = "AI draft ready for PR review.",
+        )
+      }
+    } catch (t: Throwable) {
+      _uiState.update {
+        it.copy(
+          isDraftingPrWithAi = false,
+          vaultStatusMessage = "AI draft failed: ${t.message}",
+        )
+      }
+    }
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    (marketStreamSource as? MarketStreamEngine)?.close()
+    (sandboxTransport as? SandboxTerminalClient)?.close()
+  }
+}

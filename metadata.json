@@ -1,0 +1,6 @@
+{
+  "name": "ShellPilot",
+  "description": "High-contrast autonomous mobile coding agent workspace with HITL tool approvals, BYOK security architecture, and remote sandbox terminal shell.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

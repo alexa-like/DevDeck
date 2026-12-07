@@ -1,0 +1,143 @@
+package com.example.presentation.shell
+
+import android.app.Activity
+import com.example.domain.agent.HitlDecision
+import com.example.domain.model.AgentLoopState
+import com.example.domain.model.AgentMessage
+import com.example.domain.model.AgentToolCall
+import com.example.domain.model.ApprovalStatus
+import com.example.domain.model.FileNode
+import com.example.domain.model.GitHubAuthState
+import com.example.domain.model.GitHubRepoSummary
+import com.example.domain.model.GitWorkspaceSyncState
+import com.example.domain.model.LlmConfig
+import com.example.domain.model.MarketTelemetrySnapshot
+import com.example.domain.model.ProjectContext
+import com.example.domain.model.ProviderKeySlot
+import com.example.domain.model.SandboxConnectionState
+import com.example.domain.model.TerminalLine
+import com.example.domain.model.ThemeMode
+import com.example.domain.model.WorkspaceFilePreview
+import com.example.domain.model.WorkspaceTab
+
+data class MainUiState(
+  val themeMode: ThemeMode = ThemeMode.SYSTEM,
+  val activeTab: WorkspaceTab = WorkspaceTab.AGENT,
+  val activeProject: ProjectContext,
+  val projects: List<ProjectContext>,
+  val loopState: AgentLoopState = AgentLoopState.Idle,
+  val messages: List<AgentMessage> = emptyList(),
+  val fileNodes: List<FileNode> = emptyList(),
+  val expandedDirectories: Set<String> = emptySet(),
+  val selectedFilePreview: WorkspaceFilePreview? = null,
+  val fileActionError: String? = null,
+  val terminalLines: List<TerminalLine> = emptyList(),
+  val sandboxConnectionState: SandboxConnectionState = SandboxConnectionState.SIMULATED,
+  val lastExitCode: Int? = null,
+  val commandHistory: List<String> = emptyList(),
+  val isTerminalCommandRunning: Boolean = false,
+  val marketTelemetry: MarketTelemetrySnapshot = MarketTelemetrySnapshot(),
+  val isMarketTelemetryEnabled: Boolean = false,
+  val sandboxEndpointUrl: String = "",
+  val keySlots: List<ProviderKeySlot> = emptyList(),
+  val llmConfig: LlmConfig = LlmConfig(),
+  val isTestingLlmConnection: Boolean = false,
+  val isBiometricLockEnabled: Boolean = false,
+  val isVaultUnlocked: Boolean = true,
+  val vaultStatusMessage: String? = null,
+  val gitHubAuthState: GitHubAuthState = GitHubAuthState.SignedOut,
+  val gitHubRepos: List<GitHubRepoSummary> = emptyList(),
+  val isLoadingRepos: Boolean = false,
+  val gitSyncState: GitWorkspaceSyncState = GitWorkspaceSyncState(),
+  val isGitRepoSheetOpen: Boolean = false,
+  val isBranchPrSheetOpen: Boolean = false,
+  val isDraftingPrWithAi: Boolean = false,
+  val lastAiPrDraft: Pair<String, String>? = null,
+  val isProjectSwitcherOpen: Boolean = false,
+  val isSandboxConfigOpen: Boolean = false,
+  val isMarketSheetOpen: Boolean = false,
+  val selectedToolForApproval: AgentToolCall? = null,
+  val selectedKeySlot: ProviderKeySlot? = null,
+) {
+  val isAgentRunning: Boolean
+    get() =
+      loopState is AgentLoopState.Thinking ||
+        loopState is AgentLoopState.AwaitingApproval ||
+        loopState is AgentLoopState.ExecutingTool ||
+        loopState is AgentLoopState.Observing
+
+  val pendingApprovalCount: Int
+    get() =
+      messages
+        .flatMap { it.toolCalls }
+        .count { it.requiresHitlApproval && it.approvalStatus == ApprovalStatus.PENDING_APPROVAL }
+
+  val isActiveLlmConfigured: Boolean
+    get() =
+      keySlots.firstOrNull { it.alias == llmConfig.activeProvider.slotAlias }?.isConfigured == true
+
+  val hasBoundSandboxToken: Boolean
+    get() = keySlots.firstOrNull { it.id == "sandbox" }?.isConfigured == true
+}
+
+sealed interface MainUiEvent {
+  data class ToggleTheme(val currentlyDark: Boolean) : MainUiEvent
+  data class SelectTab(val tab: WorkspaceTab) : MainUiEvent
+  data class SetProjectSwitcherOpen(val open: Boolean) : MainUiEvent
+  data class SelectProject(val project: ProjectContext) : MainUiEvent
+  data class CreateProject(val name: String, val branch: String, val sandboxImage: String) : MainUiEvent
+  data class RenameProject(val projectId: String, val newName: String) : MainUiEvent
+  data class DeleteProject(val projectId: String) : MainUiEvent
+  data object ClearConversation : MainUiEvent
+  data class SubmitAgentPrompt(val prompt: String) : MainUiEvent
+  data object AbortAgent : MainUiEvent
+  data class OpenToolApproval(val toolCall: AgentToolCall?) : MainUiEvent
+  data class SubmitHitlDecision(val toolCallId: String, val decision: HitlDecision) : MainUiEvent
+  data class ToggleDirectory(val path: String) : MainUiEvent
+  data class OpenFilePreview(val node: FileNode) : MainUiEvent
+  data object CloseFilePreview : MainUiEvent
+  data class CreateWorkspaceFile(val relativePath: String, val content: String) : MainUiEvent
+  data class SaveWorkspaceFile(val relativePath: String, val content: String) : MainUiEvent
+  data class CreateWorkspaceDir(val relativePath: String) : MainUiEvent
+  data class DeleteWorkspaceFile(val relativePath: String) : MainUiEvent
+  data object ClearFileActionError : MainUiEvent
+  data class RunTerminalCommand(val command: String) : MainUiEvent
+  data object SendTerminalInterrupt : MainUiEvent
+  data object ClearTerminal : MainUiEvent
+  data class SetSandboxConfigOpen(val open: Boolean) : MainUiEvent
+  data class ConnectRemoteSandbox(val endpointWss: String, val sessionToken: String) : MainUiEvent
+  data object SwitchToSimulatedSandbox : MainUiEvent
+  data object DisconnectSandbox : MainUiEvent
+  data class SetMarketTelemetryEnabled(val enabled: Boolean) : MainUiEvent
+  data class SetMarketSheetOpen(val open: Boolean) : MainUiEvent
+  data object StartMarketReplay : MainUiEvent
+  data object PauseMarketStream : MainUiEvent
+  data class InjectMarketBurst(val count: Int = 500) : MainUiEvent
+  data class SelectKeySlot(val slot: ProviderKeySlot?) : MainUiEvent
+  data class StoreByokKey(val alias: String, val secret: String) : MainUiEvent
+  data class RevokeByokKey(val alias: String) : MainUiEvent
+  data class UpdateLlmConfig(val config: LlmConfig) : MainUiEvent
+  data object TestLlmConnection : MainUiEvent
+  data class SetBiometricLockEnabled(val enabled: Boolean) : MainUiEvent
+  data class SetVaultUnlocked(val unlocked: Boolean) : MainUiEvent
+  data class SetVaultStatusMessage(val message: String?) : MainUiEvent
+  data class SignInWithGitHub(val activity: Activity) : MainUiEvent
+  data object SignOutGitHub : MainUiEvent
+  data object RefreshGitHubRepos : MainUiEvent
+  data class SetGitRepoSheetOpen(val open: Boolean) : MainUiEvent
+  data class PullGitHubRepo(val repoFullName: String, val branch: String) : MainUiEvent
+  data object RefreshGitStatus : MainUiEvent
+  data class RequestGitPushApproval(val commitMessage: String) : MainUiEvent
+  data class SetBranchPrSheetOpen(val open: Boolean) : MainUiEvent
+  data object RefreshBranchesAndPulls : MainUiEvent
+  data class CreateGitBranch(val newBranchName: String, val sourceBranch: String) : MainUiEvent
+  data class SwitchGitBranch(val targetBranch: String) : MainUiEvent
+  data class CreateGitPullRequest(
+    val title: String,
+    val body: String,
+    val headBranch: String,
+    val baseBranch: String,
+    val isDraft: Boolean = false,
+  ) : MainUiEvent
+  data class DraftPrWithAi(val headBranch: String, val baseBranch: String) : MainUiEvent
+}

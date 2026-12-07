@@ -1,0 +1,657 @@
+package com.example.presentation.shell.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.domain.model.AgentLoopState
+import com.example.domain.model.AgentMessage
+import com.example.domain.model.AgentToolCall
+import com.example.domain.model.ApprovalStatus
+import com.example.domain.model.LlmConfig
+import com.example.domain.model.ToolExecutionResult
+import com.example.domain.model.ToolRiskLevel
+import com.example.ui.theme.ShellCodeTextStyles
+import com.example.ui.theme.ShellTheme
+
+@Composable
+fun AgentWorkspacePane(
+  loopState: AgentLoopState,
+  isAgentRunning: Boolean,
+  messages: List<AgentMessage>,
+  pendingApprovalCount: Int,
+  llmConfig: LlmConfig,
+  isActiveLlmConfigured: Boolean,
+  onSubmitPrompt: (String) -> Unit,
+  onAbortAgent: () -> Unit,
+  onClearChat: () -> Unit,
+  onOpenKeysVault: () -> Unit,
+  onInspectToolCall: (AgentToolCall) -> Unit,
+  onInspectPendingHitl: () -> Unit = {},
+  modifier: Modifier = Modifier,
+) {
+  var promptText by remember { mutableStateOf("") }
+  val listState = rememberLazyListState()
+
+  LaunchedEffect(messages.size, messages.lastOrNull()?.body?.length) {
+    if (messages.isNotEmpty()) {
+      listState.animateScrollToItem(messages.lastIndex)
+    }
+  }
+
+  Column(modifier = modifier.fillMaxSize()) {
+    AgentStatusHeader(
+      loopState = loopState,
+      isAgentRunning = isAgentRunning,
+      pendingApprovalCount = pendingApprovalCount,
+      llmConfig = llmConfig,
+      isActiveLlmConfigured = isActiveLlmConfigured,
+      onAbortAgent = onAbortAgent,
+      onClearChat = onClearChat,
+      onInspectPendingHitl = onInspectPendingHitl,
+    )
+    HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+
+    if (!isActiveLlmConfigured) {
+      Surface(
+        color = ShellTheme.colors.surfaceSubtle,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth().testTag("agent_missing_key_banner"),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Key,
+              contentDescription = null,
+              tint = ShellTheme.colors.dangerAccent,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = "No BYOK key bound for ${llmConfig.activeProvider.displayName}.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+          }
+          Spacer(modifier = Modifier.width(8.dp))
+          OutlinedButton(
+            onClick = onOpenKeysVault,
+            shape = MaterialTheme.shapes.extraSmall,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface),
+            modifier = Modifier.heightIn(min = 48.dp).testTag("open_keys_from_agent_button"),
+          ) {
+            Text("Bind Key", style = MaterialTheme.typography.labelSmall)
+          }
+        }
+      }
+      HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+    }
+
+    LazyColumn(
+      state = listState,
+      modifier = Modifier.weight(1f).fillMaxWidth().testTag("agent_message_list"),
+      contentPadding = PaddingValues(16.dp),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+      items(messages, key = { it.id }) { message ->
+        AgentMessageBlock(
+          message = message,
+          onInspectToolCall = onInspectToolCall,
+        )
+      }
+    }
+
+    if (!isAgentRunning) {
+      HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+      Row(
+        modifier =
+          Modifier.fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        val quickPrompts =
+          listOf(
+            "Inspect workspace & summarize files",
+            "Audit code for security issues",
+            "Review tests & propose fixes",
+          )
+        quickPrompts.forEachIndexed { idx, preset ->
+          Surface(
+            shape = MaterialTheme.shapes.extraSmall,
+            color = ShellTheme.colors.surfaceSubtle,
+            border = BorderStroke(1.dp, ShellTheme.colors.border),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier =
+              Modifier.testTag("quick_prompt_$idx").clickable { onSubmitPrompt(preset) },
+          ) {
+            Text(
+              text = preset,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+          }
+        }
+      }
+    }
+
+    HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+    Surface(
+      color = MaterialTheme.colorScheme.surface,
+      tonalElevation = 0.dp,
+      shadowElevation = 0.dp,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedTextField(
+          value = promptText,
+          onValueChange = { promptText = it },
+          placeholder = {
+            Text(
+              text = stringResource(R.string.prompt_hint),
+              style = MaterialTheme.typography.bodySmall,
+              color = ShellTheme.colors.secondaryText,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          },
+          singleLine = false,
+          maxLines = 4,
+          textStyle = MaterialTheme.typography.bodyMedium,
+          shape = MaterialTheme.shapes.small,
+          colors =
+            OutlinedTextFieldDefaults.colors(
+              focusedBorderColor = MaterialTheme.colorScheme.onSurface,
+              unfocusedBorderColor = ShellTheme.colors.border,
+              focusedContainerColor = ShellTheme.colors.surfaceSubtle,
+              unfocusedContainerColor = ShellTheme.colors.surfaceSubtle,
+              focusedTextColor = MaterialTheme.colorScheme.onSurface,
+              unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+            ),
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+          keyboardActions =
+            KeyboardActions(
+              onSend = {
+                if (promptText.isNotBlank()) {
+                  onSubmitPrompt(promptText)
+                  promptText = ""
+                }
+              }
+            ),
+          modifier = Modifier.weight(1f).testTag("agent_prompt_input"),
+        )
+
+        IconButton(
+          onClick = {
+            if (promptText.isNotBlank()) {
+              onSubmitPrompt(promptText)
+              promptText = ""
+            }
+          },
+          enabled = promptText.isNotBlank(),
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("agent_send_button"),
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Outlined.Send,
+            contentDescription = stringResource(R.string.cd_send_prompt),
+            tint =
+              if (promptText.isNotBlank()) MaterialTheme.colorScheme.onSurface
+              else ShellTheme.colors.secondaryText,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun AgentStatusHeader(
+  loopState: AgentLoopState,
+  isAgentRunning: Boolean,
+  pendingApprovalCount: Int,
+  llmConfig: LlmConfig,
+  isActiveLlmConfigured: Boolean,
+  onAbortAgent: () -> Unit,
+  onClearChat: () -> Unit,
+  onInspectPendingHitl: () -> Unit,
+) {
+  val statusLabel =
+    when (loopState) {
+      is AgentLoopState.Idle ->
+        if (isActiveLlmConfigured) {
+          "${llmConfig.activeProvider.name} · ${llmConfig.modelId.ifBlank { llmConfig.activeProvider.defaultModel }}"
+        } else {
+          "SETUP · BIND BYOK KEY"
+        }
+      is AgentLoopState.Thinking -> "THINKING · STEP ${loopState.step}"
+      is AgentLoopState.AwaitingApproval -> "AWAITING HITL APPROVAL"
+      is AgentLoopState.ExecutingTool -> "EXECUTING · ${loopState.toolName}"
+      is AgentLoopState.Observing -> "OBSERVING · ${loopState.toolName}"
+      is AgentLoopState.Completed -> "COMPLETED · ${loopState.stepsExecuted} STEPS"
+      is AgentLoopState.Error -> "ERROR"
+      is AgentLoopState.Aborted -> "ABORTED"
+    }
+
+  Surface(
+    color = ShellTheme.colors.surfaceSubtle,
+    tonalElevation = 0.dp,
+    shadowElevation = 0.dp,
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.weight(1f),
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.Shield,
+          contentDescription = null,
+          tint =
+            if (loopState is AgentLoopState.AwaitingApproval || loopState is AgentLoopState.Error) {
+              ShellTheme.colors.dangerAccent
+            } else {
+              MaterialTheme.colorScheme.onSurface
+            },
+          modifier = Modifier.size(16.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = statusLabel,
+          style = ShellCodeTextStyles.toolBadge,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+
+      if (isAgentRunning) {
+        Spacer(modifier = Modifier.width(8.dp))
+        Button(
+          onClick = onAbortAgent,
+          shape = MaterialTheme.shapes.extraSmall,
+          elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+          colors =
+            ButtonDefaults.buttonColors(
+              containerColor = ShellTheme.colors.dangerAccent,
+              contentColor = MaterialTheme.colorScheme.onError,
+            ),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+          modifier = Modifier.heightIn(min = 36.dp).testTag("abort_agent_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Stop,
+            contentDescription = stringResource(R.string.cd_abort_agent),
+            modifier = Modifier.size(14.dp),
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(
+            text = stringResource(R.string.action_stop_agent),
+            style = ShellCodeTextStyles.toolBadge,
+          )
+        }
+      } else {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Surface(
+            shape = MaterialTheme.shapes.extraSmall,
+            color = MaterialTheme.colorScheme.surface,
+            border =
+              BorderStroke(
+                1.dp,
+                if (pendingApprovalCount > 0) ShellTheme.colors.dangerAccent
+                else ShellTheme.colors.border,
+              ),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier =
+              Modifier.minimumInteractiveComponentSize()
+                .testTag("header_pending_hitl_pill")
+                .clickable(enabled = pendingApprovalCount > 0, onClick = onInspectPendingHitl),
+          ) {
+            Text(
+              text = "$pendingApprovalCount PENDING",
+              style = ShellCodeTextStyles.toolBadge,
+              color =
+                if (pendingApprovalCount > 0) ShellTheme.colors.dangerAccent
+                else ShellTheme.colors.secondaryText,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+          }
+          IconButton(
+            onClick = onClearChat,
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("clear_chat_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.DeleteSweep,
+              contentDescription = stringResource(R.string.cd_clear_chat),
+              tint = ShellTheme.colors.secondaryText,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun AgentMessageBlock(
+  message: AgentMessage,
+  onInspectToolCall: (AgentToolCall) -> Unit,
+) {
+  Column(
+    modifier = Modifier.fillMaxWidth(),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = if (message.isAgent) "AGENT // ORCHESTRATOR" else "OPERATOR",
+        style = ShellCodeTextStyles.toolBadge,
+        color = ShellTheme.colors.secondaryText,
+      )
+      Text(
+        text = if (message.timestamp == "STREAMING") "STREAMING ●" else message.timestamp,
+        style = MaterialTheme.typography.labelSmall,
+        color =
+          if (message.timestamp == "STREAMING") ShellTheme.colors.diffAddedText
+          else ShellTheme.colors.secondaryText,
+      )
+    }
+
+    Surface(
+      shape = MaterialTheme.shapes.small,
+      color =
+        if (message.isAgent) MaterialTheme.colorScheme.surface
+        else ShellTheme.colors.surfaceSubtle,
+      border = BorderStroke(1.dp, ShellTheme.colors.border),
+      tonalElevation = 0.dp,
+      shadowElevation = 0.dp,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(
+        modifier = Modifier.padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        SelectionContainer {
+          Text(
+            text = message.body,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        }
+
+        if (message.toolCalls.isNotEmpty()) {
+          HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            message.toolCalls.forEach { call ->
+              ToolCallSchemaRow(
+                toolCall = call,
+                onClick = { onInspectToolCall(call) },
+              )
+            }
+          }
+        }
+
+        if (message.toolResults.isNotEmpty()) {
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            message.toolResults.forEach { result ->
+              ToolResultObservationRow(result = result)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ToolResultObservationRow(result: ToolExecutionResult) {
+  Surface(
+    shape = MaterialTheme.shapes.extraSmall,
+    color = MaterialTheme.colorScheme.surface,
+    border =
+      BorderStroke(
+        1.dp,
+        if (result.success) ShellTheme.colors.border else ShellTheme.colors.dangerAccent,
+      ),
+    tonalElevation = 0.dp,
+    shadowElevation = 0.dp,
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    SelectionContainer {
+      Column(
+        modifier = Modifier.padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Text(
+          text = "OBSERVATION · ${result.toolName}",
+          style = ShellCodeTextStyles.toolBadge,
+          color =
+            if (result.success) ShellTheme.colors.diffAddedText else ShellTheme.colors.dangerAccent,
+        )
+        Text(
+          text = result.summary,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+          text = result.jsonPayload,
+          style = ShellCodeTextStyles.codeSnippet,
+          color = ShellTheme.colors.secondaryText,
+          maxLines = 3,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun ToolCallSchemaRow(
+  toolCall: AgentToolCall,
+  onClick: () -> Unit,
+) {
+  val isPending =
+    toolCall.requiresHitlApproval && toolCall.approvalStatus == ApprovalStatus.PENDING_APPROVAL
+  val borderColor =
+    if (isPending && toolCall.riskLevel == ToolRiskLevel.DESTRUCTIVE) {
+      ShellTheme.colors.dangerAccent
+    } else if (isPending) {
+      MaterialTheme.colorScheme.onSurface
+    } else {
+      ShellTheme.colors.border
+    }
+
+  Surface(
+    shape = MaterialTheme.shapes.extraSmall,
+    color = ShellTheme.colors.surfaceSubtle,
+    border = BorderStroke(1.dp, borderColor),
+    tonalElevation = 0.dp,
+    shadowElevation = 0.dp,
+    modifier =
+      Modifier.fillMaxWidth()
+        .testTag("tool_call_card_${toolCall.id}")
+        .clickable(onClick = onClick),
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(
+            imageVector =
+              when (toolCall.approvalStatus) {
+                ApprovalStatus.APPROVED,
+                ApprovalStatus.AUTO_PERMITTED -> Icons.Outlined.CheckCircle
+                ApprovalStatus.REJECTED -> Icons.Outlined.Close
+                ApprovalStatus.PENDING_APPROVAL -> Icons.Outlined.Terminal
+              },
+            contentDescription = null,
+            tint =
+              if (isPending && toolCall.riskLevel == ToolRiskLevel.DESTRUCTIVE) {
+                ShellTheme.colors.dangerAccent
+              } else {
+                MaterialTheme.colorScheme.onSurface
+              },
+            modifier = Modifier.size(15.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = toolCall.toolName,
+            style = ShellCodeTextStyles.toolBadge,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        }
+
+        ApprovalPill(
+          status = toolCall.approvalStatus,
+          isDestructive = toolCall.riskLevel == ToolRiskLevel.DESTRUCTIVE,
+        )
+      }
+
+      Text(
+        text = toolCall.schemaPayloadJson,
+        style = ShellCodeTextStyles.codeSnippet,
+        color = ShellTheme.colors.secondaryText,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
+
+      if (isPending) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.PlayArrow,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(14.dp),
+          )
+          Text(
+            text = "Tap to inspect unified diff & approve, edit, or reject",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ApprovalPill(
+  status: ApprovalStatus,
+  isDestructive: Boolean,
+) {
+  val label =
+    when (status) {
+      ApprovalStatus.AUTO_PERMITTED -> "SAFE · AUTO"
+      ApprovalStatus.PENDING_APPROVAL -> "HITL REVIEW"
+      ApprovalStatus.APPROVED -> "APPROVED"
+      ApprovalStatus.REJECTED -> "REJECTED"
+    }
+  val textColor =
+    when {
+      status == ApprovalStatus.PENDING_APPROVAL && isDestructive -> ShellTheme.colors.dangerAccent
+      status == ApprovalStatus.REJECTED -> ShellTheme.colors.dangerAccent
+      status == ApprovalStatus.APPROVED -> ShellTheme.colors.diffAddedText
+      status == ApprovalStatus.PENDING_APPROVAL -> MaterialTheme.colorScheme.onSurface
+      else -> ShellTheme.colors.secondaryText
+    }
+  Box(
+    modifier =
+      Modifier.background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.extraSmall)
+        .padding(horizontal = 6.dp, vertical = 2.dp),
+  ) {
+    Text(
+      text = label,
+      style = ShellCodeTextStyles.toolBadge,
+      color = textColor,
+    )
+  }
+}
