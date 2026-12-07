@@ -309,6 +309,20 @@ fun MainScreen(
                         onSendInterrupt = { onEvent(MainUiEvent.SendTerminalInterrupt) },
                         onClearTerminal = { onEvent(MainUiEvent.ClearTerminal) },
                         onOpenSandboxConfig = { onEvent(MainUiEvent.SetSandboxConfigOpen(true)) },
+                        prootEnvironment = uiState.prootEnvironment,
+                        prootSetupProgress = uiState.prootSetupProgress,
+                        prootDiagnosticReport = uiState.prootDiagnosticReport,
+                        isRuntimeDiagnosticOpen = uiState.isRuntimeDiagnosticOpen,
+                        onToggleRuntimeDiagnostic = { open ->
+                          onEvent(MainUiEvent.SetRuntimeDiagnosticOpen(open))
+                        },
+                        onRefreshProotEnvironment = {
+                          onEvent(MainUiEvent.RefreshProotEnvironment)
+                        },
+                        onStartProotProvisioning = { force ->
+                          onEvent(MainUiEvent.StartProotProvisioning(force))
+                        },
+                        onRunProotDiagnostic = { onEvent(MainUiEvent.RunProotDiagnostic()) },
                       )
                   }
                 }

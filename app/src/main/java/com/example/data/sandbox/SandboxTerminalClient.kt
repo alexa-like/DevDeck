@@ -1,6 +1,8 @@
 package com.example.data.sandbox
 
 import com.example.domain.model.CommandExecutionResult
+import com.example.domain.model.ProotEnvironmentSnapshot
+import com.example.domain.model.ProotSetupProgress
 import com.example.domain.model.SandboxConnectionState
 import com.example.domain.model.SavedSandboxProviderConfig
 import com.example.domain.model.TerminalLine
@@ -52,7 +54,10 @@ class SandboxTerminalClient(
       .build(),
   private val simulatedChunkDelayMs: Long = 80L,
   private val sandboxProviderClient: SandboxProviderClient? = null,
+  private val context: android.content.Context? = null,
 ) : SandboxTransport {
+
+  private val prootRunner = context?.let { ProotProcessRunner(it) }
 
   private val scope = CoroutineScope(SupervisorJob() + dispatcher)
   private val lineIdCounter = AtomicLong(0)
@@ -133,6 +138,68 @@ class SandboxTerminalClient(
 
   override fun currentSessionStats(): Pair<Int, Long> =
     sessionCommandCount.get() to sessionDurationMs.get()
+
+  override fun observeProotEnvironment(): StateFlow<ProotEnvironmentSnapshot> =
+    prootRunner?.observeEnvironment() ?: MutableStateFlow(ProotEnvironmentSnapshot())
+
+  override fun observeProotSetupProgress(): StateFlow<ProotSetupProgress> =
+    prootRunner?.observeSetupProgress() ?: MutableStateFlow(ProotSetupProgress())
+
+  override fun refreshProotEnvironment(): ProotEnvironmentSnapshot =
+    prootRunner?.refreshEnvironment() ?: ProotEnvironmentSnapshot()
+
+  override suspend fun setupProotEnvironment(forceReinstall: Boolean): Result<Unit> {
+    val runner =
+      prootRunner
+        ?: return Result.failure(IllegalStateException("On-device PRoot runner unavailable."))
+    appendLine(
+      TerminalStreamKind.SYSTEM,
+      "\u001B[36m[proot] starting Ubuntu 24.04 ARM64 & AI CLI provisioning...\u001B[0m",
+    )
+    val res = runner.setupUbuntuAndCliTools(forceReinstall = forceReinstall)
+    res.fold(
+      onSuccess = {
+        appendLine(
+          TerminalStreamKind.SYSTEM,
+          "\u001B[32m[proot] Ubuntu rootfs & AI CLIs ready in /root/projects\u001B[0m",
+        )
+      },
+      onFailure = { err ->
+        appendLine(
+          TerminalStreamKind.STDERR,
+          "\u001B[31m[proot setup failed] ${err.message}\u001B[0m",
+        )
+      },
+    )
+    return res
+  }
+
+  override suspend fun runProotDiagnostic(command: String): Result<CommandExecutionResult> {
+    val runner =
+      prootRunner
+        ?: return Result.failure(IllegalStateException("On-device PRoot runner unavailable."))
+    appendLine(TerminalStreamKind.COMMAND, "$ $command")
+    val res =
+      runner.runDiagnosticCheck(command = command) { isErr, line ->
+        appendLine(if (isErr) TerminalStreamKind.STDERR else TerminalStreamKind.STDOUT, line)
+      }
+    res.onSuccess { exec ->
+      _lastExitCode.value = exec.exitCode
+      appendLine(
+        if (exec.exitCode == 0) TerminalStreamKind.SYSTEM else TerminalStreamKind.STDERR,
+        if (exec.exitCode == 0) "\u001B[32m[exit 0]\u001B[0m" else "\u001B[31m[exit ${exec.exitCode}]\u001B[0m",
+        exitCode = exec.exitCode,
+      )
+    }.onFailure { err ->
+      _lastExitCode.value = 1
+      appendLine(
+        TerminalStreamKind.STDERR,
+        "\u001B[31m[proot diagnostic] ${err.message}\u001B[0m",
+        exitCode = 1,
+      )
+    }
+    return res
+  }
 
   override suspend fun connectRemote(
     endpointWss: String,
@@ -244,6 +311,23 @@ class SandboxTerminalClient(
             !cloudProvider.baseUrl.startsWith("wss://") &&
             !cloudProvider.baseUrl.startsWith("ws://") ->
             executeOverCloudSandboxRest(cloudProvider, projectId, cleanCmd, workingDir)
+          prootRunner != null &&
+            prootRunner.isReadyForExecution() &&
+            (cloudProvider == null || cloudProvider.isLocalFallback) -> {
+            val res =
+              prootRunner.runCommand(cleanCmd, workingDir) { isErr, line ->
+                appendLine(
+                  if (isErr) TerminalStreamKind.STDERR else TerminalStreamKind.STDOUT,
+                  line,
+                )
+              }
+            appendLine(
+              if (res.exitCode == 0) TerminalStreamKind.SYSTEM else TerminalStreamKind.STDERR,
+              if (res.exitCode == 0) "\u001B[32m[exit 0]\u001B[0m" else "\u001B[31m[exit ${res.exitCode}]\u001B[0m",
+              exitCode = res.exitCode,
+            )
+            res
+          }
           else ->
             executeInSimulatedSandbox(projectId, cleanCmd, workingDir, startMs)
         }

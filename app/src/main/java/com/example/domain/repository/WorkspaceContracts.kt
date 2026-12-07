@@ -22,7 +22,11 @@ import com.example.domain.model.SavedProviderConfig
 import com.example.domain.model.SavedSandboxProviderConfig
 import com.example.domain.model.TerminalLine
 import com.example.domain.model.ToolExecutionResult
+import com.example.domain.model.ProotDiagnosticReport
+import com.example.domain.model.ProotEnvironmentSnapshot
+import com.example.domain.model.ProotSetupProgress
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -187,6 +191,17 @@ interface SandboxTransport {
   fun currentEndpointUrl(): String? = null
   fun setActiveSandboxProvider(provider: SavedSandboxProviderConfig?) {}
   fun currentSessionStats(): Pair<Int, Long> = 0 to 0L
+  fun observeProotEnvironment(): StateFlow<ProotEnvironmentSnapshot> =
+    MutableStateFlow(ProotEnvironmentSnapshot())
+  fun observeProotSetupProgress(): StateFlow<ProotSetupProgress> =
+    MutableStateFlow(ProotSetupProgress())
+  fun refreshProotEnvironment(): ProotEnvironmentSnapshot = ProotEnvironmentSnapshot()
+  suspend fun setupProotEnvironment(forceReinstall: Boolean = false): Result<Unit> =
+    Result.failure(UnsupportedOperationException("On-device PRoot runtime requires Android Context."))
+  suspend fun runProotDiagnostic(
+    command: String = ProotDiagnosticReport.DEFAULT_DIAGNOSTIC_COMMAND,
+  ): Result<CommandExecutionResult> =
+    Result.failure(UnsupportedOperationException("On-device PRoot runtime requires Android Context."))
 }
 
 /**

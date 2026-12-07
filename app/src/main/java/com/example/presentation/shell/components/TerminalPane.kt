@@ -53,7 +53,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.outlined.Memory
 import com.example.domain.model.ProjectContext
+import com.example.domain.model.ProotDiagnosticReport
+import com.example.domain.model.ProotEnvironmentSnapshot
+import com.example.domain.model.ProotSetupProgress
 import com.example.domain.model.SandboxConnectionState
 import com.example.domain.model.TerminalLine
 import com.example.domain.model.TerminalStreamKind
@@ -73,8 +78,19 @@ fun TerminalPane(
   onSendInterrupt: () -> Unit,
   onClearTerminal: () -> Unit,
   onOpenSandboxConfig: () -> Unit,
+  prootEnvironment: ProotEnvironmentSnapshot = ProotEnvironmentSnapshot(),
+  prootSetupProgress: ProotSetupProgress = ProotSetupProgress(),
+  prootDiagnosticReport: ProotDiagnosticReport = ProotDiagnosticReport(),
+  isRuntimeDiagnosticOpen: Boolean = false,
+  onToggleRuntimeDiagnostic: (Boolean) -> Unit = {},
+  onRefreshProotEnvironment: () -> Unit = {},
+  onStartProotProvisioning: (Boolean) -> Unit = {},
+  onRunProotDiagnostic: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
+  if (isRuntimeDiagnosticOpen) {
+    BackHandler { onToggleRuntimeDiagnostic(false) }
+  }
   var commandText by remember { mutableStateOf("") }
   var historyIndex by remember(commandHistory.size) { mutableIntStateOf(-1) }
   val listState = rememberLazyListState()
@@ -99,52 +115,105 @@ fun TerminalPane(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Surface(
-          shape = MaterialTheme.shapes.extraSmall,
-          color = MaterialTheme.colorScheme.surface,
-          border =
-            BorderStroke(
-              1.dp,
-              when (connectionState) {
-                SandboxConnectionState.CONNECTED -> ShellTheme.colors.diffAddedText
-                SandboxConnectionState.DISCONNECTED -> ShellTheme.colors.dangerAccent
-                else -> ShellTheme.colors.border
-              },
-            ),
-          tonalElevation = 0.dp,
-          shadowElevation = 0.dp,
-          modifier =
-            Modifier.minimumInteractiveComponentSize()
-              .testTag("sandbox_status_button")
-              .clickable(onClick = onOpenSandboxConfig),
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.SettingsEthernet,
-              contentDescription = "Configure sandbox connection",
-              tint = MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.size(14.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text =
-                when (connectionState) {
-                  SandboxConnectionState.CONNECTED -> "WSS · CONNECTED"
-                  SandboxConnectionState.SIMULATED -> "SIMULATED · DRY-RUN"
-                  SandboxConnectionState.CONNECTING -> "WSS · CONNECTING"
-                  SandboxConnectionState.DISCONNECTED -> "DISCONNECTED"
-                },
-              style = ShellCodeTextStyles.toolBadge,
-              color =
+          Surface(
+            shape = MaterialTheme.shapes.extraSmall,
+            color = MaterialTheme.colorScheme.surface,
+            border =
+              BorderStroke(
+                1.dp,
                 when (connectionState) {
                   SandboxConnectionState.CONNECTED -> ShellTheme.colors.diffAddedText
                   SandboxConnectionState.DISCONNECTED -> ShellTheme.colors.dangerAccent
-                  else -> MaterialTheme.colorScheme.onSurface
+                  else -> ShellTheme.colors.border
                 },
-            )
+              ),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier =
+              Modifier.minimumInteractiveComponentSize()
+                .testTag("sandbox_status_button")
+                .clickable(onClick = onOpenSandboxConfig),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.SettingsEthernet,
+                contentDescription = "Configure sandbox connection",
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(14.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text =
+                  when {
+                    prootEnvironment.isCliProvisioned &&
+                      connectionState == SandboxConnectionState.SIMULATED -> "PROOT · UBUNTU"
+                    connectionState == SandboxConnectionState.CONNECTED -> "WSS · CONNECTED"
+                    connectionState == SandboxConnectionState.SIMULATED -> "SIMULATED · DRY-RUN"
+                    connectionState == SandboxConnectionState.CONNECTING -> "WSS · CONNECTING"
+                    else -> "DISCONNECTED"
+                  },
+                style = ShellCodeTextStyles.toolBadge,
+                color =
+                  when {
+                    prootEnvironment.isCliProvisioned &&
+                      connectionState == SandboxConnectionState.SIMULATED ->
+                      ShellTheme.colors.diffAddedText
+                    connectionState == SandboxConnectionState.CONNECTED ->
+                      ShellTheme.colors.diffAddedText
+                    connectionState == SandboxConnectionState.DISCONNECTED ->
+                      ShellTheme.colors.dangerAccent
+                    else -> MaterialTheme.colorScheme.onSurface
+                  },
+              )
+            }
+          }
+
+          Surface(
+            shape = MaterialTheme.shapes.extraSmall,
+            color =
+              if (isRuntimeDiagnosticOpen) MaterialTheme.colorScheme.primary
+              else MaterialTheme.colorScheme.surface,
+            border =
+              BorderStroke(
+                1.dp,
+                if (isRuntimeDiagnosticOpen) MaterialTheme.colorScheme.primary
+                else ShellTheme.colors.border,
+              ),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier =
+              Modifier.minimumInteractiveComponentSize()
+                .testTag("terminal_runtime_diagnostic_button")
+                .clickable { onToggleRuntimeDiagnostic(!isRuntimeDiagnosticOpen) },
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Memory,
+                contentDescription = "Toggle Ubuntu runtime setup and diagnostics",
+                tint =
+                  if (isRuntimeDiagnosticOpen) MaterialTheme.colorScheme.onPrimary
+                  else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(14.dp),
+              )
+              Spacer(modifier = Modifier.width(5.dp))
+              Text(
+                text = if (isRuntimeDiagnosticOpen) "CONSOLE" else "RUNTIME",
+                style = ShellCodeTextStyles.toolBadge,
+                color =
+                  if (isRuntimeDiagnosticOpen) MaterialTheme.colorScheme.onPrimary
+                  else MaterialTheme.colorScheme.onSurface,
+              )
+            }
           }
         }
 
@@ -212,32 +281,44 @@ fun TerminalPane(
     }
     HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
 
-    SelectionContainer(modifier = Modifier.weight(1f).fillMaxWidth()) {
-      LazyColumn(
-        state = listState,
-        modifier =
-          Modifier.fillMaxSize()
-            .horizontalScroll(rememberScrollState())
-            .testTag("terminal_output_list"),
-        contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        items(lines, key = { it.id }, contentType = { "terminal_line" }) { line ->
-          val defaultColor =
-            when (line.kind) {
-              TerminalStreamKind.SYSTEM -> ShellTheme.colors.secondaryText
-              TerminalStreamKind.COMMAND -> MaterialTheme.colorScheme.onSurface
-              TerminalStreamKind.STDOUT -> MaterialTheme.colorScheme.onSurface
-              TerminalStreamKind.STDERR -> ShellTheme.colors.dangerAccent
-            }
-          val parsed =
-            remember(line.id, line.text, isDark) {
-              AnsiParser.parse(line.text, isDarkTheme = isDark, defaultColor = defaultColor)
-            }
-          Text(
-            text = parsed,
-            style = ShellCodeTextStyles.terminalLine,
-          )
+    if (isRuntimeDiagnosticOpen) {
+      LinuxRuntimeDiagnosticPane(
+        environment = prootEnvironment,
+        setupProgress = prootSetupProgress,
+        diagnosticReport = prootDiagnosticReport,
+        onRefreshEnvironment = onRefreshProotEnvironment,
+        onStartProvisioning = onStartProotProvisioning,
+        onRunDiagnostic = onRunProotDiagnostic,
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+      )
+    } else {
+      SelectionContainer(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        LazyColumn(
+          state = listState,
+          modifier =
+            Modifier.fillMaxSize()
+              .horizontalScroll(rememberScrollState())
+              .testTag("terminal_output_list"),
+          contentPadding = PaddingValues(12.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          items(lines, key = { it.id }, contentType = { "terminal_line" }) { line ->
+            val defaultColor =
+              when (line.kind) {
+                TerminalStreamKind.SYSTEM -> ShellTheme.colors.secondaryText
+                TerminalStreamKind.COMMAND -> MaterialTheme.colorScheme.onSurface
+                TerminalStreamKind.STDOUT -> MaterialTheme.colorScheme.onSurface
+                TerminalStreamKind.STDERR -> ShellTheme.colors.dangerAccent
+              }
+            val parsed =
+              remember(line.id, line.text, isDark) {
+                AnsiParser.parse(line.text, isDarkTheme = isDark, defaultColor = defaultColor)
+              }
+            Text(
+              text = parsed,
+              style = ShellCodeTextStyles.terminalLine,
+            )
+          }
         }
       }
     }

@@ -64,4 +64,10 @@
     <string name="cd_viewport_mobile">Switch to mobile viewport</string>
     <string name="cd_viewport_desktop">Switch to desktop viewport</string>
     <string name="cd_toggle_console_drawer">Toggle console and server logs</string>
+    <string name="runtime_diag_title">LINUX RUNTIME &amp; DIAGNOSTICS</string>
+    <string name="action_runtime_setup">Runtime Setup</string>
+    <string name="action_install_ubuntu_clis">Install Ubuntu &amp; AI CLIs</string>
+    <string name="action_reinstall_ubuntu_clis">Re-run Setup</string>
+    <string name="action_run_diagnostic">Run Diagnostic Test</string>
+    <string name="cd_refresh_runtime">Refresh runtime environment check</string>
 </resources>

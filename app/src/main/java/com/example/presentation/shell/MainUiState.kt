@@ -21,6 +21,9 @@ import com.example.domain.model.LlmProviderType
 import com.example.domain.model.MarketTelemetrySnapshot
 import com.example.domain.model.PreviewViewportMode
 import com.example.domain.model.ProjectContext
+import com.example.domain.model.ProotDiagnosticReport
+import com.example.domain.model.ProotEnvironmentSnapshot
+import com.example.domain.model.ProotSetupProgress
 import com.example.domain.model.ProviderKeySlot
 import com.example.domain.model.RecentChatSummary
 import com.example.domain.model.SandboxConnectionState
@@ -101,6 +104,10 @@ data class MainUiState(
     ExternalConnectorType.entries.map { ExternalConnectorState(type = it) },
   val livePreviewState: LivePreviewState = LivePreviewState(),
   val isPreviewViewerOpen: Boolean = false,
+  val prootEnvironment: ProotEnvironmentSnapshot = ProotEnvironmentSnapshot(),
+  val prootSetupProgress: ProotSetupProgress = ProotSetupProgress(),
+  val prootDiagnosticReport: ProotDiagnosticReport = ProotDiagnosticReport(),
+  val isRuntimeDiagnosticOpen: Boolean = false,
 ) {
   val isAgentRunning: Boolean
     get() =
@@ -266,4 +273,10 @@ sealed interface MainUiEvent {
   data object ClearPreviewConsoleLogs : MainUiEvent
   data class RecordPreviewConsoleMessage(val isError: Boolean, val message: String) : MainUiEvent
   data class AskAgentToFixPreviewError(val errorSummary: String) : MainUiEvent
+  data class SetRuntimeDiagnosticOpen(val open: Boolean) : MainUiEvent
+  data object RefreshProotEnvironment : MainUiEvent
+  data class StartProotProvisioning(val forceReinstall: Boolean = false) : MainUiEvent
+  data class RunProotDiagnostic(
+    val command: String = ProotDiagnosticReport.DEFAULT_DIAGNOSTIC_COMMAND,
+  ) : MainUiEvent
 }

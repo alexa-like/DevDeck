@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -55,6 +56,7 @@ import com.example.domain.model.ExternalConnectorState
 import com.example.domain.model.ExternalConnectorType
 import com.example.domain.model.GitHubAuthState
 import com.example.domain.model.GitWorkspaceSyncState
+import com.example.domain.model.ProotEnvironmentSnapshot
 import com.example.domain.model.SandboxConnectionState
 import com.example.domain.model.SandboxUsageSnapshot
 import com.example.domain.model.SavedSandboxProviderConfig
@@ -84,12 +86,84 @@ internal fun SandboxSettingsDetailPane(
   onDisconnectActiveSandbox: () -> Unit,
   onRefreshUsage: () -> Unit,
   onOpenWssBridgeSheet: () -> Unit,
+  prootEnvironment: ProotEnvironmentSnapshot = ProotEnvironmentSnapshot(),
+  onOpenRuntimeDiagnostics: () -> Unit = {},
 ) {
   LazyColumn(
     modifier = Modifier.fillMaxSize().testTag("settings_sandbox_pane"),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
+    item {
+      Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, ShellTheme.colors.border),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth().testTag("settings_proot_runtime_card"),
+      ) {
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Memory,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(16.dp),
+              )
+              Text(
+                text = "ON-DEVICE UBUNTU RUNTIME (PROOT)",
+                style = ShellCodeTextStyles.toolBadge,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+            Text(
+              text =
+                when {
+                  prootEnvironment.isCliProvisioned -> "CLIS READY"
+                  prootEnvironment.areNativeBinariesPresent -> "BINARIES READY"
+                  else -> "NEEDS BINARIES"
+                },
+              style = ShellCodeTextStyles.toolBadge,
+              color =
+                if (prootEnvironment.isCliProvisioned) ShellTheme.colors.diffAddedText
+                else ShellTheme.colors.secondaryText,
+            )
+          }
+          Text(
+            text =
+              "libproot.so: ${if (prootEnvironment.hasProotBinary) "OK" else "Missing"} · " +
+                "Ubuntu 24.04 ARM64: ${if (prootEnvironment.isRootfsReady) "Extracted" else "Not installed"} · " +
+                "AI CLIs: ${if (prootEnvironment.isCliProvisioned) "Installed" else "Pending"}",
+            style = MaterialTheme.typography.bodySmall,
+            color = ShellTheme.colors.secondaryText,
+          )
+          OutlinedButton(
+            onClick = onOpenRuntimeDiagnostics,
+            shape = MaterialTheme.shapes.small,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface),
+            modifier =
+              Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("open_runtime_diagnostics_from_settings"),
+          ) {
+            Text("Open Runtime Setup & Diagnostics")
+          }
+        }
+      }
+    }
+
     item {
       SandboxProviderSection(
         providers = sandboxProviders,

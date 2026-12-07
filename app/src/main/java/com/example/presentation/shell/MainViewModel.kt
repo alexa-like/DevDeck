@@ -29,6 +29,7 @@ import com.example.domain.model.LivePreviewStatus
 import com.example.domain.model.MarketStreamMode
 import com.example.domain.model.ModelTestStatus
 import com.example.domain.model.ProjectContext
+import com.example.domain.model.ProotDiagnosticReport
 import com.example.domain.model.SandboxAdapterKind
 import com.example.domain.model.SandboxAuthScheme
 import com.example.domain.model.SandboxConnectionState
@@ -106,7 +107,11 @@ class MainViewModel(
     val sandboxProviderClient = SandboxProviderClient(keyVault)
     val externalConnectorClient = ExternalConnectorClient(keyVault)
     val sandboxTransport: SandboxTransport =
-      SandboxTerminalClient(fileRepository, sandboxProviderClient = sandboxProviderClient)
+      SandboxTerminalClient(
+        fileRepository = fileRepository,
+        sandboxProviderClient = sandboxProviderClient,
+        context = application,
+      )
     val marketStreamSource: MarketStreamSource = MarketStreamEngine()
     val llmClient: AgentLlmClient = LiveAgentLlmClient(keyVault, fileRepository)
     val workspaceRepository = PersistentWorkspaceRepository(workspaceDao, fileRepository)
@@ -455,6 +460,16 @@ class MainViewModel(
           viewModelScope.launch { refreshSandboxUsageInternal(fetchRemote = false) }
         }
       }
+      .launchIn(viewModelScope)
+
+    sandboxTransport
+      .observeProotEnvironment()
+      .onEach { env -> _uiState.update { it.copy(prootEnvironment = env) } }
+      .launchIn(viewModelScope)
+
+    sandboxTransport
+      .observeProotSetupProgress()
+      .onEach { progress -> _uiState.update { it.copy(prootSetupProgress = progress) } }
       .launchIn(viewModelScope)
 
     marketStreamSource.telemetry
@@ -1840,6 +1855,85 @@ class MainViewModel(
           project,
           "Debug and fix this error observed in Live Preview:\n${event.errorSummary}",
         )
+      }
+
+      is MainUiEvent.SetRuntimeDiagnosticOpen -> {
+        if (event.open) {
+          sandboxTransport.refreshProotEnvironment()
+        }
+        _uiState.update {
+          it.copy(
+            isRuntimeDiagnosticOpen = event.open,
+            activeTab = if (event.open) WorkspaceTab.TERMINAL else it.activeTab,
+            isSettingsOpen = if (event.open) false else it.isSettingsOpen,
+          )
+        }
+      }
+
+      is MainUiEvent.RefreshProotEnvironment -> {
+        val snapshot = sandboxTransport.refreshProotEnvironment()
+        _uiState.update { it.copy(prootEnvironment = snapshot) }
+      }
+
+      is MainUiEvent.StartProotProvisioning -> {
+        viewModelScope.launch {
+          sandboxTransport.setupProotEnvironment(forceReinstall = event.forceReinstall)
+          val snapshot = sandboxTransport.refreshProotEnvironment()
+          _uiState.update { it.copy(prootEnvironment = snapshot) }
+        }
+      }
+
+      is MainUiEvent.RunProotDiagnostic -> {
+        val cmd = event.command.ifBlank { ProotDiagnosticReport.DEFAULT_DIAGNOSTIC_COMMAND }
+        _uiState.update {
+          it.copy(
+            prootDiagnosticReport =
+              it.prootDiagnosticReport.copy(
+                isRunning = true,
+                command = cmd,
+                exitCode = null,
+                stdout = "",
+                stderr = "",
+              )
+          )
+        }
+        viewModelScope.launch {
+          val res = sandboxTransport.runProotDiagnostic(cmd)
+          res.fold(
+            onSuccess = { exec ->
+              _uiState.update {
+                it.copy(
+                  prootDiagnosticReport =
+                    ProotDiagnosticReport(
+                      isRunning = false,
+                      command = cmd,
+                      exitCode = exec.exitCode,
+                      stdout = exec.stdout,
+                      stderr = exec.stderr,
+                      durationMs = exec.durationMs,
+                      checkedAtMs = System.currentTimeMillis(),
+                    )
+                )
+              }
+            },
+            onFailure = { err ->
+              _uiState.update {
+                it.copy(
+                  prootDiagnosticReport =
+                    ProotDiagnosticReport(
+                      isRunning = false,
+                      command = cmd,
+                      exitCode = 1,
+                      stdout = "",
+                      stderr = err.message ?: "Diagnostic check failed.",
+                      durationMs = 0L,
+                      checkedAtMs = System.currentTimeMillis(),
+                    )
+                )
+              }
+            },
+          )
+        }
       }
     }
   }

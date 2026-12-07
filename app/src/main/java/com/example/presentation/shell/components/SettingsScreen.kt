@@ -577,6 +577,8 @@ private fun SettingsSectionContent(
         onDisconnectActiveSandbox = { onEvent(MainUiEvent.DisconnectActiveSandbox) },
         onRefreshUsage = { onEvent(MainUiEvent.RefreshSandboxUsage) },
         onOpenWssBridgeSheet = { onEvent(MainUiEvent.SetSandboxConfigOpen(true)) },
+        prootEnvironment = uiState.prootEnvironment,
+        onOpenRuntimeDiagnostics = { onEvent(MainUiEvent.SetRuntimeDiagnosticOpen(true)) },
       )
 
     SettingsSection.ENVIRONMENT_VARIABLES -> EnvVarsPlaceholderPane()
