@@ -1,0 +1,210 @@
+package com.shellpilot.app.data.local
+
+import com.shellpilot.app.data.local.db.GitBaselineEntity
+import com.shellpilot.app.data.local.db.MessageSerialization
+import com.shellpilot.app.data.local.db.MessageSerialization.toDomain
+import com.shellpilot.app.data.local.db.ProjectEntity
+import com.shellpilot.app.data.local.db.WorkspaceDao
+import com.shellpilot.app.domain.model.AgentMessage
+import com.shellpilot.app.domain.model.ProjectContext
+import com.shellpilot.app.domain.repository.WorkspaceFileRepository
+import com.shellpilot.app.domain.repository.WorkspaceShellRepository
+import java.util.UUID
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+
+/**
+ * Room-backed persistent workspace registry and per-project conversation store.
+ */
+class PersistentWorkspaceRepository(
+  private val workspaceDao: WorkspaceDao,
+  private val fileRepository: WorkspaceFileRepository,
+  private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : WorkspaceShellRepository {
+
+  fun observeProjects(): Flow<List<ProjectContext>> =
+    workspaceDao.observeProjects().map { list -> list.map { it.toDomain() } }
+
+  suspend fun ensureSeeded(): List<ProjectContext> =
+    withContext(ioDispatcher) {
+      val existing = workspaceDao.getProjectsOnce()
+      if (existing.isNotEmpty()) {
+        val normalized =
+          existing.map { entity ->
+            if (entity.remotePath.startsWith("/root/projects/")) {
+              entity
+            } else {
+              entity.copy(remotePath = "/root/projects/${entity.id}").also { updated ->
+                workspaceDao.upsertProject(updated)
+              }
+            }
+          }
+        return@withContext normalized.map { it.toDomain() }
+      }
+      val now = System.currentTimeMillis()
+      val defaults =
+        listOf(
+          ProjectEntity(
+            id = "proj-api",
+            name = "edge-gateway-ts",
+            branch = "main",
+            sandboxImage = "node:22-alpine",
+            remotePath = "/root/projects/proj-api",
+            boundRepoFullName = null,
+            createdAtMs = now,
+            updatedAtMs = now,
+          )
+        )
+      defaults.forEach { entity ->
+        workspaceDao.upsertProject(entity)
+        fileRepository.ensureProjectInitialized(entity.id)
+      }
+      defaults.map { it.toDomain() }
+    }
+
+  suspend fun createProject(
+    name: String,
+    branch: String = "main",
+    sandboxImage: String = "node:22-alpine",
+  ): Result<ProjectContext> =
+    withContext(ioDispatcher) {
+      runCatching {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty()) { "Workspace name cannot be empty." }
+        val cleanBranch = branch.trim().ifEmpty { "main" }
+        val cleanImage = sandboxImage.trim().ifEmpty { "ubuntu:24.04" }
+        val slug =
+          cleanName
+            .lowercase()
+            .replace(Regex("[^a-z0-9_-]+"), "-")
+            .trim('-')
+            .take(28)
+            .ifEmpty { "workspace" }
+        val id = "ws-${slug}-${UUID.randomUUID().toString().take(6)}"
+        val now = System.currentTimeMillis()
+        val entity =
+          ProjectEntity(
+            id = id,
+            name = cleanName,
+            branch = cleanBranch,
+            sandboxImage = cleanImage,
+            remotePath = "/root/projects/$id",
+            boundRepoFullName = null,
+            createdAtMs = now,
+            updatedAtMs = now,
+          )
+        workspaceDao.upsertProject(entity)
+        fileRepository.ensureProjectInitialized(id)
+        entity.toDomain()
+      }
+    }
+
+  suspend fun renameProject(projectId: String, newName: String): Result<Unit> =
+    withContext(ioDispatcher) {
+      runCatching {
+        val clean = newName.trim()
+        require(clean.isNotEmpty()) { "Workspace name cannot be blank." }
+        workspaceDao.renameProject(projectId, clean, System.currentTimeMillis())
+      }
+    }
+
+  suspend fun deleteProject(projectId: String): Result<Unit> =
+    withContext(ioDispatcher) {
+      runCatching {
+        val projects = workspaceDao.getProjectsOnce()
+        require(projects.size > 1) { "Cannot delete the last remaining workspace." }
+        workspaceDao.deleteMessagesForProject(projectId)
+        workspaceDao.deleteBaselinesForProject(projectId)
+        workspaceDao.deleteProjectById(projectId)
+        (fileRepository as? LocalWorkspaceFileRepository)?.deleteWorkspace(projectId)
+        Unit
+      }
+    }
+
+  suspend fun loadMessages(projectId: String, projectName: String): List<AgentMessage> =
+    withContext(ioDispatcher) {
+      val saved = workspaceDao.getMessagesForProjectOnce(projectId)
+      if (saved.isNotEmpty()) {
+        return@withContext saved.map { it.toDomain() }
+      }
+      val welcome = defaultWelcomeMessage(projectName)
+      saveMessages(projectId, listOf(welcome))
+      listOf(welcome)
+    }
+
+  suspend fun saveMessages(projectId: String, messages: List<AgentMessage>) =
+    withContext(ioDispatcher) {
+      val entities =
+        messages.mapIndexed { idx, msg -> MessageSerialization.toEntity(projectId, idx, msg) }
+      workspaceDao.replaceMessagesForProject(projectId, entities)
+    }
+
+  suspend fun clearMessages(projectId: String, projectName: String): List<AgentMessage> =
+    withContext(ioDispatcher) {
+      val fresh =
+        listOf(
+          AgentMessage(
+            id = "ready-${System.currentTimeMillis()}",
+            isAgent = true,
+            timestamp = "READY",
+            body = "Conversation cleared for '$projectName'. Workspace files and Keystore credentials remain intact.",
+          )
+        )
+      saveMessages(projectId, fresh)
+      fresh
+    }
+
+  suspend fun loadRecentChatSummaries(projects: List<ProjectContext>): List<com.shellpilot.app.domain.model.RecentChatSummary> =
+    withContext(ioDispatcher) {
+      val dbProjectsById = workspaceDao.getProjectsOnce().associateBy { it.id }
+      projects
+        .map { project ->
+          val msgs = workspaceDao.getMessagesForProjectOnce(project.id)
+          val firstUserPrompt = msgs.firstOrNull { !it.isAgent }?.body?.trim()
+          val lastMessage = msgs.lastOrNull()
+          val updatedAtMs = dbProjectsById[project.id]?.updatedAtMs ?: 0L
+          com.shellpilot.app.domain.model.RecentChatSummary(
+            projectId = project.id,
+            title =
+              if (!firstUserPrompt.isNullOrBlank()) {
+                "${project.name} · ${firstUserPrompt.take(40)}"
+              } else {
+                project.name
+              },
+            preview =
+              lastMessage?.body?.replace('\n', ' ')?.trim()?.take(84)
+                ?: "Workspace ready (${project.branch})",
+            timestampLabel = lastMessage?.timestampLabel ?: "READY",
+            messageCount = msgs.size,
+            updatedAtMs = updatedAtMs,
+          )
+        }
+        .sortedByDescending { it.updatedAtMs }
+    }
+
+  override fun getAvailableProjects(): List<ProjectContext> =
+    listOf(
+      ProjectContext(
+        id = "proj-api",
+        name = "edge-gateway-ts",
+        branch = "main",
+        sandboxImage = "node:22-alpine",
+        remotePath = "/root/projects/proj-api",
+      )
+    )
+
+  override fun getInitialMessages(): List<AgentMessage> =
+    listOf(defaultWelcomeMessage("edge-gateway-ts"))
+
+  private fun defaultWelcomeMessage(projectName: String): AgentMessage =
+    AgentMessage(
+      id = "welcome-ready",
+      isAgent = true,
+      timestamp = "READY",
+      body =
+        "Workspace '$projectName' loaded. Configure a BYOK LLM key or pull a GitHub repository in the Keys tab, or write and inspect files directly.",
+    )
+}

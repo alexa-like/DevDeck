@@ -1,0 +1,1061 @@
+package com.shellpilot.app.data.security
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import com.shellpilot.app.domain.model.ChatModelSelection
+import com.shellpilot.app.domain.model.KeyCategory
+import com.shellpilot.app.domain.model.LlmConfig
+import com.shellpilot.app.domain.model.LlmProviderType
+import com.shellpilot.app.domain.model.ModelTestStatus
+import com.shellpilot.app.domain.model.PRECONFIGURED_PROVIDERS
+import com.shellpilot.app.domain.model.PRECONFIGURED_SANDBOX_PROVIDERS
+import com.shellpilot.app.domain.model.ProviderKeySlot
+import com.shellpilot.app.domain.model.ProviderModelInfo
+import com.shellpilot.app.domain.model.SandboxAdapterKind
+import com.shellpilot.app.domain.model.SandboxAuthScheme
+import com.shellpilot.app.domain.model.SavedProviderConfig
+import com.shellpilot.app.domain.model.SavedSandboxProviderConfig
+import com.shellpilot.app.domain.repository.KeyVaultRepository
+import java.security.GeneralSecurityException
+import java.util.Locale
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Hardware-backed BYOK secret storage using Android Keystore MasterKey (AES256-GCM)
+ * and EncryptedSharedPreferences (AES256-SIV keys / AES256-GCM values).
+ *
+ * Raw secret strings are never logged, never included in telemetry, and zeroed out
+ * from transient CharArrays immediately after persistence.
+ */
+@Suppress("DEPRECATION")
+class SecureKeyVault(
+  context: Context,
+  private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  preferencesOverride: SharedPreferences? = null,
+) : KeyVaultRepository {
+
+  private val appContext = context.applicationContext
+  private val mutex = Mutex()
+
+  private var hardwareBacked = true
+  private val prefs: SharedPreferences =
+    preferencesOverride ?: createEncryptedPrefs(appContext)
+
+  private val _biometricLockEnabled =
+    MutableStateFlow(prefs.getBoolean(PREF_BIOMETRIC_ENABLED, false))
+  private val _isVaultUnlocked =
+    MutableStateFlow(!_biometricLockEnabled.value)
+  private val _llmConfig = MutableStateFlow(loadLlmConfig())
+  private val _slots = MutableStateFlow(buildSlotSnapshots())
+  private val _providerConfigs = MutableStateFlow(buildProviderConfigs())
+  private val _chatModelSelection =
+    MutableStateFlow(
+      ChatModelSelection.deserialize(
+        prefs.getString(PREF_CHAT_MODEL_SELECTION, null),
+        _providerConfigs.value,
+      )
+    )
+  private val _sandboxProviders = MutableStateFlow(buildSandboxProviders())
+  private val _activeSandboxProviderId =
+    MutableStateFlow(loadActiveSandboxProviderId(_sandboxProviders.value))
+
+  override fun observeKeySlots(): Flow<List<ProviderKeySlot>> = _slots.asStateFlow()
+
+  override fun observeLlmConfig(): StateFlow<LlmConfig> = _llmConfig.asStateFlow()
+
+  override fun observeBiometricLockEnabled(): StateFlow<Boolean> =
+    _biometricLockEnabled.asStateFlow()
+
+  override fun observeIsVaultUnlocked(): StateFlow<Boolean> = _isVaultUnlocked.asStateFlow()
+
+  override fun observeProviderConfigs(): StateFlow<List<SavedProviderConfig>> =
+    _providerConfigs.asStateFlow()
+
+  override fun observeChatModelSelection(): StateFlow<ChatModelSelection> =
+    _chatModelSelection.asStateFlow()
+
+  override fun observeSandboxProviders(): StateFlow<List<SavedSandboxProviderConfig>> =
+    _sandboxProviders.asStateFlow()
+
+  override fun observeActiveSandboxProviderId(): StateFlow<String> =
+    _activeSandboxProviderId.asStateFlow()
+
+  override suspend fun storeKey(alias: String, secretChars: CharArray): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        try {
+          if (!isAllowedAlias(alias)) {
+            throw IllegalArgumentException("Unknown BYOK alias: $alias")
+          }
+          val trimmed = String(secretChars).trim()
+          if (trimmed.isEmpty()) {
+            throw IllegalArgumentException("Secret value cannot be blank.")
+          }
+          prefs.edit().putString(secretPrefKey(alias), trimmed).commit()
+          refreshStateLocked()
+          Result.success(Unit)
+        } catch (t: Throwable) {
+          Result.failure(t)
+        } finally {
+          secretChars.fill('\u0000')
+        }
+      }
+    }
+
+  override suspend fun revokeKey(alias: String): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          prefs.edit().remove(secretPrefKey(alias)).commit()
+          refreshStateLocked()
+          val affectedProvider =
+            _providerConfigs.value.firstOrNull { it.keystoreAlias == alias }
+          if (affectedProvider != null) {
+            val currentSel = _chatModelSelection.value
+            val pointsToRevoked =
+              (currentSel is ChatModelSelection.ProviderAuto &&
+                currentSel.providerId == affectedProvider.providerId) ||
+                (currentSel is ChatModelSelection.SpecificModel &&
+                  currentSel.providerId == affectedProvider.providerId)
+            if (pointsToRevoked) {
+              persistChatSelectionLocked(ChatModelSelection.GlobalAuto)
+            }
+          }
+          val affectedSandbox =
+            _sandboxProviders.value.firstOrNull {
+              it.keystoreAlias == alias || it.secondaryKeystoreAlias == alias
+            }
+          if (
+            affectedSandbox != null &&
+              affectedSandbox.providerId == _activeSandboxProviderId.value &&
+              !affectedSandbox.isReadyToActivate
+          ) {
+            persistActiveSandboxProviderLocked(DEFAULT_SANDBOX_PROVIDER_ID)
+          }
+        }
+      }
+    }
+
+  override suspend fun readSecret(alias: String): String? =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        prefs.getString(secretPrefKey(alias), null)?.takeIf { it.isNotBlank() }
+      }
+    }
+
+  override suspend fun getMaskedPreview(alias: String): String? =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        if (!_isVaultUnlocked.value) return@withContext null
+        val secret = prefs.getString(secretPrefKey(alias), null) ?: return@withContext null
+        maskSecret(secret)
+      }
+    }
+
+  override suspend fun updateLlmConfig(config: LlmConfig): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val normalizedModel = config.modelId.trim().ifEmpty { config.activeProvider.defaultModel }
+          val normalizedUrl = config.customBaseUrl.trim()
+          if (normalizedUrl.isNotEmpty() && !isValidEndpointUrl(normalizedUrl)) {
+            throw IllegalArgumentException("Custom LLM endpoint must use HTTPS.")
+          }
+          prefs
+            .edit()
+            .putString(PREF_LLM_PROVIDER, config.activeProvider.name)
+            .putString(PREF_LLM_MODEL, normalizedModel)
+            .putString(PREF_LLM_BASE_URL, normalizedUrl)
+            .commit()
+          val normalizedConfig = config.copy(modelId = normalizedModel, customBaseUrl = normalizedUrl)
+          _llmConfig.value = normalizedConfig
+
+          val mappedProviderId = mapLegacyProviderId(config.activeProvider)
+          val provider = _providerConfigs.value.firstOrNull { it.providerId == mappedProviderId }
+          if (provider != null) {
+            persistChatSelectionLocked(
+              ChatModelSelection.SpecificModel(
+                providerId = provider.providerId,
+                providerName = provider.displayName,
+                modelId = normalizedModel,
+              )
+            )
+          }
+        }
+      }
+    }
+
+  override suspend fun saveCustomProvider(
+    providerId: String?,
+    displayName: String,
+    baseUrl: String,
+    protocol: LlmProviderType,
+    defaultModel: String,
+  ): Result<SavedProviderConfig> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val cleanName = displayName.trim()
+          require(cleanName.isNotEmpty()) { "Provider name cannot be blank." }
+          val cleanUrl = baseUrl.trim().trimEnd('/')
+          require(isValidEndpointUrl(cleanUrl)) {
+            "Provider Base Endpoint URL must use HTTPS (or http://localhost / http://127.0.0.1 for local testing)."
+          }
+
+          val existingList = loadCustomProviderDefsLocked().toMutableList()
+          val slug = ChatModelSelection.toSlug(cleanName)
+          val resolvedId =
+            providerId?.takeIf { it.isNotBlank() }
+              ?: generateUniqueCustomProviderId(slug, existingList.map { it.providerId }.toSet())
+          val sanitizedId = resolvedId.lowercase(Locale.US).replace(Regex("[^a-z0-9_]"), "_")
+          val alias = "byok_custom_$sanitizedId"
+          val existingDef = existingList.firstOrNull { it.providerId == resolvedId }
+          val resolvedDefaultModel =
+            defaultModel.trim().ifEmpty { existingDef?.defaultModel ?: protocol.defaultModel }
+
+          val newDef =
+            CustomProviderDef(
+              providerId = resolvedId,
+              displayName = cleanName,
+              slug = slug,
+              protocol = protocol,
+              baseUrl = cleanUrl,
+              keystoreAlias = existingDef?.keystoreAlias ?: alias,
+              defaultModel = resolvedDefaultModel,
+            )
+
+          val idx = existingList.indexOfFirst { it.providerId == resolvedId }
+          if (idx >= 0) existingList[idx] = newDef else existingList.add(newDef)
+          saveCustomProviderDefsLocked(existingList)
+          refreshStateLocked()
+          _providerConfigs.value.first { it.providerId == resolvedId }
+        }
+      }
+    }
+
+  override suspend fun deleteCustomProvider(providerId: String): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val existingList = loadCustomProviderDefsLocked().toMutableList()
+          val target =
+            existingList.firstOrNull { it.providerId == providerId }
+              ?: throw IllegalArgumentException("Custom provider '$providerId' not found.")
+          existingList.removeAll { it.providerId == providerId }
+          saveCustomProviderDefsLocked(existingList)
+
+          val metadataMap = loadProviderMetadataLocked().toMutableMap()
+          metadataMap.remove(providerId)
+          saveProviderMetadataLocked(metadataMap)
+
+          prefs.edit().remove(secretPrefKey(target.keystoreAlias)).commit()
+          refreshStateLocked()
+
+          val currentSel = _chatModelSelection.value
+          if (
+            (currentSel is ChatModelSelection.ProviderAuto && currentSel.providerId == providerId) ||
+              (currentSel is ChatModelSelection.SpecificModel && currentSel.providerId == providerId)
+          ) {
+            persistChatSelectionLocked(ChatModelSelection.GlobalAuto)
+          }
+        }
+      }
+    }
+
+  override suspend fun updateProviderFetchedModels(
+    providerId: String,
+    models: List<ProviderModelInfo>,
+  ): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val map = loadProviderMetadataLocked().toMutableMap()
+          val existing = map[providerId] ?: ProviderModelMetadata()
+          val previousStatusById = existing.fetchedModels.associateBy { it.id }
+          val mergedModels =
+            models.distinctBy { it.id }.map { incoming ->
+              val prev = previousStatusById[incoming.id]
+              if (prev != null && incoming.testStatus == ModelTestStatus.UNTESTED) {
+                incoming.copy(testStatus = prev.testStatus, testMessage = prev.testMessage)
+              } else {
+                incoming
+              }
+            }
+          map[providerId] = existing.copy(fetchedModels = mergedModels)
+          saveProviderMetadataLocked(map)
+          refreshStateLocked()
+        }
+      }
+    }
+
+  override suspend fun updateProviderEnabledModels(
+    providerId: String,
+    enabledModelIds: List<String>,
+  ): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val cleaned = enabledModelIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+          val map = loadProviderMetadataLocked().toMutableMap()
+          val existing = map[providerId] ?: ProviderModelMetadata()
+          map[providerId] = existing.copy(enabledModelIds = cleaned)
+          saveProviderMetadataLocked(map)
+          refreshStateLocked()
+
+          val currentSel = _chatModelSelection.value
+          if (
+            currentSel is ChatModelSelection.ProviderAuto &&
+              currentSel.providerId == providerId &&
+              cleaned.size <= 1
+          ) {
+            val provider = _providerConfigs.value.firstOrNull { it.providerId == providerId }
+            if (provider != null && cleaned.size == 1) {
+              persistChatSelectionLocked(
+                ChatModelSelection.SpecificModel(
+                  providerId = provider.providerId,
+                  providerName = provider.displayName,
+                  modelId = cleaned.first(),
+                )
+              )
+            } else {
+              persistChatSelectionLocked(ChatModelSelection.GlobalAuto)
+            }
+          }
+        }
+      }
+    }
+
+  override suspend fun updateModelTestStatus(
+    providerId: String,
+    modelId: String,
+    status: ModelTestStatus,
+    message: String?,
+  ): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val map = loadProviderMetadataLocked().toMutableMap()
+          val existing = map[providerId] ?: ProviderModelMetadata()
+          val updatedModels =
+            existing.fetchedModels.map { item ->
+              if (item.id == modelId) item.copy(testStatus = status, testMessage = message)
+              else item
+            }
+          map[providerId] = existing.copy(fetchedModels = updatedModels)
+          saveProviderMetadataLocked(map)
+          refreshStateLocked()
+        }
+      }
+    }
+
+  override suspend fun setChatModelSelection(selection: ChatModelSelection): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          persistChatSelectionLocked(selection)
+          when (selection) {
+            is ChatModelSelection.SpecificModel -> {
+              val provider =
+                _providerConfigs.value.firstOrNull { it.providerId == selection.providerId }
+              if (provider != null) {
+                syncLegacyLlmConfigLocked(provider, selection.modelId)
+              }
+            }
+            is ChatModelSelection.ProviderAuto -> {
+              val provider =
+                _providerConfigs.value.firstOrNull { it.providerId == selection.providerId }
+              if (provider != null) {
+                val model = provider.enabledModelIds.firstOrNull() ?: provider.defaultModel
+                syncLegacyLlmConfigLocked(provider, model)
+              }
+            }
+            is ChatModelSelection.GlobalAuto -> Unit
+          }
+        }
+      }
+    }
+
+  override suspend fun saveCustomSandboxProvider(
+    providerId: String?,
+    displayName: String,
+    baseUrl: String,
+  ): Result<SavedSandboxProviderConfig> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val cleanName = displayName.trim()
+          require(cleanName.isNotEmpty()) { "Sandbox provider name cannot be blank." }
+          val cleanUrl = baseUrl.trim().trimEnd('/')
+          require(isValidSandboxEndpointUrl(cleanUrl)) {
+            "Sandbox Base Endpoint URL must use HTTPS or WSS (or localhost/127.0.0.1 for local dev)."
+          }
+
+          val existingList = loadCustomSandboxDefsLocked().toMutableList()
+          val slug = ChatModelSelection.toSlug(cleanName)
+          val resolvedId =
+            providerId?.takeIf { it.isNotBlank() }
+              ?: generateUniqueCustomSandboxId(slug, existingList.map { it.providerId }.toSet())
+          val sanitizedId = resolvedId.lowercase(Locale.US).replace(Regex("[^a-z0-9_]"), "_")
+          val alias = "byok_custom_sbx_$sanitizedId"
+          val existingDef = existingList.firstOrNull { it.providerId == resolvedId }
+
+          val newDef =
+            CustomSandboxDef(
+              providerId = resolvedId,
+              displayName = cleanName,
+              slug = slug,
+              baseUrl = cleanUrl,
+              keystoreAlias = existingDef?.keystoreAlias ?: alias,
+            )
+
+          val idx = existingList.indexOfFirst { it.providerId == resolvedId }
+          if (idx >= 0) existingList[idx] = newDef else existingList.add(newDef)
+          saveCustomSandboxDefsLocked(existingList)
+          refreshStateLocked()
+          _sandboxProviders.value.first { it.providerId == resolvedId }
+        }
+      }
+    }
+
+  override suspend fun deleteCustomSandboxProvider(providerId: String): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val existingList = loadCustomSandboxDefsLocked().toMutableList()
+          val target =
+            existingList.firstOrNull { it.providerId == providerId }
+              ?: throw IllegalArgumentException("Custom sandbox '$providerId' not found.")
+          existingList.removeAll { it.providerId == providerId }
+          saveCustomSandboxDefsLocked(existingList)
+
+          prefs.edit().remove(secretPrefKey(target.keystoreAlias)).commit()
+          refreshStateLocked()
+
+          if (_activeSandboxProviderId.value == providerId) {
+            persistActiveSandboxProviderLocked(DEFAULT_SANDBOX_PROVIDER_ID)
+          }
+        }
+      }
+    }
+
+  override suspend fun setActiveSandboxProvider(providerId: String): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val target =
+            _sandboxProviders.value.firstOrNull { it.providerId == providerId }
+              ?: throw IllegalArgumentException("Unknown sandbox provider '$providerId'.")
+          require(target.isReadyToActivate) {
+            "Configure API credentials for ${target.displayName} before activating."
+          }
+          persistActiveSandboxProviderLocked(target.providerId)
+        }
+      }
+    }
+
+  override suspend fun setBiometricLockEnabled(enabled: Boolean) {
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        prefs.edit().putBoolean(PREF_BIOMETRIC_ENABLED, enabled).commit()
+        _biometricLockEnabled.value = enabled
+        if (!enabled) {
+          _isVaultUnlocked.value = true
+        }
+        refreshStateLocked()
+      }
+    }
+  }
+
+  override fun setVaultUnlocked(unlocked: Boolean) {
+    _isVaultUnlocked.value = unlocked
+    _slots.value = buildSlotSnapshots()
+    _providerConfigs.value = buildProviderConfigs()
+    _sandboxProviders.value = buildSandboxProviders()
+  }
+
+  private fun refreshStateLocked() {
+    _slots.value = buildSlotSnapshots()
+    _providerConfigs.value = buildProviderConfigs()
+    _sandboxProviders.value = buildSandboxProviders()
+  }
+
+  private fun persistActiveSandboxProviderLocked(providerId: String) {
+    prefs.edit().putString(PREF_ACTIVE_SANDBOX_PROVIDER, providerId).commit()
+    _activeSandboxProviderId.value = providerId
+  }
+
+  private fun persistChatSelectionLocked(selection: ChatModelSelection) {
+    prefs.edit().putString(PREF_CHAT_MODEL_SELECTION, selection.serialize()).commit()
+    _chatModelSelection.value = selection
+  }
+
+  private fun syncLegacyLlmConfigLocked(provider: SavedProviderConfig, modelId: String) {
+    val customUrl =
+      if (provider.baseUrl != provider.protocol.defaultBaseUrl) provider.baseUrl else ""
+    prefs
+      .edit()
+      .putString(PREF_LLM_PROVIDER, provider.protocol.name)
+      .putString(PREF_LLM_MODEL, modelId)
+      .putString(PREF_LLM_BASE_URL, customUrl)
+      .commit()
+    _llmConfig.value =
+      LlmConfig(
+        activeProvider = provider.protocol,
+        modelId = modelId,
+        customBaseUrl = customUrl,
+      )
+  }
+
+  private fun createEncryptedPrefs(context: Context): SharedPreferences {
+    return try {
+      val masterKey =
+        MasterKey.Builder(context)
+          .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+          .build()
+      EncryptedSharedPreferences.create(
+        context,
+        ENCRYPTED_PREFS_FILE,
+        masterKey,
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+      )
+    } catch (_: GeneralSecurityException) {
+      // Robolectric / unbacked JVM keystore fallback; hardware devices always use EncryptedSharedPreferences above.
+      hardwareBacked = false
+      context.getSharedPreferences("${ENCRYPTED_PREFS_FILE}_fallback", Context.MODE_PRIVATE)
+    } catch (_: Throwable) {
+      hardwareBacked = false
+      context.getSharedPreferences("${ENCRYPTED_PREFS_FILE}_fallback", Context.MODE_PRIVATE)
+    }
+  }
+
+  private fun loadLlmConfig(): LlmConfig {
+    val providerName = prefs.getString(PREF_LLM_PROVIDER, LlmProviderType.GEMINI.name)
+    val provider =
+      LlmProviderType.entries.firstOrNull { it.name == providerName } ?: LlmProviderType.GEMINI
+    val model = prefs.getString(PREF_LLM_MODEL, null)?.takeIf { it.isNotBlank() } ?: provider.defaultModel
+    val baseUrl = prefs.getString(PREF_LLM_BASE_URL, "").orEmpty()
+    return LlmConfig(
+      activeProvider = provider,
+      modelId = model,
+      customBaseUrl = baseUrl,
+    )
+  }
+
+  private fun buildSlotSnapshots(): List<ProviderKeySlot> {
+    val backendLabel =
+      if (hardwareBacked) "Android Keystore · AES256-GCM"
+      else "EncryptedPrefs (Test Fallback)"
+    val unlocked = _isVaultUnlocked.value
+
+    return SLOT_DEFINITIONS.map { def ->
+      val stored = prefs.getString(secretPrefKey(def.alias), null)
+      val configured = !stored.isNullOrBlank()
+      val masked =
+        when {
+          !configured -> null
+          unlocked -> maskSecret(stored!!)
+          else -> "LOCKED"
+        }
+      ProviderKeySlot(
+        id = def.id,
+        providerName = def.providerName,
+        alias = def.alias,
+        category = def.category,
+        storageBackend = backendLabel,
+        isConfigured = configured,
+        maskedPreview = masked,
+      )
+    }
+  }
+
+  private fun buildProviderConfigs(): List<SavedProviderConfig> {
+    val unlocked = _isVaultUnlocked.value
+    val metadataMap = loadProviderMetadataLocked()
+    val customDefs = loadCustomProviderDefsLocked()
+
+    val defaults =
+      PRECONFIGURED_PROVIDERS.map { entry ->
+        val stored = prefs.getString(secretPrefKey(entry.keystoreAlias), null)
+        val configured = !stored.isNullOrBlank()
+        val masked =
+          when {
+            !configured -> null
+            unlocked -> maskSecret(stored!!)
+            else -> "LOCKED"
+          }
+        val meta = metadataMap[entry.id] ?: ProviderModelMetadata()
+        SavedProviderConfig(
+          providerId = entry.id,
+          displayName = entry.displayName,
+          slug = entry.slug,
+          protocol = entry.protocol,
+          baseUrl = entry.defaultBaseUrl,
+          keystoreAlias = entry.keystoreAlias,
+          defaultModel = entry.defaultModel,
+          isCustom = false,
+          isKeyConfigured = configured,
+          maskedKeyPreview = masked,
+          fetchedModels = meta.fetchedModels,
+          enabledModelIds = meta.enabledModelIds,
+        )
+      }
+
+    val customs =
+      customDefs.map { def ->
+        val stored = prefs.getString(secretPrefKey(def.keystoreAlias), null)
+        val configured = !stored.isNullOrBlank()
+        val masked =
+          when {
+            !configured -> null
+            unlocked -> maskSecret(stored!!)
+            else -> "LOCKED"
+          }
+        val meta = metadataMap[def.providerId] ?: ProviderModelMetadata()
+        SavedProviderConfig(
+          providerId = def.providerId,
+          displayName = def.displayName,
+          slug = def.slug,
+          protocol = def.protocol,
+          baseUrl = def.baseUrl,
+          keystoreAlias = def.keystoreAlias,
+          defaultModel = def.defaultModel,
+          isCustom = true,
+          isKeyConfigured = configured,
+          maskedKeyPreview = masked,
+          fetchedModels = meta.fetchedModels,
+          enabledModelIds = meta.enabledModelIds,
+        )
+      }
+
+    return defaults + customs
+  }
+
+  private fun loadCustomProviderDefsLocked(): List<CustomProviderDef> {
+    val raw = prefs.getString(PREF_CUSTOM_PROVIDERS_JSON, null) ?: return emptyList()
+    return runCatching {
+      val arr = JSONArray(raw)
+      buildList {
+        for (i in 0 until arr.length()) {
+          val obj = arr.optJSONObject(i) ?: continue
+          val id = obj.optString("providerId")
+          val name = obj.optString("displayName")
+          val slug = obj.optString("slug")
+          val protocolName = obj.optString("protocol", LlmProviderType.OPENAI_COMPATIBLE.name)
+          val protocol =
+            LlmProviderType.entries.firstOrNull { it.name == protocolName }
+              ?: LlmProviderType.OPENAI_COMPATIBLE
+          val baseUrl = obj.optString("baseUrl")
+          val alias = obj.optString("keystoreAlias")
+          val defaultModel = obj.optString("defaultModel", protocol.defaultModel)
+          if (id.isNotBlank() && name.isNotBlank() && baseUrl.isNotBlank() && alias.isNotBlank()) {
+            add(
+              CustomProviderDef(
+                providerId = id,
+                displayName = name,
+                slug = slug.ifBlank { ChatModelSelection.toSlug(name) },
+                protocol = protocol,
+                baseUrl = baseUrl,
+                keystoreAlias = alias,
+                defaultModel = defaultModel,
+              )
+            )
+          }
+        }
+      }
+    }.getOrDefault(emptyList())
+  }
+
+  private fun saveCustomProviderDefsLocked(defs: List<CustomProviderDef>) {
+    val arr = JSONArray()
+    defs.forEach { def ->
+      arr.put(
+        JSONObject().apply {
+          put("providerId", def.providerId)
+          put("displayName", def.displayName)
+          put("slug", def.slug)
+          put("protocol", def.protocol.name)
+          put("baseUrl", def.baseUrl)
+          put("keystoreAlias", def.keystoreAlias)
+          put("defaultModel", def.defaultModel)
+        }
+      )
+    }
+    prefs.edit().putString(PREF_CUSTOM_PROVIDERS_JSON, arr.toString()).commit()
+  }
+
+  private fun loadProviderMetadataLocked(): Map<String, ProviderModelMetadata> {
+    val raw = prefs.getString(PREF_PROVIDER_METADATA_JSON, null) ?: return emptyMap()
+    return runCatching {
+      val root = JSONObject(raw)
+      val result = mutableMapOf<String, ProviderModelMetadata>()
+      val keys = root.keys()
+      while (keys.hasNext()) {
+        val providerId = keys.next()
+        val obj = root.optJSONObject(providerId) ?: continue
+        val fetchedArr = obj.optJSONArray("fetchedModels") ?: JSONArray()
+        val fetched =
+          buildList {
+            for (i in 0 until fetchedArr.length()) {
+              val mObj = fetchedArr.optJSONObject(i) ?: continue
+              val id = mObj.optString("id")
+              if (id.isNotBlank()) {
+                val statusName = mObj.optString("testStatus", ModelTestStatus.UNTESTED.name)
+                val status =
+                  ModelTestStatus.entries.firstOrNull { it.name == statusName }
+                    ?: ModelTestStatus.UNTESTED
+                val testMessage =
+                  if (mObj.has("testMessage") && !mObj.isNull("testMessage")) {
+                    mObj.optString("testMessage")
+                  } else {
+                    null
+                  }
+                add(
+                  ProviderModelInfo(
+                    id = id,
+                    displayName = mObj.optString("displayName", id).ifBlank { id },
+                    testStatus = status,
+                    testMessage = testMessage,
+                  )
+                )
+              }
+            }
+          }
+        val enabledArr = obj.optJSONArray("enabledModelIds") ?: JSONArray()
+        val enabled =
+          buildList {
+            for (i in 0 until enabledArr.length()) {
+              val id = enabledArr.optString(i)
+              if (id.isNotBlank()) add(id)
+            }
+          }
+        result[providerId] = ProviderModelMetadata(fetchedModels = fetched, enabledModelIds = enabled)
+      }
+      result
+    }.getOrDefault(emptyMap())
+  }
+
+  private fun saveProviderMetadataLocked(map: Map<String, ProviderModelMetadata>) {
+    val root = JSONObject()
+    map.forEach { (providerId, meta) ->
+      val fetchedArr = JSONArray()
+      meta.fetchedModels.forEach { model ->
+        fetchedArr.put(
+          JSONObject().apply {
+            put("id", model.id)
+            put("displayName", model.displayName)
+            put("testStatus", model.testStatus.name)
+            if (model.testMessage != null) {
+              put("testMessage", model.testMessage)
+            }
+          }
+        )
+      }
+      val enabledArr = JSONArray(meta.enabledModelIds)
+      root.put(
+        providerId,
+        JSONObject().apply {
+          put("fetchedModels", fetchedArr)
+          put("enabledModelIds", enabledArr)
+        },
+      )
+    }
+    prefs.edit().putString(PREF_PROVIDER_METADATA_JSON, root.toString()).commit()
+  }
+
+  private fun loadActiveSandboxProviderId(providers: List<SavedSandboxProviderConfig>): String {
+    val saved = prefs.getString(PREF_ACTIVE_SANDBOX_PROVIDER, DEFAULT_SANDBOX_PROVIDER_ID)
+      ?.takeIf { it.isNotBlank() }
+      ?: DEFAULT_SANDBOX_PROVIDER_ID
+    val match = providers.firstOrNull { it.providerId == saved && it.isReadyToActivate }
+    return match?.providerId ?: DEFAULT_SANDBOX_PROVIDER_ID
+  }
+
+  private fun buildSandboxProviders(): List<SavedSandboxProviderConfig> {
+    val unlocked = _isVaultUnlocked.value
+    val customDefs = loadCustomSandboxDefsLocked()
+
+    val defaults =
+      PRECONFIGURED_SANDBOX_PROVIDERS.map { entry ->
+        val primary = prefs.getString(secretPrefKey(entry.keystoreAlias), null)
+        val hasPrimary = !primary.isNullOrBlank()
+        val secondary =
+          entry.secondaryKeystoreAlias?.let { alias -> prefs.getString(secretPrefKey(alias), null) }
+        val hasSecondary = !entry.requiresSecondarySecret || !secondary.isNullOrBlank()
+
+        val configured =
+          if (entry.isLocalFallback) true else hasPrimary && hasSecondary
+
+        val maskedPrimary =
+          when {
+            !hasPrimary -> null
+            unlocked -> maskSecret(primary!!)
+            else -> "LOCKED"
+          }
+        val maskedSecondary =
+          when {
+            secondary.isNullOrBlank() -> null
+            unlocked -> maskSecret(secondary)
+            else -> "LOCKED"
+          }
+
+        SavedSandboxProviderConfig(
+          providerId = entry.id,
+          displayName = entry.displayName,
+          slug = entry.slug,
+          subtitle = entry.subtitle,
+          adapterKind = entry.adapterKind,
+          authScheme = entry.authScheme,
+          baseUrl = entry.defaultBaseUrl,
+          testEndpointPath = entry.testEndpointPath,
+          keystoreAlias = entry.keystoreAlias,
+          secondaryKeystoreAlias = entry.secondaryKeystoreAlias,
+          primaryKeyLabel = entry.primaryKeyLabel,
+          secondaryKeyLabel = entry.secondaryKeyLabel,
+          requiresSecondarySecret = entry.requiresSecondarySecret,
+          isCustom = false,
+          isLocalFallback = entry.isLocalFallback,
+          isConfigured = configured,
+          maskedPrimaryPreview = maskedPrimary,
+          maskedSecondaryPreview = maskedSecondary,
+        )
+      }
+
+    val customs =
+      customDefs.map { def ->
+        val stored = prefs.getString(secretPrefKey(def.keystoreAlias), null)
+        val configured = !stored.isNullOrBlank()
+        val masked =
+          when {
+            !configured -> null
+            unlocked -> maskSecret(stored!!)
+            else -> "LOCKED"
+          }
+        SavedSandboxProviderConfig(
+          providerId = def.providerId,
+          displayName = def.displayName,
+          slug = def.slug,
+          subtitle = "Custom Sandbox Endpoint",
+          adapterKind = SandboxAdapterKind.CUSTOM_REST,
+          authScheme = SandboxAuthScheme.BEARER,
+          baseUrl = def.baseUrl,
+          testEndpointPath = "/health",
+          keystoreAlias = def.keystoreAlias,
+          isCustom = true,
+          isLocalFallback = false,
+          isConfigured = configured,
+          maskedPrimaryPreview = masked,
+        )
+      }
+
+    return defaults + customs
+  }
+
+  private fun loadCustomSandboxDefsLocked(): List<CustomSandboxDef> {
+    val raw = prefs.getString(PREF_CUSTOM_SANDBOXES_JSON, null) ?: return emptyList()
+    return runCatching {
+      val arr = JSONArray(raw)
+      buildList {
+        for (i in 0 until arr.length()) {
+          val obj = arr.optJSONObject(i) ?: continue
+          val id = obj.optString("providerId")
+          val name = obj.optString("displayName")
+          val slug = obj.optString("slug")
+          val baseUrl = obj.optString("baseUrl")
+          val alias = obj.optString("keystoreAlias")
+          if (id.isNotBlank() && name.isNotBlank() && baseUrl.isNotBlank() && alias.isNotBlank()) {
+            add(
+              CustomSandboxDef(
+                providerId = id,
+                displayName = name,
+                slug = slug.ifBlank { ChatModelSelection.toSlug(name) },
+                baseUrl = baseUrl,
+                keystoreAlias = alias,
+              )
+            )
+          }
+        }
+      }
+    }.getOrDefault(emptyList())
+  }
+
+  private fun saveCustomSandboxDefsLocked(defs: List<CustomSandboxDef>) {
+    val arr = JSONArray()
+    defs.forEach { def ->
+      arr.put(
+        JSONObject().apply {
+          put("providerId", def.providerId)
+          put("displayName", def.displayName)
+          put("slug", def.slug)
+          put("baseUrl", def.baseUrl)
+          put("keystoreAlias", def.keystoreAlias)
+        }
+      )
+    }
+    prefs.edit().putString(PREF_CUSTOM_SANDBOXES_JSON, arr.toString()).commit()
+  }
+
+  private fun generateUniqueCustomSandboxId(slug: String, existingIds: Set<String>): String {
+    val cleanSlug = slug.replace('-', '_').take(18).ifEmpty { "sandbox" }
+    var candidate = "custom_sbx_$cleanSlug"
+    var idx = 2
+    while (candidate in existingIds) {
+      candidate = "custom_sbx_${cleanSlug}_$idx"
+      idx++
+    }
+    return candidate
+  }
+
+  private fun isAllowedAlias(alias: String): Boolean {
+    if (alias in KNOWN_ALIASES) return true
+    return CUSTOM_ALIAS_REGEX.matches(alias) || CUSTOM_SANDBOX_ALIAS_REGEX.matches(alias)
+  }
+
+  private fun generateUniqueCustomProviderId(slug: String, existingIds: Set<String>): String {
+    val cleanSlug = slug.replace('-', '_').take(20).ifEmpty { "provider" }
+    var candidate = "custom_$cleanSlug"
+    var idx = 2
+    while (candidate in existingIds) {
+      candidate = "custom_${cleanSlug}_$idx"
+      idx++
+    }
+    return candidate
+  }
+
+  private fun mapLegacyProviderId(type: LlmProviderType): String =
+    when (type) {
+      LlmProviderType.GEMINI -> "google"
+      LlmProviderType.ANTHROPIC -> "anthropic"
+      LlmProviderType.OPENAI_COMPATIBLE -> "openai"
+    }
+
+  private data class CustomProviderDef(
+    val providerId: String,
+    val displayName: String,
+    val slug: String,
+    val protocol: LlmProviderType,
+    val baseUrl: String,
+    val keystoreAlias: String,
+    val defaultModel: String,
+  )
+
+  private data class CustomSandboxDef(
+    val providerId: String,
+    val displayName: String,
+    val slug: String,
+    val baseUrl: String,
+    val keystoreAlias: String,
+  )
+
+  private data class ProviderModelMetadata(
+    val fetchedModels: List<ProviderModelInfo> = emptyList(),
+    val enabledModelIds: List<String> = emptyList(),
+  )
+
+  private data class SlotDefinition(
+    val id: String,
+    val providerName: String,
+    val alias: String,
+    val category: KeyCategory,
+  )
+
+  companion object {
+    const val ALIAS_GEMINI = "byok_gemini_api_key"
+    const val ALIAS_ANTHROPIC = "byok_anthropic_api_key"
+    const val ALIAS_OPENAI = "byok_openai_api_key"
+    const val ALIAS_GITHUB_PAT = "byok_github_pat"
+    const val ALIAS_GITLAB_PAT = "byok_gitlab_pat"
+    const val ALIAS_VERCEL_TOKEN = "byok_vercel_token"
+    const val ALIAS_SANDBOX_WSS = "byok_sandbox_wss_bearer"
+    const val DEFAULT_SANDBOX_PROVIDER_ID = "docker_local"
+
+    private const val ENCRYPTED_PREFS_FILE = "shellpilot_byok_vault"
+    private const val PREF_BIOMETRIC_ENABLED = "vault_biometric_enabled"
+    private const val PREF_LLM_PROVIDER = "llm_active_provider"
+    private const val PREF_LLM_MODEL = "llm_active_model"
+    private const val PREF_LLM_BASE_URL = "llm_custom_base_url"
+    private const val PREF_CUSTOM_PROVIDERS_JSON = "llm_custom_providers_json"
+    private const val PREF_PROVIDER_METADATA_JSON = "llm_provider_metadata_json"
+    private const val PREF_CHAT_MODEL_SELECTION = "llm_chat_model_selection"
+    private const val PREF_CUSTOM_SANDBOXES_JSON = "sandbox_custom_providers_json"
+    private const val PREF_ACTIVE_SANDBOX_PROVIDER = "sandbox_active_provider_id"
+
+    private val CUSTOM_ALIAS_REGEX = Regex("^byok_custom_[a-z0-9_]{2,48}$")
+    private val CUSTOM_SANDBOX_ALIAS_REGEX = Regex("^byok_custom_sbx_[a-z0-9_]{2,48}$")
+
+    private val KNOWN_ALIASES =
+      (PRECONFIGURED_PROVIDERS.map { it.keystoreAlias } +
+        PRECONFIGURED_SANDBOX_PROVIDERS.map { it.keystoreAlias } +
+        PRECONFIGURED_SANDBOX_PROVIDERS.mapNotNull { it.secondaryKeystoreAlias } +
+        listOf(ALIAS_GITHUB_PAT, ALIAS_GITLAB_PAT, ALIAS_VERCEL_TOKEN, ALIAS_SANDBOX_WSS))
+        .toSet()
+
+    private val SLOT_DEFINITIONS =
+      listOf(
+        SlotDefinition(
+          id = "gemini",
+          providerName = "Google Gemini",
+          alias = ALIAS_GEMINI,
+          category = KeyCategory.LLM_PROVIDER,
+        ),
+        SlotDefinition(
+          id = "anthropic",
+          providerName = "Anthropic Claude",
+          alias = ALIAS_ANTHROPIC,
+          category = KeyCategory.LLM_PROVIDER,
+        ),
+        SlotDefinition(
+          id = "openai",
+          providerName = "OpenAI / Custom",
+          alias = ALIAS_OPENAI,
+          category = KeyCategory.LLM_PROVIDER,
+        ),
+        SlotDefinition(
+          id = "github",
+          providerName = "GitHub OAuth / PAT",
+          alias = ALIAS_GITHUB_PAT,
+          category = KeyCategory.GIT_PROVIDER,
+        ),
+        SlotDefinition(
+          id = "sandbox",
+          providerName = "Remote Sandbox Token",
+          alias = ALIAS_SANDBOX_WSS,
+          category = KeyCategory.SANDBOX_AUTH,
+        ),
+      )
+
+    internal fun isValidEndpointUrl(url: String): Boolean =
+      url.startsWith("https://") ||
+        url.startsWith("http://localhost") ||
+        url.startsWith("http://127.0.0.1")
+
+    internal fun isValidSandboxEndpointUrl(url: String): Boolean =
+      isValidEndpointUrl(url) ||
+        url.startsWith("wss://") ||
+        url.startsWith("ws://localhost") ||
+        url.startsWith("ws://127.0.0.1")
+
+    private fun secretPrefKey(alias: String): String = "secret_$alias"
+
+    internal fun maskSecret(secret: String): String {
+      val clean = secret.trim()
+      return if (clean.length <= 6) {
+        "••••••"
+      } else {
+        "${clean.take(3)}••••${clean.takeLast(4)}"
+      }
+    }
+  }
+}

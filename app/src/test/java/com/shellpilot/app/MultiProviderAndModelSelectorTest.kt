@@ -1,0 +1,480 @@
+package com.shellpilot.app
+
+import android.app.Application
+import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
+import com.shellpilot.app.data.llm.LiveAgentLlmClient
+import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
+import com.shellpilot.app.data.security.SecureKeyVault
+import com.shellpilot.app.domain.model.AgentLoopState
+import com.shellpilot.app.domain.model.AgentMessage
+import com.shellpilot.app.domain.model.ChatModelSelection
+import com.shellpilot.app.domain.model.LlmProviderType
+import com.shellpilot.app.domain.model.ModelTestStatus
+import com.shellpilot.app.domain.model.PRECONFIGURED_PROVIDERS
+import com.shellpilot.app.domain.model.ProjectContext
+import com.shellpilot.app.domain.model.ProviderModelInfo
+import com.shellpilot.app.domain.model.SavedProviderConfig
+import com.shellpilot.app.presentation.shell.components.AgentWorkspacePane
+import com.shellpilot.app.presentation.shell.components.ProviderConfigSection
+import com.shellpilot.app.ui.theme.ShellPilotTheme
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w420dp-h900dp")
+@OptIn(ExperimentalCoroutinesApi::class)
+class MultiProviderAndModelSelectorTest {
+  @get:Rule val tempFolder = TemporaryFolder()
+  @get:Rule val composeRule = createComposeRule()
+
+  private val sampleProject =
+    ProjectContext(
+      id = "proj-api",
+      name = "edge-gateway-ts",
+      branch = "main",
+      sandboxImage = "node:22-alpine",
+      remotePath = "/workspace/edge-gateway-ts",
+    )
+
+  private fun createIsolatedVault(
+    app: Application,
+    name: String,
+    dispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ): SecureKeyVault {
+    val prefs = app.getSharedPreferences("multi_provider_vault_$name", Context.MODE_PRIVATE)
+    prefs.edit().clear().commit()
+    return SecureKeyVault(app, ioDispatcher = dispatcher, preferencesOverride = prefs)
+  }
+
+  @Test
+  fun `catalog exposes 10 preconfigured HTTPS providers and vault persists custom providers`() =
+    runTest {
+      val dispatcher = UnconfinedTestDispatcher(testScheduler)
+      val app = ApplicationProvider.getApplicationContext<Application>()
+      val vault = createIsolatedVault(app, "catalog_custom", dispatcher)
+
+      assertEquals(10, PRECONFIGURED_PROVIDERS.size)
+      assertTrue(PRECONFIGURED_PROVIDERS.all { it.defaultBaseUrl.startsWith("https://") })
+      val expectedIds =
+        setOf(
+          "openai",
+          "anthropic",
+          "google",
+          "groq",
+          "openrouter",
+          "mistral",
+          "deepseek",
+          "cohere",
+          "perplexity",
+          "together",
+        )
+      assertEquals(expectedIds, vault.observeProviderConfigs().value.map { it.providerId }.toSet())
+
+      // Reject non-HTTPS remote custom URL
+      val insecure =
+        vault.saveCustomProvider(
+          providerId = null,
+          displayName = "Bad Proxy",
+          baseUrl = "http://insecure-proxy.example.com/v1",
+        )
+      assertTrue(insecure.isFailure)
+
+      // Save valid custom provider + key + enabled models
+      val custom =
+        vault.saveCustomProvider(
+          providerId = null,
+          displayName = "Corporate Gateway",
+          baseUrl = "https://gateway.corp.example.com/v1/",
+          protocol = LlmProviderType.OPENAI_COMPATIBLE,
+        ).getOrThrow()
+      assertEquals("https://gateway.corp.example.com/v1", custom.baseUrl)
+      assertEquals("corporate-gateway", custom.slug)
+
+      vault.storeKey(custom.keystoreAlias, "sk-corp-123456".toCharArray()).getOrThrow()
+      vault.updateProviderEnabledModels(custom.providerId, listOf("corp-llama-70b", "corp-mini")).getOrThrow()
+
+      val reloaded = vault.observeProviderConfigs().value.first { it.providerId == custom.providerId }
+      assertTrue(reloaded.isKeyConfigured)
+      assertTrue(reloaded.supportsProviderAuto)
+      assertEquals("corporate-gateway/auto", reloaded.autoRouteLabel)
+
+      // Delete custom provider cleans up key & config
+      vault.deleteCustomProvider(custom.providerId).getOrThrow()
+      assertFalse(vault.observeProviderConfigs().value.any { it.providerId == custom.providerId })
+    }
+
+  @Test
+  fun `client tests unsaved keys fetches models across formats and pings single model`() = runTest {
+    val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val vault = createIsolatedVault(app, "fetch_test", dispatcher)
+    val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_fetch"), dispatcher)
+
+    val server = MockWebServer()
+    server.start()
+    try {
+      val client =
+        LiveAgentLlmClient(
+          keyVault = vault,
+          fileRepository = repo,
+          okHttpClient = OkHttpClient(),
+          ioDispatcher = dispatcher,
+          baseUrlOverride = server.url("/").toString(),
+        )
+
+      // 1. Pre-save key validation succeeds on /models 200 and fails on 401
+      server.enqueue(MockResponse().setResponseCode(200).setBody("""{"data":[{"id":"gpt-4o"}]}"""))
+      val validRes =
+        client.testProviderKey(
+          protocol = LlmProviderType.OPENAI_COMPATIBLE,
+          baseUrl = "https://api.openai.com/v1",
+          apiKey = "sk-unsaved-valid",
+          fallbackModel = "gpt-4o-mini",
+        )
+      assertTrue(validRes.isSuccess)
+
+      server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"bad key"}"""))
+      val badRes =
+        client.testProviderKey(
+          protocol = LlmProviderType.OPENAI_COMPATIBLE,
+          baseUrl = "https://api.openai.com/v1",
+          apiKey = "sk-unsaved-bad",
+          fallbackModel = "gpt-4o-mini",
+        )
+      assertTrue(badRes.isFailure)
+
+      // 2. Fetch models parses Gemini models & strips models/ prefix
+      val googleProvider = vault.observeProviderConfigs().value.first { it.providerId == "google" }
+      vault.storeKey(googleProvider.keystoreAlias, "AIzaGeminiKey123".toCharArray()).getOrThrow()
+      server.enqueue(
+        MockResponse()
+          .setResponseCode(200)
+          .setBody(
+            """
+            {
+              "models": [
+                {"name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-2.5-pro", "displayName": "Gemini 2.5 Pro", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"]}
+              ]
+            }
+            """.trimIndent()
+          )
+      )
+      val geminiModels = client.fetchProviderModels(googleProvider).getOrThrow()
+      assertEquals(listOf("gemini-2.5-flash", "gemini-2.5-pro"), geminiModels.map { it.id })
+
+      // 3. Fetch models parses Together root array & Perplexity 404 fallback
+      val togetherProvider = vault.observeProviderConfigs().value.first { it.providerId == "together" }
+      vault.storeKey(togetherProvider.keystoreAlias, "tok-together-123".toCharArray()).getOrThrow()
+      server.enqueue(
+        MockResponse()
+          .setResponseCode(200)
+          .setBody("""[{"id":"meta-llama/Llama-3.3-70B-Instruct-Turbo","display_name":"Llama 3.3 70B"}]""")
+      )
+      val togetherModels = client.fetchProviderModels(togetherProvider).getOrThrow()
+      assertEquals(listOf("meta-llama/Llama-3.3-70B-Instruct-Turbo"), togetherModels.map { it.id })
+
+      val pplxProvider = vault.observeProviderConfigs().value.first { it.providerId == "perplexity" }
+      vault.storeKey(pplxProvider.keystoreAlias, "pplx-key-123".toCharArray()).getOrThrow()
+      server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
+      val pplxModels = client.fetchProviderModels(pplxProvider).getOrThrow()
+      assertTrue(pplxModels.any { it.id == "sonar" })
+
+      // 4. Single model ping check
+      server.enqueue(MockResponse().setResponseCode(200).setBody("""{"candidates":[]}"""))
+      val pingOk = client.testSingleModel(googleProvider, "gemini-2.5-pro")
+      assertTrue(pingOk.isSuccess)
+      assertTrue(pingOk.getOrThrow().contains("gemini-2.5-pro"))
+    } finally {
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun `globalAuto fails over across providers and providerAuto stays exclusive to selected provider`() =
+    runTest {
+      val dispatcher = UnconfinedTestDispatcher(testScheduler)
+      val app = ApplicationProvider.getApplicationContext<Application>()
+      val vault = createIsolatedVault(app, "auto_routing", dispatcher)
+      val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_routing"), dispatcher)
+      repo.ensureProjectInitialized(sampleProject.id)
+
+      val server = MockWebServer()
+      server.start()
+      try {
+        vault.storeKey("byok_openai_api_key", "sk-openai-123".toCharArray()).getOrThrow()
+        vault.updateProviderEnabledModels("openai", listOf("gpt-4o-mini")).getOrThrow()
+
+        vault.storeKey("byok_anthropic_api_key", "sk-ant-123".toCharArray()).getOrThrow()
+        vault
+          .updateProviderEnabledModels("anthropic", listOf("claude-haiku-3-5", "claude-sonnet-4"))
+          .getOrThrow()
+
+        val client =
+          LiveAgentLlmClient(
+            keyVault = vault,
+            fileRepository = repo,
+            okHttpClient = OkHttpClient(),
+            ioDispatcher = dispatcher,
+            baseUrlOverride = server.url("/").toString(),
+          )
+
+        // 1. GlobalAuto: OpenAI fails with 503 -> seamlessly fails over to Anthropic
+        vault.setChatModelSelection(ChatModelSelection.GlobalAuto).getOrThrow()
+        server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"overloaded"}"""))
+        server.enqueue(
+          MockResponse()
+            .setResponseCode(200)
+            .addHeader("Content-Type", "text/event-stream")
+            .setBody(
+              """
+              event: content_block_delta
+              data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Handled by Anthropic failover."}}
+
+              data: [DONE]
+              """.trimIndent()
+            )
+        )
+        val globalRes =
+          client
+            .planNextTurn(
+              project = sampleProject,
+              conversation =
+                listOf(AgentMessage("u1", isAgent = false, timestamp = "10:00", body = "hi")),
+              workspaceFiles = emptyList(),
+            )
+            .getOrThrow()
+        assertEquals(LlmProviderType.ANTHROPIC, globalRes.providerUsed)
+        assertEquals("Handled by Anthropic failover.", globalRes.assistantMessage)
+
+        // 2. ProviderAuto(anthropic): first model fails 500 -> fails over ONLY within Anthropic models
+        vault
+          .setChatModelSelection(
+            ChatModelSelection.ProviderAuto(
+              providerId = "anthropic",
+              providerSlug = "anthropic",
+              providerName = "Anthropic",
+            )
+          )
+          .getOrThrow()
+        server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":"temp"}"""))
+        server.enqueue(
+          MockResponse()
+            .setResponseCode(200)
+            .addHeader("Content-Type", "text/event-stream")
+            .setBody(
+              """
+              event: content_block_delta
+              data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Anthropic auto backup model."}}
+
+              data: [DONE]
+              """.trimIndent()
+            )
+        )
+        val providerAutoRes =
+          client
+            .planNextTurn(
+              project = sampleProject,
+              conversation =
+                listOf(
+                  AgentMessage(
+                    "u2",
+                    isAgent = false,
+                    timestamp = "10:01",
+                    body = "Audit security architecture and refactor auth module",
+                  )
+                ),
+              workspaceFiles = emptyList(),
+            )
+            .getOrThrow()
+        assertEquals(LlmProviderType.ANTHROPIC, providerAutoRes.providerUsed)
+        assertTrue(providerAutoRes.modelUsed in setOf("claude-haiku-3-5", "claude-sonnet-4"))
+      } finally {
+        server.shutdown()
+      }
+    }
+
+  @Test
+  fun `providerConfigSection renders 10 providers custom inputs test key fetch models and save flow`() {
+    var testedUnsavedKey: String? = null
+    var savedModels: List<String>? = null
+    var fetchedFor: String? = null
+    var pingedModel: String? = null
+
+    val providers =
+      PRECONFIGURED_PROVIDERS.map { entry ->
+        if (entry.id == "openai") {
+          SavedProviderConfig(
+            providerId = entry.id,
+            displayName = entry.displayName,
+            slug = entry.slug,
+            protocol = entry.protocol,
+            baseUrl = entry.defaultBaseUrl,
+            keystoreAlias = entry.keystoreAlias,
+            isKeyConfigured = true,
+            maskedKeyPreview = "sk-••••9999",
+            fetchedModels =
+              listOf(
+                ProviderModelInfo("gpt-4o-mini", testStatus = ModelTestStatus.PASSED, testMessage = "HTTP 200"),
+                ProviderModelInfo("gpt-4o"),
+              ),
+            enabledModelIds = listOf("gpt-4o-mini"),
+          )
+        } else {
+          SavedProviderConfig(
+            providerId = entry.id,
+            displayName = entry.displayName,
+            slug = entry.slug,
+            protocol = entry.protocol,
+            baseUrl = entry.defaultBaseUrl,
+            keystoreAlias = entry.keystoreAlias,
+          )
+        }
+      }
+
+    composeRule.setContent {
+      val selectedState = androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf("openai")
+      }
+      ShellPilotTheme(darkTheme = true) {
+        ProviderConfigSection(
+          providers = providers,
+          selectedProviderId = selectedState.value,
+          isTestingKey = false,
+          keyValidationMessage = null,
+          keyValidationSuccess = null,
+          isFetchingModels = false,
+          testingModelIds = emptySet(),
+          onSelectProvider = { selectedState.value = it },
+          onTestProviderKey = { _, _, key, _, _ -> testedUnsavedKey = key },
+          onSavePreconfiguredKey = { _, _ -> },
+          onSaveCustomProvider = { _, _, _, _, _ -> },
+          onRevokeProviderKey = {},
+          onDeleteCustomProvider = {},
+          onFetchModels = { fetchedFor = it },
+          onTestSingleModel = { _, m -> pingedModel = m },
+          onSaveEnabledModels = { _, ids -> savedModels = ids },
+        )
+      }
+    }
+
+    // Pre-configured + Custom chips exist
+    composeRule.onNodeWithTag("provider_chip_openai").assertIsDisplayed()
+    composeRule.onNodeWithTag("provider_chip_custom").performScrollTo().assertIsDisplayed()
+
+    // Enter unsaved key and click Test Key next to input
+    composeRule.onNodeWithTag("provider_api_key_input").performTextInput("sk-test-unsaved")
+    composeRule.onNodeWithTag("provider_test_key_button").performClick()
+    assertEquals("sk-test-unsaved", testedUnsavedKey)
+
+    // Fetch Models, ping a model, check second model, and Save
+    composeRule.onNodeWithTag("provider_fetch_models_button").performClick()
+    assertEquals("openai", fetchedFor)
+
+    composeRule.onNodeWithTag("test_model_button_gpt-4o").performClick()
+    assertEquals("gpt-4o", pingedModel)
+
+    composeRule.onNodeWithTag("model_checkbox_gpt-4o").performClick()
+    composeRule.onNodeWithTag("save_selected_models_button").performClick()
+    assertEquals(listOf("gpt-4o-mini", "gpt-4o"), savedModels)
+
+    // Clicking Custom Provider exposes Provider Name + Base Endpoint URL fields
+    composeRule.onNodeWithTag("provider_chip_custom").performScrollTo().performClick()
+    composeRule.onNodeWithTag("custom_provider_name_input").assertIsDisplayed()
+    composeRule.onNodeWithTag("custom_provider_url_input").assertIsDisplayed()
+  }
+
+  @Test
+  fun `chatModelSelector groups saved models by provider shows Auto and conditional provider auto`() {
+    val googleTwoModels =
+      SavedProviderConfig(
+        providerId = "google",
+        displayName = "Google Gemini",
+        slug = "google",
+        protocol = LlmProviderType.GEMINI,
+        baseUrl = "https://generativelanguage.googleapis.com",
+        keystoreAlias = "byok_gemini_api_key",
+        isKeyConfigured = true,
+        enabledModelIds = listOf("gemini-2.5-flash", "gemini-2.5-pro"),
+      )
+    val openAiOneModel =
+      SavedProviderConfig(
+        providerId = "openai",
+        displayName = "OpenAI",
+        slug = "openai",
+        protocol = LlmProviderType.OPENAI_COMPATIBLE,
+        baseUrl = "https://api.openai.com/v1",
+        keystoreAlias = "byok_openai_api_key",
+        isKeyConfigured = true,
+        enabledModelIds = listOf("gpt-4o-mini"),
+      )
+
+    var selectedModel: ChatModelSelection = ChatModelSelection.GlobalAuto
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = true) {
+        AgentWorkspacePane(
+          loopState = AgentLoopState.Idle,
+          isAgentRunning = false,
+          messages = emptyList(),
+          pendingApprovalCount = 0,
+          llmConfig = com.shellpilot.app.domain.model.LlmConfig(),
+          providerConfigs = listOf(googleTwoModels, openAiOneModel),
+          chatModelSelection = selectedModel,
+          isActiveLlmConfigured = true,
+          onSubmitPrompt = {},
+          onAbortAgent = {},
+          onClearChat = {},
+          onOpenKeysVault = {},
+          onInspectToolCall = {},
+          onSelectChatModel = { selectedModel = it },
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("chat_model_selector_button").performClick()
+    composeRule.onNodeWithTag("chat_model_dropdown").assertIsDisplayed()
+    composeRule.onNodeWithTag("model_option_global_auto").assertIsDisplayed()
+
+    // Google has 2 models -> google/auto must appear at top of Google Gemini group
+    composeRule.onNodeWithTag("model_group_header_google").assertIsDisplayed()
+    composeRule.onNodeWithTag("model_option_provider_auto_google").assertIsDisplayed()
+    composeRule.onNodeWithText("google/auto").assertIsDisplayed()
+    composeRule.onNodeWithTag("model_option_google_gemini-2.5-flash").assertIsDisplayed()
+    composeRule.onNodeWithTag("model_option_google_gemini-2.5-pro").assertIsDisplayed()
+
+    // OpenAI has only 1 model -> openai/auto must NOT appear
+    composeRule.onNodeWithTag("model_group_header_openai").assertIsDisplayed()
+    composeRule.onNodeWithTag("model_option_provider_auto_openai").assertDoesNotExist()
+    composeRule.onNodeWithTag("model_option_openai_gpt-4o-mini").assertIsDisplayed()
+
+    // Select google/auto
+    composeRule.onNodeWithTag("model_option_provider_auto_google").performClick()
+    assertEquals(
+      ChatModelSelection.ProviderAuto("google", "google", "Google Gemini"),
+      selectedModel,
+    )
+  }
+}
