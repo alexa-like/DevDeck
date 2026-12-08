@@ -12,7 +12,7 @@ val releaseVersion = providers.environmentVariable("GITHUB_REF_NAME")
   .orNull
   ?.removePrefix("v")
   ?.takeIf { Regex("^\\d+\\.\\d+(?:\\.\\d+)?$").matches(it) }
-val defaultAppVersion = "1.0.4"
+val defaultAppVersion = "1.0.5"
 val appVersion = releaseVersion ?: defaultAppVersion
 val appVersionCode = run {
   val parts = appVersion.split(".").map(String::toLong)
