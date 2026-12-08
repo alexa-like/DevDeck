@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,22 +22,26 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Preview
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
@@ -48,11 +54,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,13 +68,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.shellpilot.app.ui.theme.LocalIsDarkTheme
 import com.shellpilot.app.R
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
@@ -115,9 +125,14 @@ fun AgentWorkspacePane(
   onOpenLivePreview: () -> Unit = {},
   onStartOrResumeLivePreview: () -> Unit = {},
   onStopLivePreview: () -> Unit = {},
+  onOpenFilesWorkspace: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val listState = rememberLazyListState()
+  val isDark = LocalIsDarkTheme.current
+  val isEmptyChat =
+    messages.isEmpty() ||
+      messages.all { it.id.startsWith("welcome-") || it.id.startsWith("ready-") }
 
   // 60fps Scroll Optimization:
   // Animate scroll only when a NEW message is appended to avoid layout thrashing during 50ms streaming token updates.
@@ -139,28 +154,47 @@ fun AgentWorkspacePane(
     }
   }
 
-  Column(modifier = modifier.fillMaxSize()) {
-    AgentStatusHeader(
-      loopState = loopState,
-      isAgentRunning = isAgentRunning,
-      pendingApprovalCount = pendingApprovalCount,
-      llmConfig = llmConfig,
-      chatModelSelection = chatModelSelection,
-      isActiveLlmConfigured = isActiveLlmConfigured,
-      livePreviewState = livePreviewState,
-      onOpenLivePreview = {
-        if (livePreviewState.isTriggerVisible) {
-          onOpenLivePreview()
-        } else {
-          onStartOrResumeLivePreview()
-          onOpenLivePreview()
-        }
-      },
-      onAbortAgent = onAbortAgent,
-      onClearChat = onClearChat,
-      onInspectPendingHitl = onInspectPendingHitl,
-    )
-    HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+  val ambientBackgroundBrush =
+    if (isDark) {
+      Brush.verticalGradient(
+        colors = listOf(Color(0xFF0F1117), Color(0xFF121722), Color(0xFF0F1117)),
+      )
+    } else {
+      Brush.verticalGradient(
+        colors = listOf(MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.background),
+      )
+    }
+
+  Column(modifier = modifier.fillMaxSize().background(ambientBackgroundBrush)) {
+    val showStatusHeader =
+      !isEmptyChat ||
+        isAgentRunning ||
+        pendingApprovalCount > 0 ||
+        livePreviewState.isTriggerVisible
+
+    if (showStatusHeader) {
+      AgentStatusHeader(
+        loopState = loopState,
+        isAgentRunning = isAgentRunning,
+        pendingApprovalCount = pendingApprovalCount,
+        llmConfig = llmConfig,
+        chatModelSelection = chatModelSelection,
+        isActiveLlmConfigured = isActiveLlmConfigured,
+        livePreviewState = livePreviewState,
+        onOpenLivePreview = {
+          if (livePreviewState.isTriggerVisible) {
+            onOpenLivePreview()
+          } else {
+            onStartOrResumeLivePreview()
+            onOpenLivePreview()
+          }
+        },
+        onAbortAgent = onAbortAgent,
+        onClearChat = onClearChat,
+        onInspectPendingHitl = onInspectPendingHitl,
+      )
+      HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+    }
 
     if (isAlwaysAllowEnabled || isSessionAutoAllowEnabled) {
       Surface(
@@ -250,54 +284,62 @@ fun AgentWorkspacePane(
       HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
     }
 
-    LazyColumn(
-      state = listState,
-      modifier = Modifier.weight(1f).fillMaxWidth().testTag("agent_message_list"),
-      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      items(
-        items = messages,
-        key = { it.id },
-        contentType = { "message" },
-      ) { message ->
-        AgentMessageBlock(
-          message = message,
-          chatBubbleStyle = chatBubbleStyle,
-          onInspectToolCall = onInspectToolCall,
+    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+      if (isEmptyChat && !livePreviewState.isTriggerVisible) {
+        EmptyWelcomeState(
+          isDark = isDark,
+          modifier = Modifier.fillMaxSize(),
         )
-      }
-      if (livePreviewState.isTriggerVisible) {
-        item(key = "live_preview_chat_card", contentType = { "preview_card" }) {
-          LivePreviewChatCard(
-            previewState = livePreviewState,
-            onOpenPreview = onOpenLivePreview,
-            onResumePreview = onStartOrResumeLivePreview,
-            onStopPreview = onStopLivePreview,
-          )
+      } else {
+        LazyColumn(
+          state = listState,
+          modifier = Modifier.fillMaxSize().testTag("agent_message_list"),
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          items(
+            items = messages,
+            key = { it.id },
+            contentType = { "message" },
+          ) { message ->
+            AgentMessageBlock(
+              message = message,
+              chatBubbleStyle = chatBubbleStyle,
+              onInspectToolCall = onInspectToolCall,
+            )
+          }
+          if (livePreviewState.isTriggerVisible) {
+            item(key = "live_preview_chat_card", contentType = { "preview_card" }) {
+              LivePreviewChatCard(
+                previewState = livePreviewState,
+                onOpenPreview = onOpenLivePreview,
+                onResumePreview = onStartOrResumeLivePreview,
+                onStopPreview = onStopLivePreview,
+              )
+            }
+          }
         }
       }
     }
 
     if (!isAgentRunning) {
-      HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
       Row(
         modifier =
           Modifier.fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         val quickPrompts =
           listOf(
             "Inspect workspace & summarize files",
-            "Audit code for security issues",
+            "Audit code for security",
             "Review tests & propose fixes",
           )
         quickPrompts.forEachIndexed { idx, preset ->
           Surface(
-            shape = MaterialTheme.shapes.extraSmall,
-            color = ShellTheme.colors.surfaceSubtle,
+            shape = CircleShape,
+            color = ShellTheme.colors.surfaceSubtle.copy(alpha = 0.85f),
             border = BorderStroke(1.dp, ShellTheme.colors.border),
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
@@ -308,14 +350,13 @@ fun AgentWorkspacePane(
               text = preset,
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
             )
           }
         }
       }
     }
 
-    HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
     AgentComposerBar(
       providerConfigs = providerConfigs,
       chatModelSelection = chatModelSelection,
@@ -324,8 +365,60 @@ fun AgentWorkspacePane(
       activeSandboxProviderId = activeSandboxProviderId,
       onSelectSandboxProvider = onSelectSandboxProvider,
       onOpenSandboxSettings = onOpenSandboxSettings,
+      onOpenFilesWorkspace = onOpenFilesWorkspace,
       onSubmitPrompt = onSubmitPrompt,
     )
+  }
+}
+
+@Composable
+private fun EmptyWelcomeState(
+  isDark: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  val glowBrush =
+    if (isDark) {
+      Brush.radialGradient(
+        colors =
+          listOf(
+            Color(0xFF1E293B).copy(alpha = 0.55f),
+            Color(0xFF0F172A).copy(alpha = 0.18f),
+            Color.Transparent,
+          ),
+      )
+    } else {
+      Brush.radialGradient(
+        colors =
+          listOf(
+            Color(0xFFE2E8F0).copy(alpha = 0.45f),
+            Color.Transparent,
+          ),
+      )
+    }
+
+  Box(
+    modifier = modifier.background(glowBrush).padding(horizontal = 28.dp),
+    contentAlignment = Alignment.Center,
+  ) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text(
+        text = stringResource(R.string.welcome_headline),
+        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+        color = MaterialTheme.colorScheme.onBackground,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.testTag("empty_welcome_headline"),
+      )
+      Text(
+        text = stringResource(R.string.welcome_subtitle),
+        style = MaterialTheme.typography.bodyMedium,
+        color = ShellTheme.colors.secondaryText,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.testTag("empty_welcome_subtitle"),
+      )
+    }
   }
 }
 
@@ -338,46 +431,32 @@ private fun AgentComposerBar(
   activeSandboxProviderId: String,
   onSelectSandboxProvider: (String) -> Unit,
   onOpenSandboxSettings: () -> Unit,
+  onOpenFilesWorkspace: () -> Unit,
   onSubmitPrompt: (String) -> Unit,
 ) {
   var promptText by remember { mutableStateOf("") }
+  var attachMenuExpanded by remember { mutableStateOf(false) }
 
-  Surface(
-    color = MaterialTheme.colorScheme.surface,
-    tonalElevation = 0.dp,
-    shadowElevation = 0.dp,
-    modifier = Modifier.fillMaxWidth(),
+  Box(
+    modifier =
+      Modifier.fillMaxWidth()
+        .navigationBarsPadding()
+        .imePadding()
+        .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
   ) {
-    Column(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-      verticalArrangement = Arrangement.spacedBy(5.dp),
+    Surface(
+      shape = RoundedCornerShape(24.dp),
+      color = MaterialTheme.colorScheme.surface,
+      border = BorderStroke(1.dp, ShellTheme.colors.border),
+      tonalElevation = 0.dp,
+      shadowElevation = 4.dp,
+      modifier = Modifier.fillMaxWidth(),
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+      Column(
+        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        ChatInputModelSelector(
-          providerConfigs = providerConfigs,
-          currentSelection = chatModelSelection,
-          onSelectModel = onSelectChatModel,
-        )
-        if (sandboxProviders.isNotEmpty()) {
-          ChatInputSandboxSelector(
-            sandboxProviders = sandboxProviders,
-            activeSandboxProviderId = activeSandboxProviderId,
-            onSelectSandbox = onSelectSandboxProvider,
-            onOpenManageSandboxes = onOpenSandboxSettings,
-          )
-        }
-      }
-
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        OutlinedTextField(
+        TextField(
           value = promptText,
           onValueChange = { promptText = it },
           placeholder = {
@@ -392,13 +471,12 @@ private fun AgentComposerBar(
           singleLine = false,
           maxLines = 4,
           textStyle = MaterialTheme.typography.bodyMedium,
-          shape = MaterialTheme.shapes.small,
           colors =
-            OutlinedTextFieldDefaults.colors(
-              focusedBorderColor = MaterialTheme.colorScheme.onSurface,
-              unfocusedBorderColor = ShellTheme.colors.border,
-              focusedContainerColor = ShellTheme.colors.surfaceSubtle,
-              unfocusedContainerColor = ShellTheme.colors.surfaceSubtle,
+            TextFieldDefaults.colors(
+              focusedContainerColor = Color.Transparent,
+              unfocusedContainerColor = Color.Transparent,
+              focusedIndicatorColor = Color.Transparent,
+              unfocusedIndicatorColor = Color.Transparent,
               focusedTextColor = MaterialTheme.colorScheme.onSurface,
               unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
             ),
@@ -412,26 +490,122 @@ private fun AgentComposerBar(
                 }
               }
             ),
-          modifier = Modifier.weight(1f).testTag("agent_prompt_input"),
+          modifier = Modifier.fillMaxWidth().testTag("agent_prompt_input"),
         )
 
-        IconButton(
-          onClick = {
-            if (promptText.isNotBlank()) {
-              onSubmitPrompt(promptText)
-              promptText = ""
-            }
-          },
-          enabled = promptText.isNotBlank(),
-          modifier = Modifier.minimumInteractiveComponentSize().testTag("agent_send_button"),
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Outlined.Send,
-            contentDescription = stringResource(R.string.cd_send_prompt),
-            tint =
-              if (promptText.isNotBlank()) MaterialTheme.colorScheme.onSurface
-              else ShellTheme.colors.secondaryText,
-          )
+          Row(
+            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Box {
+              Surface(
+                onClick = { attachMenuExpanded = true },
+                shape = CircleShape,
+                color = ShellTheme.colors.surfaceSubtle,
+                border = BorderStroke(1.dp, ShellTheme.colors.border),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                modifier = Modifier.size(34.dp).testTag("composer_attach_button"),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = Icons.Outlined.Add,
+                    contentDescription = stringResource(R.string.cd_attach_context),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              }
+
+              DropdownMenu(
+                expanded = attachMenuExpanded,
+                onDismissRequest = { attachMenuExpanded = false },
+              ) {
+                DropdownMenuItem(
+                  text = { Text("Browse Workspace Files") },
+                  leadingIcon = {
+                    Icon(
+                      imageVector = Icons.Outlined.FolderOpen,
+                      contentDescription = null,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  },
+                  onClick = {
+                    attachMenuExpanded = false
+                    onOpenFilesWorkspace()
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Sandbox & Runtime Settings") },
+                  leadingIcon = {
+                    Icon(
+                      imageVector = Icons.Outlined.Settings,
+                      contentDescription = null,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  },
+                  onClick = {
+                    attachMenuExpanded = false
+                    onOpenSandboxSettings()
+                  },
+                )
+              }
+            }
+
+            ChatInputModelSelector(
+              providerConfigs = providerConfigs,
+              currentSelection = chatModelSelection,
+              onSelectModel = onSelectChatModel,
+            )
+            if (sandboxProviders.isNotEmpty()) {
+              ChatInputSandboxSelector(
+                sandboxProviders = sandboxProviders,
+                activeSandboxProviderId = activeSandboxProviderId,
+                onSelectSandbox = onSelectSandboxProvider,
+                onOpenManageSandboxes = onOpenSandboxSettings,
+              )
+            }
+          }
+
+          Spacer(modifier = Modifier.width(8.dp))
+
+          val canSend = promptText.isNotBlank()
+          Surface(
+            onClick = {
+              if (canSend) {
+                onSubmitPrompt(promptText)
+                promptText = ""
+              }
+            },
+            enabled = canSend,
+            shape = CircleShape,
+            color =
+              if (canSend) MaterialTheme.colorScheme.primary
+              else ShellTheme.colors.surfaceSubtle,
+            border =
+              if (canSend) null
+              else BorderStroke(1.dp, ShellTheme.colors.border),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.size(38.dp).testTag("agent_send_button"),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Outlined.Send,
+                contentDescription = stringResource(R.string.cd_send_prompt),
+                tint =
+                  if (canSend) MaterialTheme.colorScheme.onPrimary
+                  else ShellTheme.colors.secondaryText,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          }
         }
       }
     }
@@ -458,7 +632,7 @@ private fun ChatInputSandboxSelector(
 
   Box {
     Surface(
-      shape = MaterialTheme.shapes.extraSmall,
+      shape = CircleShape,
       color = ShellTheme.colors.surfaceSubtle,
       border =
         BorderStroke(
@@ -469,7 +643,8 @@ private fun ChatInputSandboxSelector(
       tonalElevation = 0.dp,
       shadowElevation = 0.dp,
       modifier =
-        Modifier.minimumInteractiveComponentSize()
+        Modifier.heightIn(min = 34.dp)
+          .clip(CircleShape)
           .testTag("chat_sandbox_selector_button")
           .clickable { expanded = true },
     ) {
@@ -582,13 +757,14 @@ private fun ChatInputModelSelector(
 
   Box {
     Surface(
-      shape = MaterialTheme.shapes.extraSmall,
+      shape = CircleShape,
       color = ShellTheme.colors.surfaceSubtle,
       border = BorderStroke(1.dp, ShellTheme.colors.border),
       tonalElevation = 0.dp,
       shadowElevation = 0.dp,
       modifier =
-        Modifier.minimumInteractiveComponentSize()
+        Modifier.heightIn(min = 34.dp)
+          .clip(CircleShape)
           .testTag("chat_model_selector_button")
           .clickable { expanded = true },
     ) {

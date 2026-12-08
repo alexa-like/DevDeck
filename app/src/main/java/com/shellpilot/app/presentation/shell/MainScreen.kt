@@ -1,8 +1,11 @@
 package com.shellpilot.app.presentation.shell
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +19,6 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -25,6 +27,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
@@ -32,7 +36,9 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Terminal
@@ -42,32 +48,35 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarDefaults
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.shellpilot.app.R
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
+import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.SettingsSection
 import com.shellpilot.app.domain.model.WorkspaceTab
 import com.shellpilot.app.presentation.shell.components.AgentWorkspacePane
@@ -79,12 +88,15 @@ import com.shellpilot.app.presentation.shell.components.KeySlotEditorSheet
 import com.shellpilot.app.presentation.shell.components.LivePreviewModalDialog
 import com.shellpilot.app.presentation.shell.components.LivePreviewPaneContent
 import com.shellpilot.app.presentation.shell.components.MarketTelemetrySheet
+import com.shellpilot.app.presentation.shell.components.PagesSwitcherOverlay
 import com.shellpilot.app.presentation.shell.components.ProjectSwitcherSheet
 import com.shellpilot.app.presentation.shell.components.SandboxConnectionSheet
 import com.shellpilot.app.presentation.shell.components.SettingsScreen
 import com.shellpilot.app.presentation.shell.components.SidebarDrawerContent
+import com.shellpilot.app.presentation.shell.components.SwitcherPageId
 import com.shellpilot.app.presentation.shell.components.TerminalPane
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
+import com.shellpilot.app.ui.theme.ShellPilotTheme
 import com.shellpilot.app.ui.theme.ShellTheme
 import java.util.Locale
 import kotlinx.coroutines.launch
@@ -97,9 +109,16 @@ fun MainScreen(
 ) {
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val scope = rememberCoroutineScope()
-  val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+  val snackbarHostState = remember { SnackbarHostState() }
+  var isPagesSwitcherOpen by remember { mutableStateOf(false) }
+  var pageOrder by remember { mutableStateOf<List<SwitcherPageId>>(SwitcherPageId.entries.toList()) }
+  val comingSoonMessage = stringResource(R.string.pages_coming_soon)
 
-  BackHandler(enabled = drawerState.isOpen && !uiState.isSettingsOpen) {
+  BackHandler(enabled = isPagesSwitcherOpen && !uiState.isSettingsOpen) {
+    isPagesSwitcherOpen = false
+  }
+
+  BackHandler(enabled = drawerState.isOpen && !uiState.isSettingsOpen && !isPagesSwitcherOpen) {
     scope.launch { drawerState.close() }
   }
 
@@ -107,7 +126,14 @@ fun MainScreen(
     onEvent(MainUiEvent.CloseLivePreview)
   }
 
-  BackHandler(enabled = !drawerState.isOpen && !uiState.isSettingsOpen && !uiState.isPreviewViewerOpen && uiState.activeTab != WorkspaceTab.AGENT) {
+  BackHandler(
+    enabled =
+      !drawerState.isOpen &&
+        !isPagesSwitcherOpen &&
+        !uiState.isSettingsOpen &&
+        !uiState.isPreviewViewerOpen &&
+        uiState.activeTab != WorkspaceTab.AGENT
+  ) {
     onEvent(MainUiEvent.SelectTab(WorkspaceTab.AGENT))
   }
 
@@ -173,21 +199,11 @@ fun MainScreen(
               uiState = uiState,
               onOpenDrawer = { scope.launch { drawerState.open() } },
               onOpenProjectSwitcher = { onEvent(MainUiEvent.SetProjectSwitcherOpen(true)) },
+              onStartNewChat = { onEvent(MainUiEvent.StartNewChat) },
               onOpenMarketSheet = { onEvent(MainUiEvent.SetMarketSheetOpen(true)) },
               onOpenPendingApproval = openFirstPendingApproval,
               onOpenBranchPrSheet = { onEvent(MainUiEvent.SetBranchPrSheetOpen(true)) },
             )
-          },
-          bottomBar = {
-            if (
-              !isWideLayout &&
-                (uiState.activeTab != WorkspaceTab.TERMINAL || !isImeVisible)
-            ) {
-              ShellBottomBar(
-                activeTab = uiState.activeTab,
-                onSelectTab = { onEvent(MainUiEvent.SelectTab(it)) },
-              )
-            }
           },
         ) { innerPadding ->
           Row(
@@ -267,6 +283,7 @@ fun MainScreen(
                           onEvent(MainUiEvent.StartOrResumeLivePreview)
                         },
                         onStopLivePreview = { onEvent(MainUiEvent.StopLivePreview) },
+                        onOpenFilesWorkspace = { onEvent(MainUiEvent.SelectTab(WorkspaceTab.FILES)) },
                       )
 
                     WorkspaceTab.FILES ->
@@ -351,6 +368,47 @@ fun MainScreen(
             onDismiss = { onEvent(MainUiEvent.CloseLivePreview) },
           )
         }
+
+        if (!isPagesSwitcherOpen) {
+          FloatingPagesSwitcherButton(
+            onClick = { isPagesSwitcherOpen = true },
+            modifier =
+              Modifier.align(Alignment.CenterEnd)
+                .padding(end = 12.dp),
+          )
+        }
+
+        AnimatedVisibility(
+          visible = isPagesSwitcherOpen,
+          enter = fadeIn(animationSpec = tween(180)),
+          exit = fadeOut(animationSpec = tween(150)),
+        ) {
+          PagesSwitcherOverlay(
+            uiState = uiState,
+            pageOrder = pageOrder,
+            onReorderPages = { pageOrder = it },
+            onSelectActiveTab = { tab ->
+              onEvent(MainUiEvent.SelectTab(tab))
+              isPagesSwitcherOpen = false
+            },
+            onUnavailablePageClick = {
+              scope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(comingSoonMessage)
+              }
+            },
+            onClose = { isPagesSwitcherOpen = false },
+          )
+        }
+
+        SnackbarHost(
+          hostState = snackbarHostState,
+          modifier =
+            Modifier.align(Alignment.BottomCenter)
+              .navigationBarsPadding()
+              .padding(horizontal = 16.dp, vertical = 12.dp)
+              .testTag("shell_snackbar_host"),
+        )
       }
     }
   }
@@ -451,12 +509,13 @@ private fun ShellTopBar(
   uiState: MainUiState,
   onOpenDrawer: () -> Unit,
   onOpenProjectSwitcher: () -> Unit,
+  onStartNewChat: () -> Unit,
   onOpenMarketSheet: () -> Unit,
   onOpenPendingApproval: () -> Unit,
   onOpenBranchPrSheet: () -> Unit,
 ) {
   Surface(
-    color = MaterialTheme.colorScheme.surface,
+    color = MaterialTheme.colorScheme.background,
     tonalElevation = 0.dp,
     shadowElevation = 0.dp,
     modifier = Modifier.fillMaxWidth(),
@@ -465,14 +524,14 @@ private fun ShellTopBar(
       Row(
         modifier =
           Modifier.fillMaxWidth()
-            .heightIn(min = 50.dp)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
           modifier = Modifier.weight(1f),
         ) {
           IconButton(
@@ -488,7 +547,7 @@ private fun ShellTopBar(
           }
 
           Surface(
-            shape = MaterialTheme.shapes.extraSmall,
+            shape = CircleShape,
             color = ShellTheme.colors.surfaceSubtle,
             border = BorderStroke(1.dp, ShellTheme.colors.border),
             tonalElevation = 0.dp,
@@ -500,30 +559,22 @@ private fun ShellTopBar(
                 .clickable(onClick = onOpenProjectSwitcher),
           ) {
             Row(
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Column(modifier = Modifier.weight(1f, fill = false)) {
-                Text(
-                  text = uiState.activeProject.name,
-                  style = MaterialTheme.typography.titleSmall,
-                  color = MaterialTheme.colorScheme.onSurface,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                  text = uiState.activeProject.branch,
-                  style = ShellCodeTextStyles.toolBadge,
-                  color = ShellTheme.colors.secondaryText,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              }
+              Text(
+                text = "${uiState.activeProject.name} / ${uiState.activeProject.branch}",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+              )
               Spacer(modifier = Modifier.width(4.dp))
               Icon(
                 imageVector = Icons.Outlined.KeyboardArrowDown,
                 contentDescription = stringResource(R.string.cd_switch_project),
-                tint = MaterialTheme.colorScheme.onSurface,
+                tint = ShellTheme.colors.secondaryText,
                 modifier = Modifier.size(16.dp),
               )
             }
@@ -536,7 +587,7 @@ private fun ShellTopBar(
         ) {
           if (uiState.gitSyncState.boundRepoFullName != null) {
             Surface(
-              shape = MaterialTheme.shapes.extraSmall,
+              shape = CircleShape,
               color = ShellTheme.colors.surfaceSubtle,
               border = BorderStroke(1.dp, ShellTheme.colors.border),
               tonalElevation = 0.dp,
@@ -547,7 +598,7 @@ private fun ShellTopBar(
                   .clickable(onClick = onOpenBranchPrSheet),
             ) {
               Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 Icon(
@@ -570,7 +621,7 @@ private fun ShellTopBar(
 
           if (uiState.pendingApprovalCount > 0) {
             Surface(
-              shape = MaterialTheme.shapes.extraSmall,
+              shape = CircleShape,
               color = MaterialTheme.colorScheme.surface,
               border = BorderStroke(1.dp, ShellTheme.colors.dangerAccent),
               tonalElevation = 0.dp,
@@ -584,15 +635,26 @@ private fun ShellTopBar(
                 text = "${uiState.pendingApprovalCount} HITL",
                 style = ShellCodeTextStyles.toolBadge,
                 color = ShellTheme.colors.dangerAccent,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
               )
             }
           }
 
+          IconButton(
+            onClick = onStartNewChat,
+            modifier =
+              Modifier.minimumInteractiveComponentSize().testTag("top_bar_new_chat_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.EditNote,
+              contentDescription = stringResource(R.string.action_new_chat),
+              tint = MaterialTheme.colorScheme.onSurface,
+            )
+          }
         }
       }
-      HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
       if (uiState.isMarketTelemetryEnabled) {
+        HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
         MarketTelemetryStrip(
           snapshot = uiState.marketTelemetry,
           onClick = onOpenMarketSheet,
@@ -652,56 +714,29 @@ private fun MarketTelemetryStrip(
 }
 
 @Composable
-private fun ShellBottomBar(
-  activeTab: WorkspaceTab,
-  onSelectTab: (WorkspaceTab) -> Unit,
+private fun FloatingPagesSwitcherButton(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
-  Column(modifier = Modifier.fillMaxWidth()) {
-    HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-    NavigationBar(
-      containerColor = MaterialTheme.colorScheme.surface,
-      contentColor = MaterialTheme.colorScheme.onSurface,
-      tonalElevation = 0.dp,
-      windowInsets = NavigationBarDefaults.windowInsets,
-      modifier = Modifier.testTag("shell_bottom_bar"),
-    ) {
-      WorkspaceTab.entries.forEach { tab ->
-        val selected = tab == activeTab
-        val icon =
-          when (tab) {
-            WorkspaceTab.AGENT -> if (selected) Icons.Filled.Code else Icons.Outlined.Code
-            WorkspaceTab.FILES -> if (selected) Icons.Filled.Folder else Icons.Outlined.Folder
-            WorkspaceTab.TERMINAL ->
-              if (selected) Icons.Filled.Terminal else Icons.Outlined.Terminal
-          }
-        NavigationBarItem(
-          selected = selected,
-          onClick = { onSelectTab(tab) },
-          icon = {
-            Icon(
-              imageVector = icon,
-              contentDescription = tab.label,
-            )
-          },
-          label = {
-            Text(
-              text = tab.label,
-              style = MaterialTheme.typography.labelSmall,
-            )
-          },
-          colors =
-            NavigationBarItemDefaults.colors(
-              selectedIconColor = MaterialTheme.colorScheme.onPrimary,
-              selectedTextColor = MaterialTheme.colorScheme.onSurface,
-              indicatorColor = MaterialTheme.colorScheme.primary,
-              unselectedIconColor = ShellTheme.colors.secondaryText,
-              unselectedTextColor = ShellTheme.colors.secondaryText,
-              disabledIconColor = Color.Transparent,
-              disabledTextColor = Color.Transparent,
-            ),
-          modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
-        )
-      }
+  Surface(
+    onClick = onClick,
+    shape = RoundedCornerShape(14.dp),
+    color = ShellTheme.colors.surfaceSubtle.copy(alpha = 0.94f),
+    border = BorderStroke(1.dp, ShellTheme.colors.border),
+    tonalElevation = 0.dp,
+    shadowElevation = 6.dp,
+    modifier =
+      modifier
+        .size(44.dp)
+        .testTag("pages_switcher_fab"),
+  ) {
+    Box(contentAlignment = Alignment.Center) {
+      Icon(
+        imageVector = Icons.Outlined.GridView,
+        contentDescription = stringResource(R.string.cd_open_pages_switcher),
+        tint = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.size(20.dp),
+      )
     }
   }
 }
@@ -754,5 +789,28 @@ private fun ShellNavigationRail(
         modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
       )
     }
+  }
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+private fun MainScreenStartPreview() {
+  val previewProject =
+    ProjectContext(
+      id = "proj-api",
+      name = "edge-gateway-ts",
+      branch = "main",
+      sandboxImage = "ubuntu:24.04",
+      remotePath = "/root/projects/proj-api",
+    )
+  ShellPilotTheme(darkTheme = true) {
+    MainScreen(
+      uiState =
+        MainUiState(
+          activeProject = previewProject,
+          projects = listOf(previewProject),
+        ),
+      onEvent = {},
+    )
   }
 }

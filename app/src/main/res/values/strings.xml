@@ -15,7 +15,7 @@
     <string name="action_edit_apply">Edit Before Applying</string>
     <string name="action_apply_edited">Apply Edited</string>
     <string name="action_stop_agent">Stop Agent</string>
-    <string name="prompt_hint">Instruct agent (e.g. Harden JWT validation)...</string>
+    <string name="prompt_hint">Instruct agent...</string>
     <string name="action_continue_github">Continue with GitHub</string>
     <string name="action_sign_out_github">Sign Out / Revoke</string>
     <string name="action_unlock_vault">Unlock Vault</string>
@@ -70,4 +70,12 @@
     <string name="action_reinstall_ubuntu">Re-run Setup</string>
     <string name="action_run_diagnostic">Run Diagnostic Test</string>
     <string name="cd_refresh_runtime">Refresh runtime environment check</string>
+    <string name="welcome_headline">How can I help you today?</string>
+    <string name="welcome_subtitle">Ask a question, audit your codebase, or instruct the agent to build.</string>
+    <string name="pages_title">Pages</string>
+    <string name="pages_subtitle">Tap to open · hold and drag to reorder</string>
+    <string name="pages_coming_soon">Under development — coming soon</string>
+    <string name="cd_open_pages_switcher">Open pages switcher</string>
+    <string name="cd_close_pages_switcher">Close pages switcher</string>
+    <string name="cd_attach_context">Attach workspace context</string>
 </resources>

@@ -138,24 +138,61 @@ class NavigationAndSettingsTest {
   }
 
   @Test
-  fun `bottom navigation removes keys tab and retains only agent files and terminal`() {
-    val state =
-      MainUiState(
-        activeProject = sampleProject,
-        projects = listOf(sampleProject),
+  fun `main screen removes bottom bar and opens floating pages switcher with active and upcoming cards`() {
+    val captured = mutableListOf<MainUiEvent>()
+    var state by
+      mutableStateOf(
+        MainUiState(
+          activeProject = sampleProject,
+          projects = listOf(sampleProject),
+        )
       )
 
     composeRule.setContent {
       ShellPilotTheme(darkTheme = true) {
-        MainScreen(uiState = state, onEvent = {})
+        MainScreen(
+          uiState = state,
+          onEvent = { ev ->
+            captured.add(ev)
+            if (ev is MainUiEvent.SelectTab) {
+              state = state.copy(activeTab = ev.tab)
+            }
+          },
+        )
       }
     }
 
-    composeRule.onNodeWithTag("shell_bottom_bar").assertIsDisplayed()
-    composeRule.onNodeWithTag("nav_tab_agent").assertIsDisplayed()
-    composeRule.onNodeWithTag("nav_tab_files").assertIsDisplayed()
-    composeRule.onNodeWithTag("nav_tab_terminal").assertIsDisplayed()
-    composeRule.onNodeWithTag("nav_tab_keys").assertDoesNotExist()
+    // Bottom navigation bar and top-bar theme toggle are removed
+    composeRule.onNodeWithTag("shell_bottom_bar").assertDoesNotExist()
+    composeRule.onNodeWithTag("theme_toggle_button").assertDoesNotExist()
+
+    // Streamlined top bar + centered empty welcome + floating composer controls
+    composeRule.onNodeWithText("edge-gateway-ts / main").assertIsDisplayed()
+    composeRule.onNodeWithTag("top_bar_new_chat_button").assertIsDisplayed().performClick()
+    assertTrue(captured.any { it is MainUiEvent.StartNewChat })
+
+    composeRule.onNodeWithTag("empty_welcome_headline").assertIsDisplayed()
+    composeRule.onNodeWithTag("empty_welcome_subtitle").assertIsDisplayed()
+    composeRule.onNodeWithTag("composer_attach_button").assertIsDisplayed()
+
+    // Open floating Pages Switcher
+    composeRule.onNodeWithTag("pages_switcher_fab").assertIsDisplayed().performClick()
+    composeRule.onNodeWithTag("pages_switcher_overlay").assertIsDisplayed()
+    composeRule.onNodeWithText("Pages").assertIsDisplayed()
+    composeRule.onNodeWithTag("page_card_agent").assertIsDisplayed()
+    composeRule.onNodeWithTag("page_card_terminal").assertIsDisplayed()
+    composeRule.onNodeWithTag("page_card_files").assertIsDisplayed()
+    composeRule.onNodeWithTag("page_card_ide").assertIsDisplayed()
+
+    // Tapping an upcoming page shows toast/snackbar and keeps overlay open
+    composeRule.onNodeWithTag("page_card_ide").performClick()
+    composeRule.onNodeWithText("Under development — coming soon").assertIsDisplayed()
+    composeRule.onNodeWithTag("pages_switcher_overlay").assertIsDisplayed()
+
+    // Tapping an active page navigates and closes overlay
+    composeRule.onNodeWithTag("page_card_files").performClick()
+    assertTrue(captured.contains(MainUiEvent.SelectTab(com.shellpilot.app.domain.model.WorkspaceTab.FILES)))
+    composeRule.onNodeWithTag("pages_switcher_overlay").assertDoesNotExist()
   }
 
   @Test

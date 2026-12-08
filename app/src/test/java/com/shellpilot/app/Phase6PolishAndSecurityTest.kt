@@ -284,7 +284,7 @@ class Phase6PolishAndSecurityTest {
     }
 
   @Test
-  fun `mainScreen adapts between NavigationRail on wide screen and NavigationBar on compact screen`() {
+  fun `mainScreen adapts between NavigationRail on wide screen and floating pages switcher on compact screen`() {
     var wideMode by mutableStateOf(true)
 
     composeRule.setContent {
@@ -308,12 +308,14 @@ class Phase6PolishAndSecurityTest {
 
     composeRule.onNodeWithTag("shell_navigation_rail").assertIsDisplayed()
     composeRule.onNodeWithTag("shell_bottom_bar").assertDoesNotExist()
+    composeRule.onNodeWithTag("pages_switcher_fab").assertIsDisplayed()
 
     wideMode = false
     composeRule.waitForIdle()
 
-    composeRule.onNodeWithTag("shell_bottom_bar").assertIsDisplayed()
+    composeRule.onNodeWithTag("shell_bottom_bar").assertDoesNotExist()
     composeRule.onNodeWithTag("shell_navigation_rail").assertDoesNotExist()
+    composeRule.onNodeWithTag("pages_switcher_fab").assertIsDisplayed()
   }
 
   @Test
