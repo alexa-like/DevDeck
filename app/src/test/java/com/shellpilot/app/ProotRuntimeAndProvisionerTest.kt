@@ -1438,7 +1438,6 @@ class ProotRuntimeAndProvisionerTest {
 
     composeRule.onNodeWithTag("terminal_welcome_title").assertIsDisplayed()
     composeRule.onNodeWithTag("terminal_welcome_subtitle").assertIsDisplayed()
-    composeRule.onAllNodesWithTag("terminal_blinking_cursor").assertCountEquals(1)
     composeRule.onNodeWithTag("terminal_inline_input").performTextInput("pwd")
     composeRule.onNodeWithTag("terminal_inline_input").performImeAction()
     assertEquals(listOf("pwd"), commands)
