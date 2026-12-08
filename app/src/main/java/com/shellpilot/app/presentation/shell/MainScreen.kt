@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Folder
@@ -84,6 +85,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
@@ -97,7 +99,10 @@ import com.shellpilot.app.domain.model.SettingsSection
 import com.shellpilot.app.domain.model.WorkspaceTab
 import com.shellpilot.app.presentation.shell.components.AgentWorkspacePane
 import com.shellpilot.app.presentation.shell.components.DiffApprovalSheet
+import com.shellpilot.app.presentation.shell.components.ChatInputSandboxSelector
 import com.shellpilot.app.presentation.shell.components.FileEditorScreen
+import com.shellpilot.app.presentation.shell.components.ThemesScreen
+import com.shellpilot.app.ui.theme.findThemeById
 import com.shellpilot.app.presentation.shell.components.FileExplorerPane
 import com.shellpilot.app.presentation.shell.components.FilesBreadcrumbHeader
 import com.shellpilot.app.presentation.shell.components.GitHubBranchPrSheet
@@ -125,6 +130,13 @@ fun MainScreen(
   onEvent: (MainUiEvent) -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val activeThemeSpec = remember(uiState.themeId) { findThemeById(uiState.themeId) }
+  ShellPilotTheme(
+    activeTheme = activeThemeSpec,
+    darkTheme = activeThemeSpec.mode == "dark",
+    accentPreset = uiState.accentPreset,
+    fontScale = uiState.fontScale,
+  ) {
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val scope = rememberCoroutineScope()
   val snackbarHostState = remember { SnackbarHostState() }
@@ -186,8 +198,15 @@ fun MainScreen(
 
   ModalNavigationDrawer(
     drawerState = drawerState,
-    gesturesEnabled = !uiState.isSettingsOpen,
+    gesturesEnabled = !uiState.isSettingsOpen && !uiState.isThemesPickerOpen,
     drawerContent = {
+      val drawerFilterTabs =
+        remember(uiState.providerConfigs, uiState.sandboxProviders) {
+          (
+            uiState.providerConfigs.filter { it.isKeyConfigured }.map { it.displayName } +
+              uiState.sandboxProviders.map { it.displayName }
+          ).distinct()
+        }
       SidebarDrawerContent(
         recentChats = uiState.recentChats,
         activeProjectId = uiState.activeProject.id,
@@ -209,6 +228,19 @@ fun MainScreen(
           onEvent(MainUiEvent.OpenSettings(null))
         },
         onCloseDrawer = { scope.launch { drawerState.close() } },
+        onOpenThemes = {
+          scope.launch { drawerState.close() }
+          onEvent(MainUiEvent.OpenThemesPicker)
+        },
+        onOpenPagesSwitcher = {
+          scope.launch { drawerState.close() }
+          isPagesSwitcherOpen = true
+        },
+        onOpenWorkspaceSwitcher = {
+          scope.launch { drawerState.close() }
+          onEvent(MainUiEvent.SetProjectSwitcherOpen(true))
+        },
+        filterTabs = drawerFilterTabs,
       )
     },
     modifier = modifier.fillMaxSize(),
@@ -217,6 +249,13 @@ fun MainScreen(
       SettingsScreen(
         uiState = uiState,
         onEvent = onEvent,
+      )
+    } else if (uiState.isThemesPickerOpen) {
+      ThemesScreen(
+        activeThemeId = uiState.themeId,
+        onPreviewTheme = { onEvent(MainUiEvent.PreviewTheme(it)) },
+        onDone = { onEvent(MainUiEvent.CommitThemeSelection) },
+        onCancel = { onEvent(MainUiEvent.CancelThemesPicker) },
       )
     } else if (uiState.activeTab == WorkspaceTab.FILES && uiState.selectedFilePreview != null) {
       FileEditorScreen(
@@ -231,8 +270,6 @@ fun MainScreen(
     } else {
       BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWideLayout = maxWidth >= 600.dp
-        val isSplitPreviewSupported = maxWidth >= 840.dp
-        val showSplitPreview = isSplitPreviewSupported && uiState.isPreviewViewerOpen
         val density = LocalDensity.current
         val containerWidthPx = with(density) { maxWidth.toPx() }
         val containerHeightPx = with(density) { maxHeight.toPx() }
@@ -246,11 +283,13 @@ fun MainScreen(
             ShellTopBar(
               uiState = uiState,
               onOpenDrawer = { scope.launch { drawerState.open() } },
-              onOpenProjectSwitcher = { onEvent(MainUiEvent.SetProjectSwitcherOpen(true)) },
               onStartNewChat = { onEvent(MainUiEvent.StartNewChat) },
               onOpenMarketSheet = { onEvent(MainUiEvent.SetMarketSheetOpen(true)) },
               onOpenPendingApproval = openFirstPendingApproval,
-              onOpenBranchPrSheet = { onEvent(MainUiEvent.SetBranchPrSheetOpen(true)) },
+              onSelectSandboxProvider = { id -> onEvent(MainUiEvent.ActivateSandboxProvider(id)) },
+              onOpenSandboxSettings = {
+                onEvent(MainUiEvent.OpenSettings(SettingsSection.SANDBOX))
+              },
               onNavigateFilesUp = { onEvent(MainUiEvent.NavigateDirectoryUp) },
               onNavigateFilesDir = { path -> onEvent(MainUiEvent.SetCurrentDirectory(path)) },
               onOpenCreateFileDialog = { isCreateFileDialogOpen = true },
@@ -336,6 +375,22 @@ fun MainScreen(
                         },
                         onStopLivePreview = { onEvent(MainUiEvent.StopLivePreview) },
                         onOpenFilesWorkspace = { onEvent(MainUiEvent.SelectTab(WorkspaceTab.FILES)) },
+                        agentMode = uiState.agentMode,
+                        onSelectAgentMode = { onEvent(MainUiEvent.SetAgentMode(it)) },
+                        agentEffort = uiState.agentEffort,
+                        onSelectAgentEffort = { onEvent(MainUiEvent.SetAgentEffort(it)) },
+                        isThinkingEnabled = uiState.isThinkingEnabled,
+                        onToggleThinking = { onEvent(MainUiEvent.SetThinkingEnabled(it)) },
+                        onToggleApprovalMode = { allowAll ->
+                          onEvent(MainUiEvent.SetSessionAutoAllow(allowAll))
+                        },
+                        pendingExternalPreviewUrl = uiState.pendingExternalPreviewUrl,
+                        onClearPendingExternalPreview = {
+                          onEvent(MainUiEvent.ClearPendingExternalPreview)
+                        },
+                        onRegenerateReply = { msgId ->
+                          onEvent(MainUiEvent.RegenerateAgentReply(msgId))
+                        },
                       )
 
                     WorkspaceTab.FILES ->
@@ -389,50 +444,7 @@ fun MainScreen(
                 }
               }
             }
-
-            if (showSplitPreview) {
-              VerticalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-              Box(
-                modifier = Modifier.weight(1f).fillMaxSize().testTag("split_live_preview_pane"),
-              ) {
-                LivePreviewPaneContent(
-                  previewState = uiState.livePreviewState,
-                  onRefresh = { onEvent(MainUiEvent.RefreshLivePreview) },
-                  onNavigateRoute = { onEvent(MainUiEvent.NavigatePreviewRoute(it)) },
-                  onSelectViewport = { onEvent(MainUiEvent.SwitchPreviewViewport(it)) },
-                  onStopPreview = { onEvent(MainUiEvent.StopLivePreview) },
-                  onResumePreview = { onEvent(MainUiEvent.StartOrResumeLivePreview) },
-                  onClearLogs = { onEvent(MainUiEvent.ClearPreviewConsoleLogs) },
-                  onWebConsoleMessage = { isErr, msg ->
-                    onEvent(MainUiEvent.RecordPreviewConsoleMessage(isErr, msg))
-                  },
-                  onAskAgentToFix = { err ->
-                    onEvent(MainUiEvent.AskAgentToFixPreviewError(err))
-                  },
-                  onClose = { onEvent(MainUiEvent.CloseLivePreview) },
-                )
-              }
-            }
           }
-        }
-
-        if (uiState.isPreviewViewerOpen && !showSplitPreview) {
-          LivePreviewModalDialog(
-            previewState = uiState.livePreviewState,
-            onRefresh = { onEvent(MainUiEvent.RefreshLivePreview) },
-            onNavigateRoute = { onEvent(MainUiEvent.NavigatePreviewRoute(it)) },
-            onSelectViewport = { onEvent(MainUiEvent.SwitchPreviewViewport(it)) },
-            onStopPreview = { onEvent(MainUiEvent.StopLivePreview) },
-            onResumePreview = { onEvent(MainUiEvent.StartOrResumeLivePreview) },
-            onClearLogs = { onEvent(MainUiEvent.ClearPreviewConsoleLogs) },
-            onWebConsoleMessage = { isErr, msg ->
-              onEvent(MainUiEvent.RecordPreviewConsoleMessage(isErr, msg))
-            },
-            onAskAgentToFix = { err ->
-              onEvent(MainUiEvent.AskAgentToFixPreviewError(err))
-            },
-            onDismiss = { onEvent(MainUiEvent.CloseLivePreview) },
-          )
         }
 
         if (!isPagesSwitcherOpen) {
@@ -572,24 +584,40 @@ fun MainScreen(
       onDismiss = { onEvent(MainUiEvent.SetBranchPrSheetOpen(false)) },
     )
   }
+  }
 }
 
 @Composable
 private fun ShellTopBar(
   uiState: MainUiState,
   onOpenDrawer: () -> Unit,
-  onOpenProjectSwitcher: () -> Unit,
   onStartNewChat: () -> Unit,
   onOpenMarketSheet: () -> Unit,
   onOpenPendingApproval: () -> Unit,
-  onOpenBranchPrSheet: () -> Unit,
+  onSelectSandboxProvider: (String) -> Unit,
+  onOpenSandboxSettings: () -> Unit,
   onNavigateFilesUp: () -> Unit,
   onNavigateFilesDir: (String) -> Unit,
   onOpenCreateFileDialog: () -> Unit,
   onOpenCreateDirDialog: () -> Unit,
 ) {
+  val activeTheme = ShellTheme.appTheme
+  val dynamicChatTitle =
+    remember(uiState.messages, uiState.activeTab, uiState.activeProject.name) {
+      if (uiState.activeTab == WorkspaceTab.TERMINAL) {
+        "${uiState.activeProject.name} · Terminal"
+      } else {
+        val firstUserPrompt = uiState.messages.firstOrNull { !it.isAgent }?.body?.trim()
+        if (!firstUserPrompt.isNullOrBlank()) {
+          firstUserPrompt.replace('\n', ' ')
+        } else {
+          "New Chat"
+        }
+      }
+    }
+
   Surface(
-    color = MaterialTheme.colorScheme.background,
+    color = activeTheme.surfaceSolid.copy(alpha = 0.88f),
     tonalElevation = 0.dp,
     shadowElevation = 0.dp,
     modifier = Modifier.fillMaxWidth(),
@@ -650,84 +678,26 @@ private fun ShellTopBar(
               )
             }
 
-            Surface(
-              shape = CircleShape,
-              color = ShellTheme.colors.surfaceSubtle,
-              border = BorderStroke(1.dp, ShellTheme.colors.border),
-              tonalElevation = 0.dp,
-              shadowElevation = 0.dp,
-              modifier =
-                Modifier.weight(1f, fill = false)
-                  .minimumInteractiveComponentSize()
-                  .testTag("project_switcher_button")
-                  .clickable(onClick = onOpenProjectSwitcher),
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Text(
-                  text = "${uiState.activeProject.name} / ${uiState.activeProject.branch}",
-                  style = MaterialTheme.typography.labelLarge,
-                  color = MaterialTheme.colorScheme.onSurface,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                  modifier = Modifier.weight(1f, fill = false),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Icon(
-                  imageVector = Icons.Outlined.KeyboardArrowDown,
-                  contentDescription = stringResource(R.string.cd_switch_project),
-                  tint = ShellTheme.colors.secondaryText,
-                  modifier = Modifier.size(16.dp),
-                )
-              }
-            }
+            Text(
+              text = dynamicChatTitle,
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = activeTheme.textPrimary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f, fill = false).testTag("top_bar_chat_title"),
+            )
           }
 
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
           ) {
-            if (uiState.gitSyncState.boundRepoFullName != null) {
-              Surface(
-                shape = CircleShape,
-                color = ShellTheme.colors.surfaceSubtle,
-                border = BorderStroke(1.dp, ShellTheme.colors.border),
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
-                modifier =
-                  Modifier.minimumInteractiveComponentSize()
-                    .testTag("top_bar_branch_button")
-                    .clickable(onClick = onOpenBranchPrSheet),
-              ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.CallSplit,
-                    contentDescription = "Manage branches and pull requests",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(13.dp),
-                  )
-                  Spacer(modifier = Modifier.width(4.dp))
-                  Text(
-                    text = uiState.gitSyncState.branch,
-                    style = ShellCodeTextStyles.toolBadge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                }
-              }
-            }
-
             if (uiState.pendingApprovalCount > 0) {
               Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, ShellTheme.colors.dangerAccent),
+                color = activeTheme.surface,
+                border = BorderStroke(1.dp, activeTheme.danger),
                 tonalElevation = 0.dp,
                 shadowElevation = 0.dp,
                 modifier =
@@ -738,10 +708,17 @@ private fun ShellTopBar(
                 Text(
                   text = "${uiState.pendingApprovalCount} HITL",
                   style = ShellCodeTextStyles.toolBadge,
-                  color = ShellTheme.colors.dangerAccent,
-                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                  color = activeTheme.danger,
+                  modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                 )
               }
+            } else if (uiState.sandboxProviders.isNotEmpty()) {
+              ChatInputSandboxSelector(
+                sandboxProviders = uiState.sandboxProviders,
+                activeSandboxProviderId = uiState.activeSandboxProviderId,
+                onSelectSandbox = onSelectSandboxProvider,
+                onOpenManageSandboxes = onOpenSandboxSettings,
+              )
             }
 
             IconButton(
@@ -750,9 +727,9 @@ private fun ShellTopBar(
                 Modifier.minimumInteractiveComponentSize().testTag("top_bar_new_chat_button"),
             ) {
               Icon(
-                imageVector = Icons.Outlined.EditNote,
+                imageVector = Icons.Outlined.Add,
                 contentDescription = stringResource(R.string.action_new_chat),
-                tint = MaterialTheme.colorScheme.onSurface,
+                tint = activeTheme.textPrimary,
               )
             }
           }
@@ -852,11 +829,12 @@ private fun DraggableFloatingPagesSwitcherButton(
   }
 
   val cdOpenPages = stringResource(R.string.cd_open_pages_switcher)
+  val activeTheme = ShellTheme.appTheme
 
   Surface(
     shape = RoundedCornerShape(14.dp),
-    color = ShellTheme.colors.surfaceSubtle.copy(alpha = 0.94f),
-    border = BorderStroke(1.dp, ShellTheme.colors.border),
+    color = activeTheme.surfaceSolid.copy(alpha = 0.94f),
+    border = BorderStroke(1.dp, activeTheme.border),
     tonalElevation = 0.dp,
     shadowElevation = 6.dp,
     modifier =
@@ -912,7 +890,7 @@ private fun DraggableFloatingPagesSwitcherButton(
       Icon(
         imageVector = Icons.Outlined.GridView,
         contentDescription = cdOpenPages,
-        tint = MaterialTheme.colorScheme.onSurface,
+        tint = activeTheme.textPrimary,
         modifier = Modifier.size(20.dp),
       )
     }

@@ -1,6 +1,10 @@
 package com.shellpilot.app.presentation.shell.components
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -12,12 +16,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -28,10 +34,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -69,10 +80,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -80,8 +98,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shellpilot.app.ui.theme.LocalIsDarkTheme
 import com.shellpilot.app.R
+import com.shellpilot.app.domain.model.AgentEffort
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
+import com.shellpilot.app.domain.model.AgentMode
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.ChatBubbleStyle
@@ -93,8 +113,11 @@ import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.domain.model.SavedSandboxProviderConfig
 import com.shellpilot.app.domain.model.ToolExecutionResult
 import com.shellpilot.app.domain.model.ToolRiskLevel
+import com.shellpilot.app.ui.theme.AppThemeSpec
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
+import com.shellpilot.app.ui.theme.ThemeBackdrop
+import kotlin.math.sin
 
 @Composable
 fun AgentWorkspacePane(
@@ -126,75 +149,64 @@ fun AgentWorkspacePane(
   onStartOrResumeLivePreview: () -> Unit = {},
   onStopLivePreview: () -> Unit = {},
   onOpenFilesWorkspace: () -> Unit = {},
+  agentMode: AgentMode = AgentMode.BUILD,
+  onSelectAgentMode: (AgentMode) -> Unit = {},
+  agentEffort: AgentEffort = AgentEffort.MEDIUM,
+  onSelectAgentEffort: (AgentEffort) -> Unit = {},
+  isThinkingEnabled: Boolean = true,
+  onToggleThinking: (Boolean) -> Unit = {},
+  onToggleApprovalMode: (Boolean) -> Unit = {},
+  pendingExternalPreviewUrl: String? = null,
+  onClearPendingExternalPreview: () -> Unit = {},
+  onRegenerateReply: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val listState = rememberLazyListState()
-  val isDark = LocalIsDarkTheme.current
-  val isEmptyChat =
-    messages.isEmpty() ||
-      messages.all { it.id.startsWith("welcome-") || it.id.startsWith("ready-") }
+  val activeTheme = ShellTheme.appTheme
+  val isDark = activeTheme.mode == "dark"
+  val context = LocalContext.current
+  val visibleMessages =
+    remember(messages) {
+      messages.filterNot { it.id.startsWith("welcome-") || it.id.startsWith("ready-") }
+    }
+  val isEmptyChat = visibleMessages.isEmpty() && !isAgentRunning
+
+  LaunchedEffect(pendingExternalPreviewUrl) {
+    val targetUrl = pendingExternalPreviewUrl
+    if (!targetUrl.isNullOrBlank()) {
+      launchExternalBrowser(context, targetUrl)
+      onClearPendingExternalPreview()
+    }
+  }
 
   // 60fps Scroll Optimization:
   // Animate scroll only when a NEW message is appended to avoid layout thrashing during 50ms streaming token updates.
   // During streaming, snap to bottom only if already near bottom without interrupting user reading history.
-  LaunchedEffect(messages.size) {
-    if (messages.isNotEmpty()) {
-      listState.animateScrollToItem(messages.lastIndex)
+  LaunchedEffect(visibleMessages.size) {
+    if (visibleMessages.isNotEmpty()) {
+      listState.animateScrollToItem(visibleMessages.lastIndex)
     }
   }
 
-  val lastBodyLength = messages.lastOrNull()?.body?.length ?: 0
+  val lastBodyLength = visibleMessages.lastOrNull()?.body?.length ?: 0
   LaunchedEffect(lastBodyLength) {
-    if (messages.isNotEmpty() && !listState.isScrollInProgress) {
+    if (visibleMessages.isNotEmpty() && !listState.isScrollInProgress) {
       val isNearBottom =
-        listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 >= messages.lastIndex - 1
+        listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 >= visibleMessages.lastIndex - 1
       if (isNearBottom) {
-        listState.scrollToItem(messages.lastIndex)
+        listState.scrollToItem(visibleMessages.lastIndex)
       }
     }
   }
 
-  val ambientBackgroundBrush =
-    if (isDark) {
-      Brush.verticalGradient(
-        colors = listOf(Color(0xFF0F1117), Color(0xFF121722), Color(0xFF0F1117)),
-      )
-    } else {
-      Brush.verticalGradient(
-        colors = listOf(MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.background),
-      )
-    }
+  Box(modifier = modifier.fillMaxSize()) {
+    ThemeBackdrop(
+      scene = activeTheme.scene,
+      theme = activeTheme,
+      modifier = Modifier.fillMaxSize(),
+    )
 
-  Column(modifier = modifier.fillMaxSize().background(ambientBackgroundBrush)) {
-    val showStatusHeader =
-      !isEmptyChat ||
-        isAgentRunning ||
-        pendingApprovalCount > 0 ||
-        livePreviewState.isTriggerVisible
-
-    if (showStatusHeader) {
-      AgentStatusHeader(
-        loopState = loopState,
-        isAgentRunning = isAgentRunning,
-        pendingApprovalCount = pendingApprovalCount,
-        llmConfig = llmConfig,
-        chatModelSelection = chatModelSelection,
-        isActiveLlmConfigured = isActiveLlmConfigured,
-        livePreviewState = livePreviewState,
-        onOpenLivePreview = {
-          if (livePreviewState.isTriggerVisible) {
-            onOpenLivePreview()
-          } else {
-            onStartOrResumeLivePreview()
-            onOpenLivePreview()
-          }
-        },
-        onAbortAgent = onAbortAgent,
-        onClearChat = onClearChat,
-        onInspectPendingHitl = onInspectPendingHitl,
-      )
-      HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-    }
+    Column(modifier = Modifier.fillMaxSize()) {
 
     if (isAlwaysAllowEnabled || isSessionAutoAllowEnabled) {
       Surface(
@@ -294,25 +306,49 @@ fun AgentWorkspacePane(
         LazyColumn(
           state = listState,
           modifier = Modifier.fillMaxSize().testTag("agent_message_list"),
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
+          contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 76.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+          item(key = "chat_timestamp_divider", contentType = { "timestamp_divider" }) {
+            ChatTimestampDivider(
+              label = "Today · Session active",
+              theme = activeTheme,
+            )
+          }
           items(
-            items = messages,
+            items = visibleMessages,
             key = { it.id },
             contentType = { "message" },
           ) { message ->
             AgentMessageBlock(
               message = message,
-              chatBubbleStyle = chatBubbleStyle,
+              theme = activeTheme,
               onInspectToolCall = onInspectToolCall,
+              onRegenerateReply = { onRegenerateReply(message.id) },
             )
+          }
+          if (isAgentRunning && visibleMessages.none { it.timestamp == "STREAMING" }) {
+            item(key = "streaming_working_row", contentType = { "streaming_status" }) {
+              Text(
+                text = "Working...",
+                style = MaterialTheme.typography.bodySmall,
+                color = activeTheme.accent,
+                modifier = Modifier.padding(top = 2.dp).testTag("streaming_working_indicator"),
+              )
+            }
           }
           if (livePreviewState.isTriggerVisible) {
             item(key = "live_preview_chat_card", contentType = { "preview_card" }) {
               LivePreviewChatCard(
                 previewState = livePreviewState,
-                onOpenPreview = onOpenLivePreview,
+                theme = activeTheme,
+                onOpenPreview = {
+                  val targetUrl = livePreviewState.fullPreviewUrl
+                  if (targetUrl.isNotBlank()) {
+                    launchExternalBrowser(context, targetUrl)
+                  }
+                  onOpenLivePreview()
+                },
                 onResumePreview = onStartOrResumeLivePreview,
                 onStopPreview = onStopLivePreview,
               )
@@ -322,52 +358,32 @@ fun AgentWorkspacePane(
       }
     }
 
-    if (!isAgentRunning) {
-      Row(
-        modifier =
-          Modifier.fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        val quickPrompts =
-          listOf(
-            "Inspect workspace & summarize files",
-            "Audit code for security",
-            "Review tests & propose fixes",
-          )
-        quickPrompts.forEachIndexed { idx, preset ->
-          Surface(
-            shape = CircleShape,
-            color = ShellTheme.colors.surfaceSubtle.copy(alpha = 0.85f),
-            border = BorderStroke(1.dp, ShellTheme.colors.border),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            modifier =
-              Modifier.testTag("quick_prompt_$idx").clickable { onSubmitPrompt(preset) },
-          ) {
-            Text(
-              text = preset,
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-            )
-          }
-        }
-      }
-    }
+    ComposerModeStrip(
+      agentMode = agentMode,
+      onSelectAgentMode = onSelectAgentMode,
+      isAutoAllowEnabled = isAlwaysAllowEnabled || isSessionAutoAllowEnabled,
+      onToggleApprovalMode = { allowAll ->
+        if (!allowAll) onDisableAutoAllow()
+        onToggleApprovalMode(allowAll)
+      },
+      agentEffort = agentEffort,
+      onSelectAgentEffort = onSelectAgentEffort,
+      isThinkingEnabled = isThinkingEnabled,
+      onToggleThinking = onToggleThinking,
+      theme = activeTheme,
+    )
 
     AgentComposerBar(
       providerConfigs = providerConfigs,
       chatModelSelection = chatModelSelection,
       onSelectChatModel = onSelectChatModel,
-      sandboxProviders = sandboxProviders,
-      activeSandboxProviderId = activeSandboxProviderId,
-      onSelectSandboxProvider = onSelectSandboxProvider,
+      isAgentRunning = isAgentRunning,
+      onAbortAgent = onAbortAgent,
       onOpenSandboxSettings = onOpenSandboxSettings,
       onOpenFilesWorkspace = onOpenFilesWorkspace,
       onSubmitPrompt = onSubmitPrompt,
     )
+    }
   }
 }
 
@@ -423,31 +439,125 @@ private fun EmptyWelcomeState(
 }
 
 @Composable
+private fun ComposerModeStrip(
+  agentMode: AgentMode,
+  onSelectAgentMode: (AgentMode) -> Unit,
+  isAutoAllowEnabled: Boolean,
+  onToggleApprovalMode: (Boolean) -> Unit,
+  agentEffort: AgentEffort,
+  onSelectAgentEffort: (AgentEffort) -> Unit,
+  isThinkingEnabled: Boolean,
+  onToggleThinking: (Boolean) -> Unit,
+  theme: AppThemeSpec,
+) {
+  Row(
+    modifier =
+      Modifier.fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = 14.dp, vertical = 6.dp)
+        .testTag("composer_mode_strip"),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    ModeStripChip(
+      label = agentMode.label,
+      isHighlighted = agentMode == AgentMode.PLAN,
+      theme = theme,
+      testTag = "chip_agent_mode",
+      onClick = {
+        val next = if (agentMode == AgentMode.BUILD) AgentMode.PLAN else AgentMode.BUILD
+        onSelectAgentMode(next)
+      },
+    )
+    ModeStripChip(
+      label = if (isAutoAllowEnabled) "Allow all" else "Ask",
+      isHighlighted = isAutoAllowEnabled,
+      theme = theme,
+      testTag = "chip_approval_mode",
+      onClick = { onToggleApprovalMode(!isAutoAllowEnabled) },
+    )
+    ModeStripChip(
+      label = "Effort: ${agentEffort.label}",
+      isHighlighted = agentEffort == AgentEffort.HIGH,
+      theme = theme,
+      testTag = "chip_effort",
+      onClick = {
+        val next =
+          when (agentEffort) {
+            AgentEffort.LOW -> AgentEffort.MEDIUM
+            AgentEffort.MEDIUM -> AgentEffort.HIGH
+            AgentEffort.HIGH -> AgentEffort.LOW
+          }
+        onSelectAgentEffort(next)
+      },
+    )
+    ModeStripChip(
+      label = "Thinking",
+      isHighlighted = isThinkingEnabled,
+      theme = theme,
+      testTag = "chip_thinking_toggle",
+      onClick = { onToggleThinking(!isThinkingEnabled) },
+    )
+  }
+}
+
+@Composable
+private fun ModeStripChip(
+  label: String,
+  isHighlighted: Boolean,
+  theme: AppThemeSpec,
+  testTag: String,
+  onClick: () -> Unit,
+) {
+  Surface(
+    onClick = onClick,
+    shape = CircleShape,
+    color = if (isHighlighted) theme.accent.copy(alpha = 0.16f) else theme.surface,
+    border =
+      BorderStroke(
+        width = 1.dp,
+        color = if (isHighlighted) theme.accent.copy(alpha = 0.6f) else theme.border,
+      ),
+    tonalElevation = 0.dp,
+    shadowElevation = 0.dp,
+    modifier = Modifier.testTag(testTag),
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      color = if (isHighlighted) theme.accent else theme.textSecondary,
+      fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Medium,
+      modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+    )
+  }
+}
+
+@Composable
 private fun AgentComposerBar(
   providerConfigs: List<SavedProviderConfig>,
   chatModelSelection: ChatModelSelection,
   onSelectChatModel: (ChatModelSelection) -> Unit,
-  sandboxProviders: List<SavedSandboxProviderConfig>,
-  activeSandboxProviderId: String,
-  onSelectSandboxProvider: (String) -> Unit,
+  isAgentRunning: Boolean,
+  onAbortAgent: () -> Unit,
   onOpenSandboxSettings: () -> Unit,
   onOpenFilesWorkspace: () -> Unit,
   onSubmitPrompt: (String) -> Unit,
 ) {
   var promptText by remember { mutableStateOf("") }
   var attachMenuExpanded by remember { mutableStateOf(false) }
+  val activeTheme = ShellTheme.appTheme
 
   Box(
     modifier =
       Modifier.fillMaxWidth()
         .navigationBarsPadding()
         .imePadding()
-        .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
+        .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp),
   ) {
     Surface(
       shape = RoundedCornerShape(24.dp),
-      color = MaterialTheme.colorScheme.surface,
-      border = BorderStroke(1.dp, ShellTheme.colors.border),
+      color = activeTheme.surfaceSolid.copy(alpha = 0.92f),
+      border = BorderStroke(1.dp, activeTheme.border),
       tonalElevation = 0.dp,
       shadowElevation = 4.dp,
       modifier = Modifier.fillMaxWidth(),
@@ -563,47 +673,60 @@ private fun AgentComposerBar(
               currentSelection = chatModelSelection,
               onSelectModel = onSelectChatModel,
             )
-            if (sandboxProviders.isNotEmpty()) {
-              ChatInputSandboxSelector(
-                sandboxProviders = sandboxProviders,
-                activeSandboxProviderId = activeSandboxProviderId,
-                onSelectSandbox = onSelectSandboxProvider,
-                onOpenManageSandboxes = onOpenSandboxSettings,
-              )
-            }
           }
 
           Spacer(modifier = Modifier.width(8.dp))
 
           val canSend = promptText.isNotBlank()
-          Surface(
-            onClick = {
-              if (canSend) {
-                onSubmitPrompt(promptText)
-                promptText = ""
+          if (isAgentRunning) {
+            Surface(
+              onClick = onAbortAgent,
+              shape = CircleShape,
+              color = activeTheme.danger.copy(alpha = 0.18f),
+              border = BorderStroke(1.dp, activeTheme.danger),
+              tonalElevation = 0.dp,
+              shadowElevation = 0.dp,
+              modifier = Modifier.size(38.dp).testTag("abort_agent_button"),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector = Icons.Outlined.Stop,
+                  contentDescription = stringResource(R.string.cd_abort_agent),
+                  tint = activeTheme.danger,
+                  modifier = Modifier.size(18.dp),
+                )
               }
-            },
-            enabled = canSend,
-            shape = CircleShape,
-            color =
-              if (canSend) MaterialTheme.colorScheme.primary
-              else ShellTheme.colors.surfaceSubtle,
-            border =
-              if (canSend) null
-              else BorderStroke(1.dp, ShellTheme.colors.border),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            modifier = Modifier.size(38.dp).testTag("agent_send_button"),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = Icons.AutoMirrored.Outlined.Send,
-                contentDescription = stringResource(R.string.cd_send_prompt),
-                tint =
-                  if (canSend) MaterialTheme.colorScheme.onPrimary
-                  else ShellTheme.colors.secondaryText,
-                modifier = Modifier.size(18.dp),
-              )
+            }
+          } else {
+            Surface(
+              onClick = {
+                if (canSend) {
+                  onSubmitPrompt(promptText)
+                  promptText = ""
+                }
+              },
+              enabled = canSend,
+              shape = CircleShape,
+              color =
+                if (canSend) activeTheme.accent
+                else activeTheme.surface,
+              border =
+                if (canSend) null
+                else BorderStroke(1.dp, activeTheme.border),
+              tonalElevation = 0.dp,
+              shadowElevation = 0.dp,
+              modifier = Modifier.size(38.dp).testTag("agent_send_button"),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Outlined.Send,
+                  contentDescription = stringResource(R.string.cd_send_prompt),
+                  tint =
+                    if (canSend) activeTheme.canvas
+                    else activeTheme.textMuted,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
             }
           }
         }
@@ -613,7 +736,7 @@ private fun AgentComposerBar(
 }
 
 @Composable
-private fun ChatInputSandboxSelector(
+internal fun ChatInputSandboxSelector(
   sandboxProviders: List<SavedSandboxProviderConfig>,
   activeSandboxProviderId: String,
   onSelectSandbox: (String) -> Unit,
@@ -1134,6 +1257,7 @@ private fun AgentStatusHeader(
 @Composable
 private fun LivePreviewChatCard(
   previewState: LivePreviewState,
+  theme: AppThemeSpec,
   onOpenPreview: () -> Unit,
   onResumePreview: () -> Unit,
   onStopPreview: () -> Unit,
@@ -1141,19 +1265,30 @@ private fun LivePreviewChatCard(
   val isRunning = previewState.status == LivePreviewStatus.RUNNING
   val isPaused = previewState.status == LivePreviewStatus.PAUSED_IDLE
   val isError = previewState.status == LivePreviewStatus.ERROR
+  val statusDotColor =
+    when {
+      isRunning -> Color(0xFF3FB950)
+      isError -> theme.danger
+      isPaused -> theme.unsaved
+      else -> theme.accent
+    }
+  val targetName =
+    previewState.detectedSpec?.frameworkSummary
+      ?: previewState.detectedSpec?.runtimeKind?.badgeLabel
+      ?: "Live App"
+  val urlOrPortText =
+    when {
+      previewState.fullPreviewUrl.isNotBlank() -> previewState.fullPreviewUrl
+      previewState.port > 0 -> "http://127.0.0.1:${previewState.port}"
+      isPaused -> "Paused · tap Resume"
+      isError -> previewState.lastError ?: "Preview error"
+      else -> previewState.statusDetail.ifBlank { "Starting preview server..." }
+    }
 
   Surface(
-    shape = MaterialTheme.shapes.small,
-    color = MaterialTheme.colorScheme.surface,
-    border =
-      BorderStroke(
-        1.dp,
-        when {
-          isError -> ShellTheme.colors.dangerAccent
-          isRunning -> ShellTheme.colors.diffAddedText
-          else -> ShellTheme.colors.border
-        },
-      ),
+    shape = RoundedCornerShape(14.dp),
+    color = theme.surfaceSolid.copy(alpha = 0.92f),
+    border = BorderStroke(1.dp, if (isError) theme.danger else theme.border),
     tonalElevation = 0.dp,
     shadowElevation = 0.dp,
     modifier = Modifier.fillMaxWidth().testTag("chat_live_preview_card"),
@@ -1169,55 +1304,45 @@ private fun LivePreviewChatCard(
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
           modifier = Modifier.weight(1f),
         ) {
-          Icon(
-            imageVector = Icons.Outlined.Preview,
-            contentDescription = null,
-            tint =
-              if (isRunning) ShellTheme.colors.diffAddedText
-              else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(16.dp),
+          Box(
+            modifier =
+              Modifier.size(8.dp)
+                .clip(CircleShape)
+                .background(statusDotColor)
+                .testTag("preview_status_dot"),
           )
           Text(
-            text = previewState.detectedSpec?.runtimeKind?.badgeLabel ?: "PROJECT PREVIEW",
-            style = ShellCodeTextStyles.toolBadge,
-            color =
-              if (isRunning) ShellTheme.colors.diffAddedText
-              else MaterialTheme.colorScheme.onSurface,
+            text = targetName,
+            style = MaterialTheme.typography.titleSmall,
+            color = theme.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
         }
-
         Text(
-          text = previewState.sandboxProviderName,
-          style = ShellCodeTextStyles.codeSnippet,
-          color = ShellTheme.colors.secondaryText,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
+          text =
+            when (previewState.status) {
+              LivePreviewStatus.RUNNING -> "Running"
+              LivePreviewStatus.PAUSED_IDLE -> "Paused"
+              LivePreviewStatus.ERROR -> "Error"
+              LivePreviewStatus.STARTING -> "Starting"
+              LivePreviewStatus.INSTALLING -> "Installing"
+              LivePreviewStatus.DETECTING -> "Detecting"
+              LivePreviewStatus.IDLE -> "Idle"
+            },
+          style = ShellCodeTextStyles.toolBadge,
+          color = statusDotColor,
         )
       }
 
       Text(
-        text =
-          previewState.detectedSpec?.frameworkSummary
-            ?: previewState.statusDetail.ifBlank { "Live Project Preview" },
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurface,
-      )
-
-      Text(
-        text =
-          when {
-            isRunning && previewState.fullPreviewUrl.isNotBlank() ->
-              "${previewState.fullPreviewUrl} · ${previewState.statusDetail}"
-            isPaused -> "Paused automatically after inactivity · tap Resume to restart"
-            isError -> previewState.lastError ?: "Preview encountered an error"
-            else -> previewState.statusDetail.ifBlank { "Preparing sandbox preview..." }
-          },
+        text = urlOrPortText,
         style = ShellCodeTextStyles.codeSnippet,
-        color = if (isError) ShellTheme.colors.dangerAccent else ShellTheme.colors.secondaryText,
-        maxLines = 2,
+        color = if (isError) theme.danger else theme.textSecondary,
+        maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
 
@@ -1231,23 +1356,27 @@ private fun LivePreviewChatCard(
             if (isPaused) onResumePreview()
             onOpenPreview()
           },
-          shape = MaterialTheme.shapes.extraSmall,
+          shape = RoundedCornerShape(10.dp),
+          colors =
+            ButtonDefaults.buttonColors(
+              containerColor = theme.accent,
+              contentColor = theme.canvas,
+            ),
           modifier =
             Modifier.weight(1f)
-              .heightIn(min = 44.dp)
+              .heightIn(min = 40.dp)
               .testTag("open_live_preview_button"),
         ) {
           Icon(
-            imageVector = Icons.Outlined.Preview,
+            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
             contentDescription = null,
             modifier = Modifier.size(15.dp),
           )
           Spacer(modifier = Modifier.width(6.dp))
           Text(
-            text =
-              if (isPaused) stringResource(R.string.action_resume_preview)
-              else stringResource(R.string.action_live_preview),
+            text = if (isPaused) "Resume & Open in Browser" else "Open in Browser",
             style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
           )
         }
 
@@ -1257,14 +1386,13 @@ private fun LivePreviewChatCard(
         ) {
           OutlinedButton(
             onClick = onStopPreview,
-            shape = MaterialTheme.shapes.extraSmall,
-            border = BorderStroke(1.dp, ShellTheme.colors.border),
-            modifier = Modifier.heightIn(min = 44.dp).testTag("stop_live_preview_button"),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.heightIn(min = 40.dp).testTag("stop_live_preview_button"),
           ) {
-            Text(
-              text = stringResource(R.string.action_stop_preview),
-              style = MaterialTheme.typography.labelMedium,
-              color = ShellTheme.colors.dangerAccent,
+            Icon(
+              imageVector = Icons.Outlined.Stop,
+              contentDescription = stringResource(R.string.action_stop_preview),
+              modifier = Modifier.size(15.dp),
             )
           }
         }
@@ -1274,106 +1402,262 @@ private fun LivePreviewChatCard(
 }
 
 @Composable
+private fun ChatTimestampDivider(
+  label: String,
+  theme: AppThemeSpec,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("chat_timestamp_divider"),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    WavyRule(color = theme.border, modifier = Modifier.weight(1f))
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      color = theme.textMuted,
+      maxLines = 1,
+    )
+    WavyRule(color = theme.border, modifier = Modifier.weight(1f))
+  }
+}
+
+@Composable
+private fun WavyRule(
+  color: Color,
+  modifier: Modifier = Modifier,
+) {
+  Canvas(modifier = modifier.height(8.dp)) {
+    val path = Path()
+    val midY = size.height / 2f
+    val amplitude = 2f
+    val wavelength = 16f
+    var x = 0f
+    path.moveTo(0f, midY)
+    while (x <= size.width) {
+      val y = midY + sin((x / wavelength) * 2f * Math.PI.toFloat()) * amplitude
+      path.lineTo(x, y)
+      x += 4f
+    }
+    drawPath(
+      path = path,
+      color = color.copy(alpha = 0.85f),
+      style = Stroke(width = 1.1f, cap = StrokeCap.Round),
+    )
+  }
+}
+
+private fun launchExternalBrowser(
+  context: Context,
+  url: String,
+): Boolean =
+  runCatching {
+    val intent =
+      Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    context.startActivity(intent)
+    true
+  }.getOrDefault(false)
+
+@Composable
 private fun AgentMessageBlock(
   message: AgentMessage,
-  chatBubbleStyle: ChatBubbleStyle = ChatBubbleStyle.CARD,
+  theme: AppThemeSpec,
   onInspectToolCall: (AgentToolCall) -> Unit,
+  onRegenerateReply: () -> Unit,
 ) {
-  val bubbleShape =
-    when (chatBubbleStyle) {
-      ChatBubbleStyle.CARD -> MaterialTheme.shapes.small
-      ChatBubbleStyle.COMPACT -> MaterialTheme.shapes.extraSmall
-      ChatBubbleStyle.BUBBLE ->
-        RoundedCornerShape(
-          topStart = if (message.isAgent) 4.dp else 14.dp,
-          topEnd = if (message.isAgent) 14.dp else 4.dp,
-          bottomStart = 14.dp,
-          bottomEnd = 14.dp,
-        )
-    }
-  val containerColor =
-    when (chatBubbleStyle) {
-      ChatBubbleStyle.CARD ->
-        if (message.isAgent) MaterialTheme.colorScheme.surface else ShellTheme.colors.surfaceSubtle
-      ChatBubbleStyle.COMPACT ->
-        if (message.isAgent) Color.Transparent else ShellTheme.colors.surfaceSubtle
-      ChatBubbleStyle.BUBBLE ->
-        if (message.isAgent) ShellTheme.colors.surfaceSubtle
-        else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-    }
-  val borderStroke =
-    when (chatBubbleStyle) {
-      ChatBubbleStyle.CARD -> BorderStroke(1.dp, ShellTheme.colors.border)
-      ChatBubbleStyle.COMPACT -> null
-      ChatBubbleStyle.BUBBLE ->
-        BorderStroke(
-          1.dp,
-          if (message.isAgent) ShellTheme.colors.border
-          else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-        )
-    }
+  val clipboardManager = LocalClipboardManager.current
+  var copiedRecently by remember(message.id) { mutableStateOf(false) }
 
-  Column(
-    modifier = Modifier.fillMaxWidth(),
-    verticalArrangement = Arrangement.spacedBy(if (chatBubbleStyle == ChatBubbleStyle.COMPACT) 3.dp else 6.dp),
-  ) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically,
+  if (!message.isAgent) {
+    Box(
+      modifier = Modifier.fillMaxWidth().testTag("user_message_${message.id}"),
+      contentAlignment = Alignment.CenterEnd,
     ) {
-      Text(
-        text = if (message.isAgent) "AGENT // ORCHESTRATOR" else "OPERATOR",
-        style = ShellCodeTextStyles.toolBadge,
-        color = ShellTheme.colors.secondaryText,
-      )
-      Text(
-        text = if (message.timestamp == "STREAMING") "STREAMING ●" else message.timestamp,
-        style = MaterialTheme.typography.labelSmall,
-        color =
-          if (message.timestamp == "STREAMING") ShellTheme.colors.diffAddedText
-          else ShellTheme.colors.secondaryText,
-      )
-    }
-
-    Surface(
-      shape = bubbleShape,
-      color = containerColor,
-      border = borderStroke,
-      tonalElevation = 0.dp,
-      shadowElevation = 0.dp,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Column(
-        modifier = Modifier.padding(if (chatBubbleStyle == ChatBubbleStyle.COMPACT) 8.dp else 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+      Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = theme.surface,
+        border = BorderStroke(1.dp, theme.border),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier.widthIn(max = 310.dp),
       ) {
         SelectionContainer {
           Text(
             text = message.body,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = theme.textPrimary,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
           )
         }
+      }
+    }
+    return
+  }
 
-        if (message.toolCalls.isNotEmpty()) {
-          HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            message.toolCalls.forEach { call ->
-              ToolCallSchemaRow(
-                toolCall = call,
-                onClick = { onInspectToolCall(call) },
-              )
+  var thinkingExpanded by remember(message.id) { mutableStateOf(false) }
+  val isStreaming = message.timestamp == "STREAMING"
+  val isErrorMsg = message.timestamp == "ERR" || message.id.startsWith("err")
+
+  Column(
+    modifier = Modifier.fillMaxWidth().testTag("assistant_message_${message.id}"),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    if (!message.reasoning.isNullOrBlank()) {
+      Column(
+        modifier =
+          Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(theme.surface.copy(alpha = 0.55f))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .clickable { thinkingExpanded = !thinkingExpanded }
+              .testTag("thinking_disclosure_${message.id}"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text(
+            text = "Thinking process",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = theme.textSecondary,
+          )
+          if (!thinkingExpanded) {
+            Text(
+              text = message.reasoning.replace('\n', ' ').trim(),
+              style = MaterialTheme.typography.bodySmall,
+              color = theme.textMuted,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+          } else {
+            Spacer(modifier = Modifier.weight(1f))
+          }
+          Icon(
+            imageVector =
+              if (thinkingExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            contentDescription = null,
+            tint = theme.textMuted,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+        if (thinkingExpanded) {
+          Text(
+            text = message.reasoning,
+            style = MaterialTheme.typography.bodySmall,
+            color = theme.textSecondary,
+            modifier = Modifier.testTag("thinking_content_${message.id}"),
+          )
+        }
+      }
+    }
+
+    if (message.body.isNotBlank()) {
+      SelectionContainer {
+        Text(
+          text = message.body,
+          style = MaterialTheme.typography.bodyMedium,
+          color = if (isErrorMsg) theme.danger else theme.textPrimary,
+        )
+      }
+    }
+
+    if (isStreaming) {
+      Text(
+        text = "Working...",
+        style = MaterialTheme.typography.labelSmall,
+        color = theme.accent,
+        modifier = Modifier.testTag("streaming_status_label"),
+      )
+    }
+
+    if (message.toolCalls.isNotEmpty()) {
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        message.toolCalls.forEach { call ->
+          ToolCallSchemaRow(
+            toolCall = call,
+            onClick = { onInspectToolCall(call) },
+          )
+        }
+      }
+    }
+
+    if (message.toolResults.isNotEmpty()) {
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        message.toolResults.forEach { result ->
+          ToolResultObservationRow(result = result)
+        }
+      }
+    }
+
+    val hasReplyMeta =
+      message.totalTokens != null || message.contextPercent != null || message.latencyMs != null
+    val isSubstantiveCompletedReply =
+      !isStreaming &&
+        message.body.isNotBlank() &&
+        message.toolCalls.isEmpty() &&
+        (hasReplyMeta || message.timestamp == "DONE" || message.timestamp == "LLM" || message.timestamp == "STOP")
+    if (isSubstantiveCompletedReply) {
+      Row(
+        modifier = Modifier.fillMaxWidth().testTag("reply_actions_${message.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        if (hasReplyMeta) {
+          val parts = buildList {
+            message.totalTokens?.let { add("$it tok") }
+            message.contextPercent?.let { add("$it%") }
+            message.latencyMs?.let { ms ->
+              val formatted = if (ms >= 1000L) String.format("%.1fs", ms / 1000.0) else "${ms}ms"
+              add(formatted)
             }
+          }
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = theme.surface,
+            border = BorderStroke(1.dp, theme.border),
+            modifier = Modifier.testTag("reply_stats_pill_${message.id}"),
+          ) {
+            Text(
+              text = parts.joinToString(" · "),
+              style = ShellCodeTextStyles.toolBadge,
+              color = theme.textMuted,
+              modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            )
           }
         }
-
-        if (message.toolResults.isNotEmpty()) {
-          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            message.toolResults.forEach { result ->
-              ToolResultObservationRow(result = result)
-            }
-          }
+        Spacer(modifier = Modifier.weight(1f))
+        IconButton(
+          onClick = {
+            clipboardManager.setText(AnnotatedString(message.body))
+            copiedRecently = true
+          },
+          modifier = Modifier.size(30.dp).testTag("copy_reply_${message.id}"),
+        ) {
+          Icon(
+            imageVector =
+              if (copiedRecently) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+            contentDescription = "Copy reply",
+            tint = if (copiedRecently) theme.accent else theme.textMuted,
+            modifier = Modifier.size(15.dp),
+          )
+        }
+        IconButton(
+          onClick = onRegenerateReply,
+          modifier = Modifier.size(30.dp).testTag("regenerate_reply_${message.id}"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Refresh,
+            contentDescription = "Regenerate reply",
+            tint = theme.textMuted,
+            modifier = Modifier.size(15.dp),
+          )
         }
       }
     }

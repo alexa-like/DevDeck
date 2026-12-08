@@ -167,7 +167,8 @@ class NavigationAndSettingsTest {
     composeRule.onNodeWithTag("theme_toggle_button").assertDoesNotExist()
 
     // Streamlined top bar + centered empty welcome + floating composer controls
-    composeRule.onNodeWithText("edge-gateway-ts / main").assertIsDisplayed()
+    composeRule.onNodeWithTag("top_bar_chat_title").assertIsDisplayed()
+    composeRule.onNodeWithText("New Chat").assertIsDisplayed()
     composeRule.onNodeWithTag("top_bar_new_chat_button").assertIsDisplayed().performClick()
     assertTrue(captured.any { it is MainUiEvent.StartNewChat })
 
@@ -255,11 +256,11 @@ class NavigationAndSettingsTest {
     composeRule.onNodeWithTag("recent_chat_item_proj-billing").assertIsDisplayed()
     composeRule.onNodeWithTag("sidebar_settings_button").assertIsDisplayed()
 
-    // Search filters recent chats
-    composeRule.onNodeWithTag("sidebar_chat_search_input").performTextInput("JWT")
-    composeRule.onNodeWithTag("recent_chat_item_proj-api").assertIsDisplayed()
-    composeRule.onNodeWithTag("recent_chat_item_proj-billing").assertDoesNotExist()
-    composeRule.onNodeWithTag("sidebar_chat_search_input").performTextClearance()
+    // Filter tabs & utility bar in themed drawer
+    composeRule.onNodeWithTag("sidebar_filter_tabs").assertIsDisplayed()
+    composeRule.onNodeWithTag("sidebar_filter_tab_All").assertIsDisplayed()
+    composeRule.onNodeWithTag("sidebar_themes_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("sidebar_pages_button").assertIsDisplayed()
 
     // New chat triggers event
     composeRule.onNodeWithTag("sidebar_new_chat_button").performClick()

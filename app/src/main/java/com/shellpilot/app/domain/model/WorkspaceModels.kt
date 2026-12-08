@@ -112,6 +112,17 @@ data class ProjectContext(
   val boundRepoFullName: String? = null,
 )
 
+enum class AgentMode(val label: String) {
+  BUILD("Build"),
+  PLAN("Plan"),
+}
+
+enum class AgentEffort(val label: String) {
+  LOW("Low"),
+  MEDIUM("Medium"),
+  HIGH("High"),
+}
+
 data class AgentMessage(
   val id: String,
   val isAgent: Boolean,
@@ -119,6 +130,10 @@ data class AgentMessage(
   val body: String,
   val toolCalls: List<AgentToolCall> = emptyList(),
   val toolResults: List<ToolExecutionResult> = emptyList(),
+  val reasoning: String? = null,
+  val totalTokens: Int? = null,
+  val contextPercent: Int? = null,
+  val latencyMs: Long? = null,
 )
 
 data class FileNode(

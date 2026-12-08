@@ -66,6 +66,7 @@ import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.WorkspaceFilePreview
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
+import com.shellpilot.app.ui.theme.ThemeBackdrop
 
 @Composable
 fun FileExplorerPane(
@@ -190,7 +191,15 @@ fun FileExplorerPane(
       }
     }
 
-  Column(modifier = modifier.fillMaxSize().navigationBarsPadding()) {
+  val activeTheme = ShellTheme.appTheme
+  Box(modifier = modifier.fillMaxSize()) {
+    ThemeBackdrop(
+      scene = activeTheme.scene,
+      theme = activeTheme,
+      lowNoise = true,
+      modifier = Modifier.fillMaxSize(),
+    )
+    Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
     if (showTopHeaderBar) {
       FilesBreadcrumbHeader(
         currentDirectory = normalizedCwd,
@@ -242,8 +251,8 @@ fun FileExplorerPane(
       if (autocompleteResults.isNotEmpty()) {
         Surface(
           shape = RoundedCornerShape(12.dp),
-          color = MaterialTheme.colorScheme.surface,
-          border = BorderStroke(1.dp, ShellTheme.colors.border),
+          color = activeTheme.surfaceSolid.copy(alpha = 0.96f),
+          border = BorderStroke(1.dp, activeTheme.border),
           tonalElevation = 0.dp,
           shadowElevation = 4.dp,
           modifier =
@@ -311,8 +320,8 @@ fun FileExplorerPane(
       } else if (searchQuery.trim().isNotEmpty()) {
         Surface(
           shape = RoundedCornerShape(10.dp),
-          color = ShellTheme.colors.surfaceSubtle,
-          border = BorderStroke(1.dp, ShellTheme.colors.border),
+          color = activeTheme.surfaceSolid.copy(alpha = 0.96f),
+          border = BorderStroke(1.dp, activeTheme.border),
           modifier =
             Modifier.fillMaxWidth()
               .padding(horizontal = 12.dp)
@@ -342,7 +351,7 @@ fun FileExplorerPane(
     } else {
       LazyColumn(
         modifier = Modifier.weight(1f).fillMaxWidth().testTag("file_explorer_list"),
-        contentPadding = PaddingValues(vertical = 4.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 76.dp),
       ) {
         if (normalizedCwd.isNotEmpty()) {
           item(key = "__parent_up__", contentType = { "parent_up" }) {
@@ -422,8 +431,8 @@ fun FileExplorerPane(
                 contentDescription = null,
                 tint =
                   when {
-                    node.isDirectory -> MaterialTheme.colorScheme.primary
-                    isSelected -> MaterialTheme.colorScheme.onSurface
+                    node.isDirectory -> activeTheme.folder
+                    isSelected -> activeTheme.textPrimary
                     else -> ShellTheme.colors.secondaryText
                   },
                 modifier = Modifier.size(20.dp),
@@ -507,6 +516,7 @@ fun FileExplorerPane(
       },
       onDismiss = dismissCreateDir,
     )
+  }
   }
 }
 

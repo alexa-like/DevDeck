@@ -110,6 +110,7 @@ fun FileEditorScreen(
 
   val language = remember(preview.path) { CodeLanguage.fromPath(preview.path) }
   val isDark = ShellTheme.isDark
+  val activeTheme = ShellTheme.appTheme
   val fileName = preview.path.substringAfterLast('/')
   val parentDir = if ('/' in preview.path) preview.path.substringBeforeLast('/') else ""
 
@@ -120,10 +121,18 @@ fun FileEditorScreen(
     }
 
   val syntaxTransformation =
-    remember(language, isDark) {
+    remember(language, isDark, activeTheme.id) {
       VisualTransformation { text ->
         TransformedText(
-          text = SyntaxHighlighter.highlight(text.text, language, isDark),
+          text =
+            SyntaxHighlighter.highlight(
+              code = text.text,
+              language = language,
+              isDarkTheme = isDark,
+              syntaxColors = activeTheme.syntax,
+              textPrimary = activeTheme.textPrimary,
+              textMuted = activeTheme.textMuted,
+            ),
           offsetMapping = OffsetMapping.Identity,
         )
       }
@@ -174,12 +183,10 @@ fun FileEditorScreen(
 
   val verticalScroll = rememberScrollState()
   val horizontalScroll = rememberScrollState()
-  val activeLineBgColor =
-    if (isDark) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f)
+  val activeLineBgColor = activeTheme.editorActiveLine
 
   Surface(
-    color = MaterialTheme.colorScheme.background,
+    color = activeTheme.editorBg,
     modifier =
       modifier
         .fillMaxSize()
@@ -191,7 +198,7 @@ fun FileEditorScreen(
     Column(modifier = Modifier.fillMaxSize()) {
       // IDE Editor Header
       Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = activeTheme.surfaceSolid,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = Modifier.fillMaxWidth(),
@@ -232,13 +239,13 @@ fun FileEditorScreen(
                 if (hasUnsavedChanges) {
                   Surface(
                     shape = CircleShape,
-                    color = ShellTheme.colors.dangerAccent.copy(alpha = 0.16f),
+                    color = activeTheme.unsaved.copy(alpha = 0.16f),
                     modifier = Modifier.testTag("editor_unsaved_indicator"),
                   ) {
                     Text(
                       text = "● Unsaved",
                       style = ShellCodeTextStyles.toolBadge,
-                      color = ShellTheme.colors.dangerAccent,
+                      color = activeTheme.unsaved,
                       modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                   }
@@ -385,6 +392,7 @@ fun FileEditorScreen(
           Column(
             modifier =
               Modifier.widthIn(min = (gutterDigits * 10 + 18).dp)
+                .background(activeTheme.editorGutter)
                 .padding(start = 8.dp, end = 8.dp)
                 .testTag("editor_line_numbers"),
             horizontalAlignment = Alignment.End,
@@ -395,8 +403,8 @@ fun FileEditorScreen(
                 text = (idx + 1).toString(),
                 style = ShellCodeTextStyles.codeSnippet,
                 color =
-                  if (isCurrent) MaterialTheme.colorScheme.onSurface
-                  else ShellTheme.colors.secondaryText.copy(alpha = 0.6f),
+                  if (isCurrent) activeTheme.textPrimary
+                  else activeTheme.textMuted.copy(alpha = 0.72f),
                 fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                 textAlign = TextAlign.End,
               )

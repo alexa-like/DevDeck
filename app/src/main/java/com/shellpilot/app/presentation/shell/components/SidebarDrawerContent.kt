@@ -1,42 +1,43 @@
 package com.shellpilot.app.presentation.shell.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AddComment
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,15 +45,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shellpilot.app.R
 import com.shellpilot.app.domain.model.AccountProfile
 import com.shellpilot.app.domain.model.RecentChatSummary
+import com.shellpilot.app.ui.theme.AppThemeSpec
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
+import com.shellpilot.app.ui.theme.ThemeBackdrop
 
 @Composable
 fun SidebarDrawerContent(
@@ -63,292 +69,403 @@ fun SidebarDrawerContent(
   onStartNewChat: () -> Unit,
   onOpenSettings: () -> Unit,
   onCloseDrawer: () -> Unit,
+  onOpenThemes: () -> Unit = {},
+  onOpenPagesSwitcher: () -> Unit = {},
+  onOpenWorkspaceSwitcher: () -> Unit = onOpenSettings,
+  filterTabs: List<String> = emptyList(),
   modifier: Modifier = Modifier,
 ) {
-  var searchQuery by remember { mutableStateOf("") }
+  val activeTheme = ShellTheme.appTheme
+  var selectedTab by remember { mutableStateOf("All") }
+  var overflowExpanded by remember { mutableStateOf(false) }
+
+  val tabs =
+    remember(filterTabs) {
+      (listOf("All") + filterTabs.filter { it.isNotBlank() }).distinct()
+    }
+  val effectiveSelectedTab = if (selectedTab in tabs) selectedTab else "All"
 
   val filteredChats =
-    remember(recentChats, searchQuery) {
-      val q = searchQuery.trim()
-      if (q.isEmpty()) recentChats
-      else {
+    remember(recentChats, effectiveSelectedTab) {
+      if (effectiveSelectedTab == "All") {
+        recentChats
+      } else {
         recentChats.filter { chat ->
-          chat.title.contains(q, ignoreCase = true) ||
-            chat.preview.contains(q, ignoreCase = true)
+          chat.title.contains(effectiveSelectedTab, ignoreCase = true) ||
+            chat.preview.contains(effectiveSelectedTab, ignoreCase = true) ||
+            chat.projectId.contains(effectiveSelectedTab, ignoreCase = true)
         }
       }
     }
 
-  ModalDrawerSheet(
-    drawerContainerColor = MaterialTheme.colorScheme.surface,
-    drawerContentColor = MaterialTheme.colorScheme.onSurface,
-    drawerTonalElevation = 0.dp,
+  val nowMs = remember(filteredChats) { System.currentTimeMillis() }
+  val groupedChats =
+    remember(filteredChats, nowMs) {
+      val dayMs = 24L * 60L * 60L * 1000L
+      val today = mutableListOf<RecentChatSummary>()
+      val yesterday = mutableListOf<RecentChatSummary>()
+      val older = mutableListOf<RecentChatSummary>()
+      filteredChats.forEach { chat ->
+        val age = (nowMs - chat.updatedAtMs).coerceAtLeast(0L)
+        when {
+          age < dayMs -> today += chat
+          age < dayMs * 2L -> yesterday += chat
+          else -> older += chat
+        }
+      }
+      buildList {
+        if (today.isNotEmpty()) add("Today" to today)
+        if (yesterday.isNotEmpty()) add("Yesterday" to yesterday)
+        if (older.isNotEmpty()) add("Older" to older)
+      }
+    }
+
+  Surface(
+    color = Color.Transparent,
+    tonalElevation = 0.dp,
+    shadowElevation = 0.dp,
     modifier = modifier.widthIn(max = 312.dp).fillMaxHeight().testTag("sidebar_drawer"),
   ) {
-    Column(
-      modifier = Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding(),
-    ) {
-      // Header + New Chat button
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Outlined.History,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(17.dp),
-          )
-          Text(
-            text = stringResource(R.string.sidebar_recent_chats),
-            style = ShellCodeTextStyles.toolBadge,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          OutlinedButton(
-            onClick = onStartNewChat,
-            shape = MaterialTheme.shapes.extraSmall,
-            border = BorderStroke(1.dp, ShellTheme.colors.border),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
-            modifier = Modifier.heightIn(min = 48.dp).testTag("sidebar_new_chat_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.AddComment,
-              contentDescription = null,
-              modifier = Modifier.size(14.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(stringResource(R.string.action_new_chat), style = MaterialTheme.typography.labelSmall)
-          }
-          IconButton(
-            onClick = onCloseDrawer,
-            modifier = Modifier.minimumInteractiveComponentSize().testTag("sidebar_close_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.Close,
-              contentDescription = stringResource(R.string.cd_close_drawer),
-            )
-          }
-        }
-      }
-
-      // Search input for Recent Chats
-      OutlinedTextField(
-        value = searchQuery,
-        onValueChange = { searchQuery = it },
-        placeholder = {
-          Text(
-            text = stringResource(R.string.sidebar_search_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = ShellTheme.colors.secondaryText,
-          )
-        },
-        leadingIcon = {
-          Icon(
-            imageVector = Icons.Outlined.Search,
-            contentDescription = null,
-            modifier = Modifier.size(17.dp),
-          )
-        },
-        trailingIcon = {
-          if (searchQuery.isNotEmpty()) {
-            IconButton(
-              onClick = { searchQuery = "" },
-              modifier = Modifier.minimumInteractiveComponentSize(),
-            ) {
-              Icon(
-                imageVector = Icons.Outlined.Close,
-                contentDescription = "Clear search",
-                modifier = Modifier.size(15.dp),
-              )
-            }
-          }
-        },
-        singleLine = true,
-        textStyle = MaterialTheme.typography.bodySmall,
-        colors =
-          OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = MaterialTheme.colorScheme.onSurface,
-            unfocusedBorderColor = ShellTheme.colors.border,
-            focusedContainerColor = ShellTheme.colors.surfaceSubtle,
-            unfocusedContainerColor = ShellTheme.colors.surfaceSubtle,
-          ),
+    Box(modifier = Modifier.fillMaxSize()) {
+      ThemeBackdrop(
+        scene = activeTheme.scene,
+        theme = activeTheme,
+        lowNoise = true,
+        modifier = Modifier.fillMaxSize(),
+      )
+      Box(
         modifier =
-          Modifier.fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .testTag("sidebar_chat_search_input"),
+          Modifier.fillMaxSize()
+            .background(activeTheme.surfaceSolid.copy(alpha = 0.82f)),
       )
 
-      HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-
-      // Recent Chats History List (virtualized & optimized)
-      LazyColumn(
-        modifier = Modifier.weight(1f).fillMaxWidth().testTag("sidebar_recent_chats_list"),
-        contentPadding = PaddingValues(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        if (filteredChats.isEmpty()) {
-          item {
-            Surface(
-              shape = MaterialTheme.shapes.small,
-              color = ShellTheme.colors.surfaceSubtle,
-              border = BorderStroke(1.dp, ShellTheme.colors.border),
-              tonalElevation = 0.dp,
-              shadowElevation = 0.dp,
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Column(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
-                Icon(
-                  imageVector = Icons.Outlined.ChatBubbleOutline,
-                  contentDescription = null,
-                  tint = ShellTheme.colors.secondaryText,
-                  modifier = Modifier.size(20.dp),
-                )
-                Text(
-                  text =
-                    if (searchQuery.isBlank()) "No recent chats yet"
-                    else "No chats match \"$searchQuery\"",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = ShellTheme.colors.secondaryText,
-                )
-              }
-            }
-          }
-        } else {
-          items(filteredChats, key = { it.projectId }, contentType = { "recent_chat" }) { chat ->
-            val isActive = chat.projectId == activeProjectId
-            Surface(
-              shape = MaterialTheme.shapes.small,
-              color =
-                if (isActive) ShellTheme.colors.surfaceSubtle
-                else MaterialTheme.colorScheme.surface,
-              border =
-                BorderStroke(
-                  1.dp,
-                  if (isActive) MaterialTheme.colorScheme.primary
-                  else ShellTheme.colors.border,
-                ),
-              tonalElevation = 0.dp,
-              shadowElevation = 0.dp,
-              modifier =
-                Modifier.fillMaxWidth()
-                  .heightIn(min = 50.dp)
-                  .testTag("recent_chat_item_${chat.projectId}")
-                  .clickable { onSelectChat(chat.projectId) },
-            ) {
-              Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-              ) {
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Text(
-                    text = chat.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                  )
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text(
-                    text = "${chat.messageCount}",
-                    style = ShellCodeTextStyles.toolBadge,
-                    color =
-                      if (isActive) MaterialTheme.colorScheme.primary
-                      else ShellTheme.colors.secondaryText,
-                  )
-                }
-                Text(
-                  text = chat.preview,
-                  style = MaterialTheme.typography.bodySmall,
-                  color = ShellTheme.colors.secondaryText,
-                  maxLines = 2,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              }
-            }
-          }
-        }
-      }
-
-      // Pinned bottom Settings button
-      HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-      Surface(
-        color = ShellTheme.colors.surfaceSubtle,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+      Column(
         modifier =
-          Modifier.fillMaxWidth()
-            .heightIn(min = 54.dp)
-            .testTag("sidebar_settings_button")
-            .clickable(onClick = onOpenSettings),
+          Modifier.fillMaxHeight()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
       ) {
+        // Top Row: app name, + new chat, overflow menu
         Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+          modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.weight(1f),
-          ) {
-            Surface(
-              shape = CircleShape,
-              color = MaterialTheme.colorScheme.primary,
-              tonalElevation = 0.dp,
-              shadowElevation = 0.dp,
-              modifier = Modifier.size(32.dp),
+          Text(
+            text = stringResource(R.string.app_name),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = activeTheme.textPrimary,
+            maxLines = 1,
+          )
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+              onClick = {
+                onStartNewChat()
+                onCloseDrawer()
+              },
+              modifier = Modifier.size(36.dp).testTag("sidebar_new_chat_button"),
             ) {
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
+              Icon(
+                imageVector = Icons.Outlined.Add,
+                contentDescription = stringResource(R.string.action_new_chat),
+                tint = activeTheme.textPrimary,
+                modifier = Modifier.size(19.dp),
+              )
+            }
+            Box {
+              IconButton(
+                onClick = { overflowExpanded = true },
+                modifier = Modifier.size(36.dp).testTag("sidebar_overflow_menu_button"),
               ) {
-                Text(
-                  text = accountProfile.username.take(1).uppercase(),
-                  style = MaterialTheme.typography.titleSmall,
-                  color = MaterialTheme.colorScheme.onPrimary,
+                Icon(
+                  imageVector = Icons.Outlined.MoreVert,
+                  contentDescription = "Drawer options",
+                  tint = activeTheme.textSecondary,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+              DropdownMenu(
+                expanded = overflowExpanded,
+                onDismissRequest = { overflowExpanded = false },
+              ) {
+                DropdownMenuItem(
+                  text = { Text("Themes") },
+                  onClick = {
+                    overflowExpanded = false
+                    onCloseDrawer()
+                    onOpenThemes()
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Pages") },
+                  onClick = {
+                    overflowExpanded = false
+                    onCloseDrawer()
+                    onOpenPagesSwitcher()
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Settings") },
+                  onClick = {
+                    overflowExpanded = false
+                    onCloseDrawer()
+                    onOpenSettings()
+                  },
                 )
               }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          }
+        }
+
+        // Horizontal filter tabs (All + active providers/workspaces)
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .horizontalScroll(rememberScrollState())
+              .padding(horizontal = 14.dp, vertical = 6.dp)
+              .testTag("sidebar_filter_tabs"),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          tabs.forEach { tab ->
+            val selected = tab == effectiveSelectedTab
+            Surface(
+              onClick = { selectedTab = tab },
+              shape = CircleShape,
+              color = if (selected) activeTheme.accent.copy(alpha = 0.18f) else activeTheme.surface,
+              border =
+                BorderStroke(
+                  1.dp,
+                  if (selected) activeTheme.accent.copy(alpha = 0.55f) else activeTheme.border,
+                ),
+              tonalElevation = 0.dp,
+              shadowElevation = 0.dp,
+              modifier = Modifier.testTag("sidebar_filter_tab_$tab"),
+            ) {
               Text(
-                text = stringResource(R.string.action_settings),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                text = tab,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) activeTheme.accent else activeTheme.textSecondary,
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
               )
+            }
+          }
+        }
+
+        HorizontalDivider(thickness = 1.dp, color = activeTheme.border.copy(alpha = 0.6f))
+
+        // Grouped chat sections (Today, Yesterday, Older)
+        LazyColumn(
+          modifier = Modifier.weight(1f).fillMaxWidth().testTag("sidebar_chat_list"),
+          contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 76.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          groupedChats.forEach { (sectionTitle, chats) ->
+            item(key = "section_$sectionTitle", contentType = { "section_header" }) {
               Text(
-                text = "${accountProfile.username} · Providers, Sandbox & Security",
+                text = sectionTitle,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = activeTheme.textMuted,
+                modifier =
+                  Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    .testTag("sidebar_section_$sectionTitle"),
+              )
+            }
+            items(items = chats, key = { it.projectId }, contentType = { "chat_row" }) { chat ->
+              val isSelected = chat.projectId == activeProjectId
+              SidebarChatRow(
+                chat = chat,
+                isSelected = isSelected,
+                relativeAge = formatRelativeAge(nowMs - chat.updatedAtMs),
+                theme = activeTheme,
+                onClick = {
+                  onSelectChat(chat.projectId)
+                  onCloseDrawer()
+                },
+              )
+            }
+          }
+
+          if (groupedChats.isEmpty()) {
+            item(key = "empty_recent_chats") {
+              Text(
+                text = "No matching conversations.",
                 style = MaterialTheme.typography.bodySmall,
-                color = ShellTheme.colors.secondaryText,
+                color = activeTheme.textMuted,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp),
+              )
+            }
+          }
+        }
+
+        HorizontalDivider(thickness = 1.dp, color = activeTheme.border.copy(alpha = 0.7f))
+
+        // Bottom utility bar: Settings, Themes palette, Pages/tools grid, workspace/account switcher
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .padding(horizontal = 10.dp, vertical = 8.dp)
+              .testTag("sidebar_utility_bar"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          IconButton(
+            onClick = {
+              onCloseDrawer()
+              onOpenSettings()
+            },
+            modifier = Modifier.size(36.dp).testTag("sidebar_settings_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Settings,
+              contentDescription = "Settings",
+              tint = activeTheme.textSecondary,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+
+          IconButton(
+            onClick = {
+              onCloseDrawer()
+              onOpenThemes()
+            },
+            modifier = Modifier.size(36.dp).testTag("sidebar_themes_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Palette,
+              contentDescription = "Themes",
+              tint = activeTheme.textSecondary,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+
+          IconButton(
+            onClick = {
+              onCloseDrawer()
+              onOpenPagesSwitcher()
+            },
+            modifier = Modifier.size(36.dp).testTag("sidebar_pages_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.GridView,
+              contentDescription = "Pages switcher",
+              tint = activeTheme.textSecondary,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+
+          Spacer(modifier = Modifier.weight(1f))
+
+          Surface(
+            onClick = {
+              onCloseDrawer()
+              onOpenWorkspaceSwitcher()
+            },
+            shape = CircleShape,
+            color = activeTheme.surface,
+            border = BorderStroke(1.dp, activeTheme.border),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.testTag("sidebar_account_workspace_button"),
+          ) {
+            Row(
+              modifier = Modifier.padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Box(
+                modifier =
+                  Modifier.size(22.dp)
+                    .clip(CircleShape)
+                    .background(activeTheme.accent),
+                contentAlignment = Alignment.Center,
+              ) {
+                Text(
+                  text = accountProfile.username.trim().take(1).uppercase().ifBlank { "O" },
+                  style = ShellCodeTextStyles.toolBadge,
+                  fontWeight = FontWeight.Bold,
+                  color = activeTheme.canvas,
+                )
+              }
+              Text(
+                text = accountProfile.username.ifBlank { "Operator" },
+                style = MaterialTheme.typography.labelSmall,
+                color = activeTheme.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
             }
           }
-          Icon(
-            imageVector = Icons.Outlined.Settings,
-            contentDescription = stringResource(R.string.action_settings),
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(20.dp),
-          )
         }
       }
     }
+  }
+}
+
+@Composable
+private fun SidebarChatRow(
+  chat: RecentChatSummary,
+  isSelected: Boolean,
+  relativeAge: String,
+  theme: AppThemeSpec,
+  onClick: () -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = if (isSelected) theme.accent.copy(alpha = 0.14f) else Color.Transparent,
+    border =
+      if (isSelected) BorderStroke(1.dp, theme.accent.copy(alpha = 0.4f))
+      else null,
+    tonalElevation = 0.dp,
+    shadowElevation = 0.dp,
+    modifier =
+      Modifier.fillMaxWidth()
+        .testTag("recent_chat_item_${chat.projectId}")
+        .clickable(onClick = onClick),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Outlined.ChatBubbleOutline,
+        contentDescription = null,
+        tint = if (isSelected) theme.accent else theme.textMuted,
+        modifier = Modifier.size(15.dp),
+      )
+      Text(
+        text = chat.title,
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (isSelected) theme.textPrimary else theme.textSecondary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
+      )
+      Text(
+        text = relativeAge,
+        style = ShellCodeTextStyles.toolBadge,
+        color = theme.textMuted,
+        maxLines = 1,
+      )
+    }
+  }
+}
+
+private fun formatRelativeAge(ageMs: Long): String {
+  val safeMs = ageMs.coerceAtLeast(0L)
+  val minutes = safeMs / 60_000L
+  val hours = minutes / 60L
+  val days = hours / 24L
+  return when {
+    minutes < 2L -> "now"
+    minutes < 60L -> "${minutes}m"
+    hours < 24L -> "${hours}h"
+    days < 30L -> "${days}d"
+    else -> "${days / 30L}mo"
   }
 }

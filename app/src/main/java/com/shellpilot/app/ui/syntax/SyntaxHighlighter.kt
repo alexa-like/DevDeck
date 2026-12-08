@@ -10,6 +10,7 @@ import com.shellpilot.app.ui.theme.DarkPrimaryText
 import com.shellpilot.app.ui.theme.DarkSecondaryText
 import com.shellpilot.app.ui.theme.LightPrimaryText
 import com.shellpilot.app.ui.theme.LightSecondaryText
+import com.shellpilot.app.ui.theme.ThemeSyntaxColors
 
 enum class CodeLanguage {
   KOTLIN,
@@ -82,8 +83,24 @@ object SyntaxHighlighter {
     code: String,
     language: CodeLanguage,
     isDarkTheme: Boolean,
+    syntaxColors: ThemeSyntaxColors? = null,
+    textPrimary: Color? = null,
+    textMuted: Color? = null,
   ): AnnotatedString {
-    val palette = if (isDarkTheme) darkPalette else lightPalette
+    val basePalette = if (isDarkTheme) darkPalette else lightPalette
+    val palette =
+      if (syntaxColors != null) {
+        basePalette.copy(
+          plain = textPrimary ?: basePalette.plain,
+          keyword = syntaxColors.keyword,
+          string = syntaxColors.string,
+          number = syntaxColors.fn,
+          type = syntaxColors.type,
+          comment = textMuted ?: basePalette.comment,
+        )
+      } else {
+        basePalette
+      }
     if (language == CodeLanguage.PLAIN) {
       return AnnotatedString(code, spanStyle = SpanStyle(color = palette.plain))
     }

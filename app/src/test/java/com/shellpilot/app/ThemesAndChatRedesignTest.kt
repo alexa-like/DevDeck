@@ -1,0 +1,246 @@
+package com.shellpilot.app
+
+import android.app.Application
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
+import com.shellpilot.app.data.local.prefs.UserPreferencesRepository
+import com.shellpilot.app.domain.model.AgentEffort
+import com.shellpilot.app.domain.model.AgentLoopState
+import com.shellpilot.app.domain.model.AgentMessage
+import com.shellpilot.app.domain.model.AgentMode
+import com.shellpilot.app.domain.model.ProjectContext
+import com.shellpilot.app.domain.model.RecentChatSummary
+import com.shellpilot.app.presentation.shell.MainScreen
+import com.shellpilot.app.presentation.shell.MainUiEvent
+import com.shellpilot.app.presentation.shell.MainUiState
+import com.shellpilot.app.presentation.shell.components.ThemesScreen
+import com.shellpilot.app.ui.theme.DEFAULT_THEME_ID
+import com.shellpilot.app.ui.theme.ShellPilotTheme
+import com.shellpilot.app.ui.theme.THEMES
+import com.shellpilot.app.ui.theme.findThemeById
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w420dp-h900dp")
+class ThemesAndChatRedesignTest {
+
+  @get:Rule val composeRule = createComposeRule()
+
+  private val sampleProject =
+    ProjectContext(
+      id = "chat-2",
+      name = "edge-gateway-ts",
+      branch = "main",
+      sandboxImage = "ubuntu-proot",
+      remotePath = "/workspace/edge-gateway-ts",
+    )
+
+  @Test
+  fun `themes schema has 6 themes and ThemesScreen supports search preview cancel and done`() {
+    assertEquals(6, THEMES.size)
+    assertEquals(2, THEMES.count { it.mode == "light" })
+    assertEquals(4, THEMES.count { it.mode == "dark" })
+
+    var activeId = DEFAULT_THEME_ID
+    var doneCount = 0
+    var cancelCount = 0
+
+    composeRule.setContent {
+      val theme = findThemeById(activeId)
+      ShellPilotTheme(activeTheme = theme, darkTheme = theme.mode == "dark") {
+        ThemesScreen(
+          activeThemeId = activeId,
+          onPreviewTheme = { activeId = it },
+          onDone = { doneCount++ },
+          onCancel = { cancelCount++ },
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("themes_picker_screen").assertIsDisplayed()
+    composeRule.onNodeWithText("Light theme").assertIsDisplayed()
+    composeRule.onNodeWithTag("themes_grid").performScrollToNode(hasTestTag("theme_card_porcelain"))
+    composeRule.onNodeWithTag("theme_card_porcelain").assertIsDisplayed()
+    composeRule.onNodeWithTag("themes_grid").performScrollToNode(hasTestTag("theme_card_nebula"))
+    composeRule.onNodeWithText("Dark theme").assertIsDisplayed()
+    composeRule.onNodeWithTag("theme_card_nebula").assertIsDisplayed()
+
+    composeRule.onNodeWithTag("themes_search_toggle").performClick()
+    composeRule.onNodeWithTag("themes_search_input").performTextInput("Ember")
+    composeRule.onNodeWithTag("theme_card_ember-peaks").assertIsDisplayed()
+    composeRule.onNodeWithTag("theme_card_porcelain").assertDoesNotExist()
+
+    composeRule.onNodeWithTag("theme_card_ember-peaks").performClick()
+    assertEquals("ember-peaks", activeId)
+
+    composeRule.onNodeWithTag("themes_done_button").performClick()
+    assertEquals(1, doneCount)
+
+    composeRule.onNodeWithTag("themes_back_button").performClick()
+    assertEquals(1, cancelCount)
+  }
+
+  @Test
+  fun `user preferences persist active themeId across reads`() = runBlocking {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val prefsRepo = UserPreferencesRepository.create(app)
+    prefsRepo.setThemeId("moonlit-lake")
+    val loaded = prefsRepo.preferencesFlow.first()
+    assertEquals("moonlit-lake", loaded.themeId)
+    prefsRepo.setThemeId(DEFAULT_THEME_ID)
+  }
+
+  @Test
+  fun `chat stream renders atmospheric layout dynamic title thinking disclosure stats and mode strip`() {
+    val captured = mutableListOf<MainUiEvent>()
+    val messages =
+      listOf(
+        AgentMessage(
+          id = "welcome-1",
+          isAgent = true,
+          timestamp = "INIT",
+          body = "Workspace 'chat-2' loaded...",
+        ),
+        AgentMessage(
+          id = "u-1",
+          isAgent = false,
+          timestamp = "NOW",
+          body = "Audit auth token refresh",
+        ),
+        AgentMessage(
+          id = "a-1",
+          isAgent = true,
+          timestamp = "DONE",
+          body = "Token refresh rotation verified with zero leaks.",
+          reasoning = "Checked refresh endpoint and storage expiry guards.",
+          totalTokens = 184,
+          contextPercent = 2,
+          latencyMs = 1200L,
+        ),
+      )
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = true) {
+        MainScreen(
+          uiState =
+            MainUiState(
+              activeProject = sampleProject,
+              projects = listOf(sampleProject),
+              messages = messages,
+              agentMode = AgentMode.BUILD,
+              agentEffort = AgentEffort.MEDIUM,
+              isThinkingEnabled = true,
+            ),
+          onEvent = { captured += it },
+        )
+      }
+    }
+
+    // Top bar has dynamic chat title, not project/branch pill
+    composeRule.onNodeWithTag("top_bar_chat_title").assertIsDisplayed()
+    composeRule.onNodeWithTag("top_bar_chat_title").assertTextEquals("Audit auth token refresh")
+    composeRule.onNodeWithTag("project_switcher_button").assertDoesNotExist()
+    composeRule.onNodeWithTag("quick_prompt_0").assertDoesNotExist()
+
+    // Seeded welcome box is hidden; timestamp divider, user bubble, assistant prose, thinking, stats & actions render
+    composeRule.onNodeWithText("Workspace 'chat-2' loaded...").assertDoesNotExist()
+    composeRule.onNodeWithText("AGENT // ORCHESTRATOR").assertDoesNotExist()
+    composeRule.onNodeWithText("OPERATOR").assertDoesNotExist()
+    composeRule.onNodeWithTag("chat_timestamp_divider").assertIsDisplayed()
+    composeRule.onNodeWithTag("user_message_u-1").assertIsDisplayed()
+    composeRule.onNodeWithTag("assistant_message_a-1").assertIsDisplayed()
+    composeRule.onNodeWithText("Token refresh rotation verified with zero leaks.").assertIsDisplayed()
+
+    // Thinking disclosure starts collapsed and expands on tap
+    composeRule.onNodeWithTag("thinking_disclosure_a-1").assertIsDisplayed()
+    composeRule.onNodeWithTag("thinking_content_a-1").assertDoesNotExist()
+    composeRule.onNodeWithTag("thinking_disclosure_a-1").performClick()
+    composeRule.onNodeWithTag("thinking_content_a-1").assertIsDisplayed()
+
+    // Stats pill & Copy/Regenerate actions
+    composeRule.onNodeWithTag("reply_stats_pill_a-1").assertIsDisplayed()
+    composeRule.onNodeWithTag("copy_reply_a-1").performClick()
+    composeRule.onNodeWithTag("regenerate_reply_a-1").performClick()
+    assertTrue(captured.any { it is MainUiEvent.RegenerateAgentReply && it.messageId == "a-1" })
+
+    // Mode strip chips
+    composeRule.onNodeWithTag("composer_mode_strip").assertIsDisplayed()
+    composeRule.onNodeWithTag("chip_agent_mode").performClick()
+    composeRule.onNodeWithTag("chip_approval_mode").performClick()
+    composeRule.onNodeWithTag("chip_effort").performClick()
+    composeRule.onNodeWithTag("chip_thinking_toggle").performClick()
+    assertTrue(captured.any { it is MainUiEvent.SetAgentMode && it.mode == AgentMode.PLAN })
+    assertTrue(captured.any { it is MainUiEvent.SetSessionAutoAllow && it.enabled })
+    assertTrue(captured.any { it is MainUiEvent.SetAgentEffort && it.effort == AgentEffort.HIGH })
+    assertTrue(captured.any { it is MainUiEvent.SetThinkingEnabled && !it.enabled })
+  }
+
+  @Test
+  fun `streaming state swaps Send for Stop and sidebar shows grouped chats with Themes shortcut`() {
+    val captured = mutableListOf<MainUiEvent>()
+    val nowMs = System.currentTimeMillis()
+    val chats =
+      listOf(
+        RecentChatSummary(
+          projectId = "chat-2",
+          title = "Current chat",
+          preview = "Active",
+          timestampLabel = "now",
+          messageCount = 2,
+          updatedAtMs = nowMs - 30_000L,
+        ),
+        RecentChatSummary(
+          projectId = "chat-yday",
+          title = "Yesterday chat",
+          preview = "Old",
+          timestampLabel = "1d",
+          messageCount = 2,
+          updatedAtMs = nowMs - 30L * 60L * 60L * 1000L,
+        ),
+      )
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = true) {
+        MainScreen(
+          uiState =
+            MainUiState(
+              activeProject = sampleProject,
+              projects = listOf(sampleProject),
+              recentChats = chats,
+              loopState = AgentLoopState.Thinking(1, "Working"),
+            ),
+          onEvent = { captured += it },
+        )
+      }
+    }
+
+    // Streaming swaps Send for Stop and shows Working...
+    composeRule.onNodeWithTag("abort_agent_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("agent_send_button").assertDoesNotExist()
+    composeRule.onNodeWithTag("streaming_working_indicator").assertIsDisplayed()
+
+    // Open drawer and verify Today / Yesterday groups and Themes button
+    composeRule.onNodeWithTag("sidebar_menu_button").performClick()
+    composeRule.onNodeWithTag("sidebar_drawer").assertIsDisplayed()
+    composeRule.onNodeWithTag("sidebar_section_Today").assertIsDisplayed()
+    composeRule.onNodeWithTag("sidebar_section_Yesterday").assertIsDisplayed()
+    composeRule.onNodeWithTag("sidebar_themes_button").assertIsDisplayed().performClick()
+    assertTrue(captured.contains(MainUiEvent.OpenThemesPicker))
+  }
+}

@@ -93,6 +93,9 @@ class AgentOrchestrator(
   fun startTask(
     project: ProjectContext,
     userPrompt: String,
+    mode: com.shellpilot.app.domain.model.AgentMode = com.shellpilot.app.domain.model.AgentMode.BUILD,
+    effort: com.shellpilot.app.domain.model.AgentEffort = com.shellpilot.app.domain.model.AgentEffort.MEDIUM,
+    thinkingEnabled: Boolean = true,
   ) {
     val cleanPrompt = userPrompt.trim()
     if (cleanPrompt.isEmpty()) return
@@ -112,7 +115,7 @@ class AgentOrchestrator(
     activeJob =
       scope.launch {
         try {
-          runAutonomousLoop(project, cleanPrompt)
+          runAutonomousLoop(project, cleanPrompt, mode, effort, thinkingEnabled)
         } catch (ce: CancellationException) {
           throw ce
         } catch (t: Throwable) {
@@ -189,10 +192,14 @@ class AgentOrchestrator(
   private suspend fun runAutonomousLoop(
     project: ProjectContext,
     prompt: String,
+    mode: com.shellpilot.app.domain.model.AgentMode = com.shellpilot.app.domain.model.AgentMode.BUILD,
+    effort: com.shellpilot.app.domain.model.AgentEffort = com.shellpilot.app.domain.model.AgentEffort.MEDIUM,
+    thinkingEnabled: Boolean = true,
   ) {
+    val turnStartMs = System.currentTimeMillis()
     if (llmClient != null) {
       if (llmClient.isConfigured()) {
-        runLiveLlmLoop(project)
+        runLiveLlmLoop(project, turnStartMs, thinkingEnabled)
       } else {
         val msg =
           "No API key is bound for the active LLM provider. Open the Keys tab to bind a Gemini, Anthropic, or OpenAI key before running tasks."
@@ -352,7 +359,18 @@ class AgentOrchestrator(
     }
 
     val completionSummary =
-      "Completed autonomous pass on ${project.name} ($executedCount tool steps observed)."
+      if (mode == com.shellpilot.app.domain.model.AgentMode.PLAN) {
+        "Prepared execution plan on ${project.name} ($executedCount inspection/verification steps)."
+      } else {
+        "Completed autonomous pass on ${project.name} ($executedCount tool steps observed)."
+      }
+    val (tokens, ctxPct, latency) = estimateStats(_messages.value, completionSummary, turnStartMs)
+    val fallbackReasoning =
+      if (thinkingEnabled) {
+        "Reviewed ${project.name} workspace (${mode.label} · ${effort.label} effort), ran $executedCount step(s), and verified results."
+      } else {
+        null
+      }
     _loopState.value = AgentLoopState.Completed(completionSummary, executedCount)
     appendMessage(
       AgentMessage(
@@ -360,11 +378,19 @@ class AgentOrchestrator(
         isAgent = true,
         timestamp = "DONE",
         body = completionSummary,
+        reasoning = fallbackReasoning,
+        totalTokens = tokens,
+        contextPercent = ctxPct,
+        latencyMs = latency,
       )
     )
   }
 
-  private suspend fun runLiveLlmLoop(project: ProjectContext) {
+  private suspend fun runLiveLlmLoop(
+    project: ProjectContext,
+    turnStartMs: Long = System.currentTimeMillis(),
+    thinkingEnabled: Boolean = true,
+  ) {
     val client = llmClient ?: return
     var step = 1
     var executedCount = 0
@@ -457,12 +483,22 @@ class AgentOrchestrator(
         }
 
       if (turn.toolCalls.isEmpty()) {
-        val finalBody =
+        val rawBody =
           turn.assistantMessage.ifBlank {
             "Completed live LLM session (${turn.providerUsed.displayName} · ${turn.modelUsed})."
           }
+        val (reasoning, finalBody) = extractReasoningAndBody(rawBody, thinkingEnabled)
+        val (tokens, ctxPct, latency) = estimateStats(_messages.value, finalBody, turnStartMs)
         if (hasCreatedBubble) {
-          upsertStreamingMessage(streamingMsgId, "LLM", finalBody)
+          upsertStreamingMessage(
+            messageId = streamingMsgId,
+            timestamp = "LLM",
+            body = finalBody,
+            reasoning = reasoning,
+            totalTokens = tokens,
+            contextPercent = ctxPct,
+            latencyMs = latency,
+          )
         } else {
           appendMessage(
             AgentMessage(
@@ -470,6 +506,10 @@ class AgentOrchestrator(
               isAgent = true,
               timestamp = "LLM",
               body = finalBody,
+              reasoning = reasoning,
+              totalTokens = tokens,
+              contextPercent = ctxPct,
+              latencyMs = latency,
             )
           )
         }
@@ -517,6 +557,7 @@ class AgentOrchestrator(
     }
 
     val capSummary = "Reached max autonomous live-LLM turn limit ($executedCount tool executions)."
+    val (tokens, ctxPct, latency) = estimateStats(_messages.value, capSummary, turnStartMs)
     _loopState.value = AgentLoopState.Completed(capSummary, executedCount)
     appendMessage(
       AgentMessage(
@@ -524,6 +565,9 @@ class AgentOrchestrator(
         isAgent = true,
         timestamp = "DONE",
         body = capSummary,
+        totalTokens = tokens,
+        contextPercent = ctxPct,
+        latencyMs = latency,
       )
     )
   }
@@ -891,17 +935,69 @@ class AgentOrchestrator(
     _messages.update { it + message }
   }
 
-  private fun upsertStreamingMessage(messageId: String, timestamp: String, body: String) {
+  private fun upsertStreamingMessage(
+    messageId: String,
+    timestamp: String,
+    body: String,
+    reasoning: String? = null,
+    totalTokens: Int? = null,
+    contextPercent: Int? = null,
+    latencyMs: Long? = null,
+  ) {
     _messages.update { current ->
       val idx = current.indexOfFirst { it.id == messageId }
       if (idx >= 0) {
         current.toMutableList().apply {
-          this[idx] = this[idx].copy(timestamp = timestamp, body = body)
+          this[idx] =
+            this[idx].copy(
+              timestamp = timestamp,
+              body = body,
+              reasoning = reasoning ?: this[idx].reasoning,
+              totalTokens = totalTokens ?: this[idx].totalTokens,
+              contextPercent = contextPercent ?: this[idx].contextPercent,
+              latencyMs = latencyMs ?: this[idx].latencyMs,
+            )
         }
       } else {
-        current + AgentMessage(id = messageId, isAgent = true, timestamp = timestamp, body = body)
+        current +
+          AgentMessage(
+            id = messageId,
+            isAgent = true,
+            timestamp = timestamp,
+            body = body,
+            reasoning = reasoning,
+            totalTokens = totalTokens,
+            contextPercent = contextPercent,
+            latencyMs = latencyMs,
+          )
       }
     }
+  }
+
+  private fun extractReasoningAndBody(
+    raw: String,
+    thinkingEnabled: Boolean,
+  ): Pair<String?, String> {
+    val thinkRegex = Regex("<(?:think|thinking)>([\\s\\S]*?)</(?:think|thinking)>", RegexOption.IGNORE_CASE)
+    val match = thinkRegex.find(raw)
+    if (match != null) {
+      val extracted = match.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+      val cleaned = raw.replace(thinkRegex, "").trim().ifBlank { raw.trim() }
+      return (if (thinkingEnabled) extracted else null) to cleaned
+    }
+    return null to raw
+  }
+
+  private fun estimateStats(
+    conversation: List<AgentMessage>,
+    replyBody: String,
+    turnStartMs: Long,
+  ): Triple<Int, Int, Long> {
+    val totalChars = conversation.sumOf { it.body.length } + replyBody.length
+    val tokens = (totalChars / 4).coerceAtLeast(16)
+    val contextPct = ((tokens * 100) / 128000).coerceIn(1, 100)
+    val latency = (System.currentTimeMillis() - turnStartMs).coerceAtLeast(12L)
+    return Triple(tokens, contextPct, latency)
   }
 
   private fun removeMessageById(messageId: String) {

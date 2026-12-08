@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -348,23 +349,36 @@ class SandboxProviderManagementTest {
 
     composeRule.setContent {
       ShellPilotTheme(darkTheme = false) {
-        AgentWorkspacePane(
-          loopState = AgentLoopState.Idle,
-          isAgentRunning = false,
-          messages = listOf(AgentMessage(id = "m1", isAgent = true, timestamp = "READY", body = "Hi")),
-          pendingApprovalCount = 0,
-          llmConfig = LlmConfig(),
-          providerConfigs = emptyList(),
-          chatModelSelection = ChatModelSelection.GlobalAuto,
-          isActiveLlmConfigured = true,
-          onSubmitPrompt = {},
-          onAbortAgent = {},
-          onClearChat = {},
-          onOpenKeysVault = {},
-          onInspectToolCall = {},
-          sandboxProviders = sandboxes,
-          activeSandboxProviderId = activeSandboxId,
-          onSelectSandboxProvider = { activeSandboxId = it },
+        com.shellpilot.app.presentation.shell.MainScreen(
+          uiState =
+            com.shellpilot.app.presentation.shell.MainUiState(
+              activeProject =
+                ProjectContext(
+                  id = "proj-1",
+                  name = "test",
+                  branch = "main",
+                  sandboxImage = "ubuntu:24.04",
+                  remotePath = "/workspace/test",
+                ),
+              projects =
+                listOf(
+                  ProjectContext(
+                    id = "proj-1",
+                    name = "test",
+                    branch = "main",
+                    sandboxImage = "ubuntu:24.04",
+                    remotePath = "/workspace/test",
+                  )
+                ),
+              messages = listOf(AgentMessage(id = "m1", isAgent = true, timestamp = "READY", body = "Hi")),
+              sandboxProviders = sandboxes,
+              activeSandboxProviderId = activeSandboxId,
+            ),
+          onEvent = { event ->
+            if (event is com.shellpilot.app.presentation.shell.MainUiEvent.ActivateSandboxProvider) {
+              activeSandboxId = event.providerId
+            }
+          },
         )
       }
     }
@@ -376,6 +390,6 @@ class SandboxProviderManagementTest {
     // Configured E2B should be selectable
     composeRule.onNodeWithTag("sandbox_select_option_e2b").performClick()
     assertEquals("e2b", activeSandboxId)
-    composeRule.onNodeWithText("E2B").assertIsDisplayed()
+    composeRule.onNodeWithTag("chat_sandbox_selector_button").assertTextContains("E2B", substring = true)
   }
 }

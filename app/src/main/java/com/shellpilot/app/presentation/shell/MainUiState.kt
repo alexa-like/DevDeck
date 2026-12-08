@@ -117,6 +117,13 @@ data class MainUiState(
   val appUpdateState: AppUpdateState = AppUpdateState(),
   val floatingSwitcherXFraction: Float = 1.0f,
   val floatingSwitcherYFraction: Float = 0.5f,
+  val themeId: String = com.shellpilot.app.ui.theme.DEFAULT_THEME_ID,
+  val isThemesPickerOpen: Boolean = false,
+  val previousThemeIdBeforePicker: String? = null,
+  val agentMode: com.shellpilot.app.domain.model.AgentMode = com.shellpilot.app.domain.model.AgentMode.BUILD,
+  val agentEffort: com.shellpilot.app.domain.model.AgentEffort = com.shellpilot.app.domain.model.AgentEffort.MEDIUM,
+  val isThinkingEnabled: Boolean = true,
+  val pendingExternalPreviewUrl: String? = null,
 ) {
   val isAgentRunning: Boolean
     get() =
@@ -299,4 +306,13 @@ sealed interface MainUiEvent {
   data object CheckForAppUpdates : MainUiEvent
   data object DownloadAppUpdate : MainUiEvent
   data class UpdateFloatingButtonPosition(val xFraction: Float, val yFraction: Float) : MainUiEvent
+  data object OpenThemesPicker : MainUiEvent
+  data class PreviewTheme(val themeId: String) : MainUiEvent
+  data object CommitThemeSelection : MainUiEvent
+  data object CancelThemesPicker : MainUiEvent
+  data class SetAgentMode(val mode: com.shellpilot.app.domain.model.AgentMode) : MainUiEvent
+  data class SetAgentEffort(val effort: com.shellpilot.app.domain.model.AgentEffort) : MainUiEvent
+  data class SetThinkingEnabled(val enabled: Boolean) : MainUiEvent
+  data class RegenerateAgentReply(val messageId: String) : MainUiEvent
+  data object ClearPendingExternalPreview : MainUiEvent
 }

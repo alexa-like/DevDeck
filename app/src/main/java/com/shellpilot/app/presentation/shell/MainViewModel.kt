@@ -218,6 +218,7 @@ class MainViewModel(
           _uiState.update { current ->
             current.copy(
               themeMode = if (hasUserModifiedTheme) current.themeMode else prefs.themeMode,
+              themeId = if (hasUserModifiedTheme) current.themeId else prefs.themeId,
               accentPreset =
                 if (hasUserModifiedAppearance) current.accentPreset else prefs.accentPreset,
               fontScale = if (hasUserModifiedAppearance) current.fontScale else prefs.fontScale,
@@ -246,6 +247,7 @@ class MainViewModel(
           _uiState.update { current ->
             current.copy(
               themeMode = if (hasUserModifiedTheme) current.themeMode else prefs.themeMode,
+              themeId = if (hasUserModifiedTheme) current.themeId else prefs.themeId,
               accentPreset =
                 if (hasUserModifiedAppearance) current.accentPreset else prefs.accentPreset,
               fontScale = if (hasUserModifiedAppearance) current.fontScale else prefs.fontScale,
@@ -350,7 +352,20 @@ class MainViewModel(
 
     livePreviewManager.previewState
       .onEach { preview ->
-        _uiState.update { it.copy(livePreviewState = preview) }
+        _uiState.update { state ->
+          val prev = state.livePreviewState
+          val becameRunning =
+            preview.status == LivePreviewStatus.RUNNING &&
+              preview.fullPreviewUrl.isNotBlank() &&
+              (prev.status != LivePreviewStatus.RUNNING ||
+                prev.fullPreviewUrl != preview.fullPreviewUrl)
+          state.copy(
+            livePreviewState = preview,
+            isPreviewViewerOpen = false,
+            pendingExternalPreviewUrl =
+              if (becameRunning) preview.fullPreviewUrl else state.pendingExternalPreviewUrl,
+          )
+        }
       }
       .launchIn(viewModelScope)
 
@@ -516,8 +531,17 @@ class MainViewModel(
       is MainUiEvent.ToggleTheme -> {
         hasUserModifiedTheme = true
         val nextMode = if (event.currentlyDark) ThemeMode.LIGHT else ThemeMode.DARK
-        _uiState.update { it.copy(themeMode = nextMode) }
-        viewModelScope.launch { userPreferencesRepository.setThemeMode(nextMode) }
+        val nextThemeId =
+          if (event.currentlyDark) {
+            com.shellpilot.app.ui.theme.DEFAULT_LIGHT_THEME_ID
+          } else {
+            com.shellpilot.app.ui.theme.DEFAULT_THEME_ID
+          }
+        _uiState.update { it.copy(themeMode = nextMode, themeId = nextThemeId) }
+        viewModelScope.launch {
+          userPreferencesRepository.setThemeMode(nextMode)
+          userPreferencesRepository.setThemeId(nextThemeId)
+        }
       }
 
       is MainUiEvent.SelectTab -> {
@@ -599,7 +623,14 @@ class MainViewModel(
       }
 
       is MainUiEvent.SubmitAgentPrompt -> {
-        orchestrator.startTask(_uiState.value.activeProject, event.prompt)
+        val state = _uiState.value
+        orchestrator.startTask(
+          project = state.activeProject,
+          userPrompt = event.prompt,
+          mode = state.agentMode,
+          effort = state.agentEffort,
+          thinkingEnabled = state.isThinkingEnabled,
+        )
       }
 
       is MainUiEvent.AbortAgent -> {
@@ -1808,8 +1839,23 @@ class MainViewModel(
 
       is MainUiEvent.SetThemeMode -> {
         hasUserModifiedTheme = true
-        _uiState.update { it.copy(themeMode = event.mode) }
-        viewModelScope.launch { userPreferencesRepository.setThemeMode(event.mode) }
+        _uiState.update { current ->
+          val currentSpec = com.shellpilot.app.ui.theme.findThemeById(current.themeId)
+          val syncedThemeId =
+            when {
+              event.mode == ThemeMode.LIGHT && currentSpec.mode == "dark" ->
+                com.shellpilot.app.ui.theme.DEFAULT_LIGHT_THEME_ID
+              event.mode == ThemeMode.DARK && currentSpec.mode == "light" ->
+                com.shellpilot.app.ui.theme.DEFAULT_THEME_ID
+              else -> current.themeId
+            }
+          current.copy(themeMode = event.mode, themeId = syncedThemeId)
+        }
+        val persistedThemeId = _uiState.value.themeId
+        viewModelScope.launch {
+          userPreferencesRepository.setThemeMode(event.mode)
+          userPreferencesRepository.setThemeId(persistedThemeId)
+        }
       }
 
       is MainUiEvent.SetAccentPreset -> {
@@ -1963,10 +2009,12 @@ class MainViewModel(
       }
 
       is MainUiEvent.OpenLivePreview -> {
-        _uiState.update { it.copy(isPreviewViewerOpen = true) }
         livePreviewManager.touchActivity()
         val current = livePreviewManager.previewState.value
-        if (current.status == LivePreviewStatus.IDLE ||
+        val activeUrl = current.fullPreviewUrl.takeIf { it.isNotBlank() }
+        if (activeUrl != null && current.status == LivePreviewStatus.RUNNING) {
+          _uiState.update { it.copy(pendingExternalPreviewUrl = activeUrl, isPreviewViewerOpen = false) }
+        } else if (current.status == LivePreviewStatus.IDLE ||
           current.status == LivePreviewStatus.PAUSED_IDLE ||
           current.projectId != _uiState.value.activeProject.id
         ) {
@@ -2234,6 +2282,91 @@ class MainViewModel(
         viewModelScope.launch {
           userPreferencesRepository.setFloatingSwitcherPosition(clampedX, clampedY)
         }
+      }
+
+      is MainUiEvent.OpenThemesPicker -> {
+        _uiState.update { state ->
+          state.copy(
+            isThemesPickerOpen = true,
+            previousThemeIdBeforePicker = state.themeId,
+            isSettingsOpen = false,
+          )
+        }
+      }
+
+      is MainUiEvent.PreviewTheme -> {
+        hasUserModifiedTheme = true
+        val spec = com.shellpilot.app.ui.theme.findThemeById(event.themeId)
+        val syncedMode = if (spec.mode == "light") ThemeMode.LIGHT else ThemeMode.DARK
+        _uiState.update { it.copy(themeId = spec.id, themeMode = syncedMode) }
+      }
+
+      is MainUiEvent.CommitThemeSelection -> {
+        hasUserModifiedTheme = true
+        val spec = com.shellpilot.app.ui.theme.findThemeById(_uiState.value.themeId)
+        val syncedMode = if (spec.mode == "light") ThemeMode.LIGHT else ThemeMode.DARK
+        _uiState.update {
+          it.copy(
+            themeId = spec.id,
+            themeMode = syncedMode,
+            isThemesPickerOpen = false,
+            previousThemeIdBeforePicker = null,
+          )
+        }
+        viewModelScope.launch {
+          userPreferencesRepository.setThemeId(spec.id)
+          userPreferencesRepository.setThemeMode(syncedMode)
+        }
+      }
+
+      is MainUiEvent.CancelThemesPicker -> {
+        _uiState.update { state ->
+          val restoredId = state.previousThemeIdBeforePicker ?: state.themeId
+          val restoredSpec = com.shellpilot.app.ui.theme.findThemeById(restoredId)
+          val restoredMode = if (restoredSpec.mode == "light") ThemeMode.LIGHT else ThemeMode.DARK
+          state.copy(
+            themeId = restoredSpec.id,
+            themeMode = restoredMode,
+            isThemesPickerOpen = false,
+            previousThemeIdBeforePicker = null,
+          )
+        }
+      }
+
+      is MainUiEvent.SetAgentMode -> {
+        _uiState.update { it.copy(agentMode = event.mode) }
+      }
+
+      is MainUiEvent.SetAgentEffort -> {
+        _uiState.update { it.copy(agentEffort = event.effort) }
+      }
+
+      is MainUiEvent.SetThinkingEnabled -> {
+        _uiState.update { it.copy(isThinkingEnabled = event.enabled) }
+      }
+
+      is MainUiEvent.RegenerateAgentReply -> {
+        val state = _uiState.value
+        val targetIndex = state.messages.indexOfFirst { it.id == event.messageId }
+        val precedingUserMessage =
+          if (targetIndex > 0) {
+            state.messages.subList(0, targetIndex).lastOrNull { !it.isAgent }
+          } else {
+            state.messages.lastOrNull { !it.isAgent }
+          }
+        if (precedingUserMessage != null && precedingUserMessage.body.isNotBlank()) {
+          orchestrator.startTask(
+            project = state.activeProject,
+            userPrompt = precedingUserMessage.body,
+            mode = state.agentMode,
+            effort = state.agentEffort,
+            thinkingEnabled = state.isThinkingEnabled,
+          )
+        }
+      }
+
+      is MainUiEvent.ClearPendingExternalPreview -> {
+        _uiState.update { it.copy(pendingExternalPreviewUrl = null) }
       }
     }
   }

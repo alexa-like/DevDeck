@@ -35,18 +35,31 @@ internal object MessageSerialization {
       timestampLabel = message.timestamp,
       body = message.body,
       toolCallsJson = serializeToolCalls(message.toolCalls),
-      toolResultsJson = serializeToolResults(message.toolResults),
+      toolResultsJson =
+        serializeToolResults(
+          results = message.toolResults,
+          reasoning = message.reasoning,
+          totalTokens = message.totalTokens,
+          contextPercent = message.contextPercent,
+          latencyMs = message.latencyMs,
+        ),
     )
 
-  fun ChatMessageEntity.toDomain(): AgentMessage =
-    AgentMessage(
+  fun ChatMessageEntity.toDomain(): AgentMessage {
+    val meta = deserializeMessageMeta(toolResultsJson)
+    return AgentMessage(
       id = id.removePrefix("${projectId}__"),
       isAgent = isAgent,
       timestamp = timestampLabel,
       body = body,
       toolCalls = deserializeToolCalls(toolCallsJson),
       toolResults = deserializeToolResults(toolResultsJson),
+      reasoning = meta.reasoning,
+      totalTokens = meta.totalTokens,
+      contextPercent = meta.contextPercent,
+      latencyMs = meta.latencyMs,
     )
+  }
 
   fun serializeToolCalls(calls: List<AgentToolCall>): String {
     if (calls.isEmpty()) return "[]"
@@ -233,8 +246,28 @@ internal object MessageSerialization {
     }.getOrDefault(emptyList())
   }
 
-  fun serializeToolResults(results: List<ToolExecutionResult>): String {
-    if (results.isEmpty()) return "[]"
+  private data class SerializedMessageMeta(
+    val reasoning: String? = null,
+    val totalTokens: Int? = null,
+    val contextPercent: Int? = null,
+    val latencyMs: Long? = null,
+  )
+
+  private const val META_SENTINEL_ID = "__agent_meta__"
+
+  fun serializeToolResults(
+    results: List<ToolExecutionResult>,
+    reasoning: String? = null,
+    totalTokens: Int? = null,
+    contextPercent: Int? = null,
+    latencyMs: Long? = null,
+  ): String {
+    val hasMeta =
+      !reasoning.isNullOrBlank() ||
+        totalTokens != null ||
+        contextPercent != null ||
+        latencyMs != null
+    if (results.isEmpty() && !hasMeta) return "[]"
     val array = JSONArray()
     for (res in results) {
       val obj =
@@ -248,7 +281,37 @@ internal object MessageSerialization {
         }
       array.put(obj)
     }
+    if (hasMeta) {
+      array.put(
+        JSONObject().apply {
+          put("toolCallId", META_SENTINEL_ID)
+          if (!reasoning.isNullOrBlank()) put("reasoning", reasoning)
+          if (totalTokens != null) put("totalTokens", totalTokens)
+          if (contextPercent != null) put("contextPercent", contextPercent)
+          if (latencyMs != null) put("latencyMs", latencyMs)
+        }
+      )
+    }
     return array.toString()
+  }
+
+  private fun deserializeMessageMeta(rawJson: String): SerializedMessageMeta {
+    if (rawJson.isBlank() || rawJson == "[]") return SerializedMessageMeta()
+    return runCatching {
+      val array = JSONArray(rawJson)
+      for (i in 0 until array.length()) {
+        val obj = array.getJSONObject(i)
+        if (obj.optString("toolCallId") == META_SENTINEL_ID) {
+          return@runCatching SerializedMessageMeta(
+            reasoning = obj.optString("reasoning").takeIf { it.isNotBlank() },
+            totalTokens = if (obj.has("totalTokens")) obj.optInt("totalTokens") else null,
+            contextPercent = if (obj.has("contextPercent")) obj.optInt("contextPercent") else null,
+            latencyMs = if (obj.has("latencyMs")) obj.optLong("latencyMs") else null,
+          )
+        }
+      }
+      SerializedMessageMeta()
+    }.getOrDefault(SerializedMessageMeta())
   }
 
   fun deserializeToolResults(rawJson: String): List<ToolExecutionResult> {
@@ -258,6 +321,7 @@ internal object MessageSerialization {
       buildList(array.length()) {
         for (i in 0 until array.length()) {
           val obj = array.getJSONObject(i)
+          if (obj.optString("toolCallId") == META_SENTINEL_ID) continue
           add(
             ToolExecutionResult(
               toolCallId = obj.optString("toolCallId"),

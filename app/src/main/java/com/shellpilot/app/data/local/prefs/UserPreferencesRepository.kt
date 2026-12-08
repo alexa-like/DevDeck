@@ -15,11 +15,13 @@ import com.shellpilot.app.domain.model.ChatBubbleStyle
 import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.domain.model.UiAccentPreset
 import com.shellpilot.app.domain.model.UiFontScale
+import com.shellpilot.app.ui.theme.DEFAULT_THEME_ID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 data class UserPreferences(
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
+  val themeId: String = DEFAULT_THEME_ID,
   val activeProjectId: String? = null,
   val sandboxWssUrl: String = "",
   val isMarketTelemetryEnabled: Boolean = false,
@@ -65,6 +67,7 @@ class UserPreferencesRepository(
         )
       UserPreferences(
         themeMode = theme,
+        themeId = prefs[KEY_ACTIVE_THEME_ID] ?: DEFAULT_THEME_ID,
         activeProjectId = prefs[KEY_ACTIVE_PROJECT_ID],
         sandboxWssUrl = prefs[KEY_SANDBOX_WSS_URL].orEmpty(),
         isMarketTelemetryEnabled = prefs[KEY_MARKET_TELEMETRY_ENABLED] ?: false,
@@ -80,6 +83,10 @@ class UserPreferencesRepository(
 
   suspend fun setThemeMode(mode: ThemeMode) {
     dataStore.edit { it[KEY_THEME_MODE] = mode.name }
+  }
+
+  suspend fun setThemeId(themeId: String) {
+    dataStore.edit { it[KEY_ACTIVE_THEME_ID] = themeId }
   }
 
   suspend fun setActiveProjectId(projectId: String) {
@@ -146,6 +153,7 @@ class UserPreferencesRepository(
     }
 
     private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+    private val KEY_ACTIVE_THEME_ID = stringPreferencesKey("active_theme_id")
     private val KEY_ACTIVE_PROJECT_ID = stringPreferencesKey("active_project_id")
     private val KEY_SANDBOX_WSS_URL = stringPreferencesKey("sandbox_wss_url")
     private val KEY_MARKET_TELEMETRY_ENABLED = booleanPreferencesKey("market_telemetry_enabled")

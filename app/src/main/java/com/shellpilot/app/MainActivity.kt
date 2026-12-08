@@ -12,6 +12,7 @@ import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.presentation.shell.MainScreen
 import com.shellpilot.app.presentation.shell.MainViewModel
 import com.shellpilot.app.ui.theme.ShellPilotTheme
+import com.shellpilot.app.ui.theme.findThemeById
 
 class MainActivity : FragmentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -27,10 +28,13 @@ class MainActivity : FragmentActivity() {
           ThemeMode.LIGHT -> false
         }
 
+      val activeTheme = findThemeById(uiState.themeId)
+
       ShellPilotTheme(
-        darkTheme = darkTheme,
+        darkTheme = activeTheme.isDark,
         accentPreset = uiState.accentPreset,
         fontScale = uiState.fontScale,
+        activeTheme = activeTheme,
       ) {
         MainScreen(
           uiState = uiState,

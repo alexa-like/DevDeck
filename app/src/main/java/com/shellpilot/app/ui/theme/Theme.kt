@@ -174,12 +174,66 @@ fun ShellPilotTheme(
   darkTheme: Boolean = isSystemInDarkTheme(),
   accentPreset: UiAccentPreset = UiAccentPreset.MONOCHROME,
   fontScale: UiFontScale = UiFontScale.STANDARD,
+  activeTheme: AppThemeSpec? = null,
   content: @Composable () -> Unit,
 ) {
-  val baseScheme = if (darkTheme) ShellDarkColorScheme else ShellLightColorScheme
-  val colorScheme = applyAccentPreset(baseScheme, darkTheme, accentPreset)
-  val extendedColors = if (darkTheme) DarkExtendedColors else LightExtendedColors
   val typography = scaleTypography(ShellPilotTypography, fontScale)
+  val resolvedTheme =
+    activeTheme
+      ?: findThemeById(if (darkTheme) DEFAULT_THEME_ID else DEFAULT_LIGHT_THEME_ID)
+  val effectiveDark = resolvedTheme.isDark
+
+  val resolvedColorScheme =
+    if (activeTheme != null) {
+      val base =
+        if (effectiveDark) {
+          ShellDarkColorScheme.copy(
+            primary = resolvedTheme.accent,
+            onPrimary = if (effectiveDark) Color(0xFF090D16) else Color(0xFFFFFFFF),
+            background = resolvedTheme.canvas,
+            onBackground = resolvedTheme.textPrimary,
+            surface = resolvedTheme.surfaceSolid,
+            onSurface = resolvedTheme.textPrimary,
+            surfaceVariant = resolvedTheme.surface,
+            onSurfaceVariant = resolvedTheme.textSecondary,
+            outline = resolvedTheme.border,
+            outlineVariant = resolvedTheme.border,
+            error = resolvedTheme.danger,
+          )
+        } else {
+          ShellLightColorScheme.copy(
+            primary = resolvedTheme.accent,
+            onPrimary = Color(0xFFFFFFFF),
+            background = resolvedTheme.canvas,
+            onBackground = resolvedTheme.textPrimary,
+            surface = resolvedTheme.surfaceSolid,
+            onSurface = resolvedTheme.textPrimary,
+            surfaceVariant = resolvedTheme.surface,
+            onSurfaceVariant = resolvedTheme.textSecondary,
+            outline = resolvedTheme.border,
+            outlineVariant = resolvedTheme.border,
+            error = resolvedTheme.danger,
+          )
+        }
+      if (accentPreset == UiAccentPreset.MONOCHROME) base
+      else applyAccentPreset(base, effectiveDark, accentPreset)
+    } else {
+      val baseScheme = if (darkTheme) ShellDarkColorScheme else ShellLightColorScheme
+      applyAccentPreset(baseScheme, darkTheme, accentPreset)
+    }
+
+  val resolvedExtendedColors =
+    if (activeTheme != null) {
+      val baseExt = if (effectiveDark) DarkExtendedColors else LightExtendedColors
+      baseExt.copy(
+        border = resolvedTheme.border,
+        surfaceSubtle = resolvedTheme.surface,
+        secondaryText = resolvedTheme.textSecondary,
+        dangerAccent = resolvedTheme.danger,
+      )
+    } else {
+      if (darkTheme) DarkExtendedColors else LightExtendedColors
+    }
 
   val view = LocalView.current
   if (!view.isInEditMode) {
@@ -187,18 +241,19 @@ fun ShellPilotTheme(
       val window = (view.context as? Activity)?.window
       if (window != null) {
         val controller = WindowCompat.getInsetsController(window, view)
-        controller.isAppearanceLightStatusBars = !darkTheme
-        controller.isAppearanceLightNavigationBars = !darkTheme
+        controller.isAppearanceLightStatusBars = !effectiveDark
+        controller.isAppearanceLightNavigationBars = !effectiveDark
       }
     }
   }
 
   CompositionLocalProvider(
-    LocalShellColors provides extendedColors,
-    LocalIsDarkTheme provides darkTheme,
+    LocalShellColors provides resolvedExtendedColors,
+    LocalIsDarkTheme provides effectiveDark,
+    LocalAppTheme provides resolvedTheme,
   ) {
     MaterialTheme(
-      colorScheme = colorScheme,
+      colorScheme = resolvedColorScheme,
       typography = typography,
       shapes = ShellPilotShapes,
       content = content,
@@ -211,4 +266,6 @@ object ShellTheme {
     @Composable get() = LocalShellColors.current
   val isDark: Boolean
     @Composable get() = LocalIsDarkTheme.current
+  val appTheme: AppThemeSpec
+    @Composable get() = LocalAppTheme.current
 }

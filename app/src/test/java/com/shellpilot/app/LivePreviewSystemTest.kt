@@ -357,45 +357,16 @@ class LivePreviewSystemTest {
       }
     }
 
-    // Chat header button and in-chat Live Preview card are displayed
-    composeRule.onNodeWithTag("header_live_preview_button").assertIsDisplayed()
+    // In-chat Live Preview card is displayed (no header preview button or inline modal)
+    composeRule.onNodeWithTag("header_live_preview_button").assertDoesNotExist()
     composeRule.onNodeWithTag("chat_live_preview_card").assertIsDisplayed()
+    composeRule.onNodeWithTag("preview_status_dot").assertIsDisplayed()
     composeRule.onNodeWithTag("open_live_preview_button").assertIsDisplayed()
+    composeRule.onNodeWithText("Open in Browser").assertIsDisplayed()
 
-    // Tap Live Preview card CTA -> opens viewer modal
+    // Tap Live Preview card CTA -> dispatches external browser preview event, never inline modal
     composeRule.onNodeWithTag("open_live_preview_button").performClick()
-    composeRule.onNodeWithTag("live_preview_modal").assertIsDisplayed()
-    composeRule.onNodeWithTag("preview_refresh_button").assertIsDisplayed()
-    composeRule.onNodeWithTag("preview_url_input").assertIsDisplayed()
-    composeRule.onNodeWithTag("preview_external_browser_button").assertIsDisplayed()
-    composeRule.onNodeWithTag("preview_mobile_frame").assertIsDisplayed()
-
-    // Switch viewport to Desktop
-    composeRule.onNodeWithTag("preview_viewport_desktop").performClick()
-    composeRule.onNodeWithTag("preview_desktop_frame").assertIsDisplayed()
-    assertTrue(capturedEvents.contains(MainUiEvent.SwitchPreviewViewport(PreviewViewportMode.DESKTOP)))
-
-    // Navigate route via quick chip & URL bar
-    composeRule.onNodeWithTag("preview_route_chip_login").performClick()
-    assertTrue(capturedEvents.any { it is MainUiEvent.NavigatePreviewRoute && it.routeOrUrl == "/login" })
-    composeRule.onNodeWithTag("preview_url_input").performTextClearance()
-    composeRule.onNodeWithTag("preview_url_input").performTextInput("/dashboard")
-    composeRule.onNodeWithTag("preview_go_button").performClick()
-    assertTrue(capturedEvents.any { it is MainUiEvent.NavigatePreviewRoute && it.routeOrUrl == "/dashboard" })
-
-    // Refresh
-    composeRule.onNodeWithTag("preview_refresh_button").performClick()
-    assertTrue(capturedEvents.contains(MainUiEvent.RefreshLivePreview))
-
-    // Expand Console / Logs Drawer and trigger Ask Agent to Fix
-    composeRule.onNodeWithTag("preview_console_toggle").performClick()
-    composeRule.onNodeWithTag("preview_console_drawer").assertIsDisplayed()
-    composeRule.onNodeWithText("Vite dev server listening on :5173").assertIsDisplayed()
-    composeRule.onNodeWithTag("preview_ask_agent_fix_button").performClick()
-    assertTrue(capturedEvents.any { it is MainUiEvent.AskAgentToFixPreviewError })
-
-    // Close preview modal
-    composeRule.onNodeWithTag("preview_close_button").performClick()
+    assertTrue(capturedEvents.contains(MainUiEvent.OpenLivePreview))
     composeRule.onNodeWithTag("live_preview_modal").assertDoesNotExist()
   }
 
