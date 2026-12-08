@@ -39,7 +39,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w420dp-h900dp")
+@Config(sdk = [34], qualifiers = "w420dp-h900dp")
 class ThemesAndChatRedesignTest {
 
   @get:Rule val composeRule = createComposeRule()

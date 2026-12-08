@@ -39,7 +39,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 @OptIn(ExperimentalCoroutinesApi::class)
 class Phase4PersistenceAndWorkspaceTest {
   @get:Rule val tempFolder = TemporaryFolder()
