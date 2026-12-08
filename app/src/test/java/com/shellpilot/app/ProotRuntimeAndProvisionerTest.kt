@@ -4,7 +4,6 @@ import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
-import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasTestTag
@@ -1439,7 +1438,7 @@ class ProotRuntimeAndProvisionerTest {
 
     composeRule.onNodeWithTag("terminal_welcome_title").assertIsDisplayed()
     composeRule.onNodeWithTag("terminal_welcome_subtitle").assertIsDisplayed()
-    composeRule.onNodeWithTag("terminal_blinking_cursor").assertExists()
+    composeRule.onAllNodesWithTag("terminal_blinking_cursor").assertCountEquals(1)
     composeRule.onNodeWithTag("terminal_inline_input").performTextInput("pwd")
     composeRule.onNodeWithTag("terminal_inline_input").performImeAction()
     assertEquals(listOf("pwd"), commands)
