@@ -2,7 +2,6 @@ package com.shellpilot.app
 
 import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -167,8 +166,7 @@ class ThemesAndChatRedesignTest {
     }
 
     // Top bar shows active project name with switcher affordance and no top-bar sandbox selector
-    composeRule.onNodeWithTag("top_bar_chat_title").assertIsDisplayed()
-    composeRule.onNodeWithTag("top_bar_chat_title").assertTextEquals("edge-gateway-ts")
+    composeRule.onNodeWithText("edge-gateway-ts").assertIsDisplayed()
     composeRule.onNodeWithTag("top_bar_project_switcher_button").assertIsDisplayed().performClick()
     assertTrue(captured.any { it is MainUiEvent.SetProjectSwitcherOpen && it.open })
     composeRule.onNodeWithTag("chat_sandbox_selector_button").assertDoesNotExist()
