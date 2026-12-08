@@ -8,9 +8,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.runner.RunWith
 import org.junit.Test
+import org.robolectric.annotation.Config
 import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class AppUpdateClientTest {
   @Test
   fun comparesNumericVersionsByComponent() {
