@@ -89,21 +89,23 @@ class AppUpdateClientTest {
       AppUpdateClient.latestReleaseManifestUrl(
         """
         [
-          {"tag_name":"app-updates","draft":false,"assets":[]},
-          {
-            "tag_name":"app-build-420-1",
-            "draft":false,
-            "assets":[
-              {"name":"app-debug.apk"},
-              {"name":"app-update.json","browser_download_url":"$manifestUrl"}
-            ]
-          },
           {
             "tag_name":"v1.0.5",
             "draft":false,
+            "published_at":"2026-12-08T13:52:02Z",
             "assets":[
               {"name":"app-debug.apk"},
               {"name":"app-update.json","browser_download_url":"https://github.com/alexa-like/ShellPilot/releases/download/v1.0.5/app-update.json"}
+            ]
+          },
+          {"tag_name":"app-updates","draft":false,"published_at":"2026-12-08T15:38:09Z","assets":[]},
+          {
+            "tag_name":"app-build-420-1",
+            "draft":false,
+            "published_at":"2026-12-08T21:42:36Z",
+            "assets":[
+              {"name":"app-debug.apk"},
+              {"name":"app-update.json","browser_download_url":"$manifestUrl"}
             ]
           }
         ]
@@ -127,6 +129,7 @@ class AppUpdateClientTest {
             {
               "tag_name":"app-build-420-1",
               "draft":false,
+              "published_at":"2026-12-08T21:42:36Z",
               "assets":[
                 {"name":"app-debug.apk"},
                 {"name":"app-update.json","browser_download_url":"https://example.com/manifest.json"}

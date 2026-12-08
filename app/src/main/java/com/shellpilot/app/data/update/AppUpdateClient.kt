@@ -327,11 +327,15 @@ class AppUpdateClient(
 
     internal fun latestReleaseManifestUrl(releasesBody: String): String {
       val releases = JSONArray(releasesBody)
+      var latestPublishedAt = ""
+      var latestManifestUrl: String? = null
       for (releaseIndex in 0 until releases.length()) {
         val release = releases.optJSONObject(releaseIndex) ?: continue
         if (release.optBoolean("draft")) continue
         val tag = release.optString("tag_name")
         if (!RELEASE_TAG_REGEX.matches(tag)) continue
+        val publishedAt = release.optString("published_at")
+        if (publishedAt.isBlank() || publishedAt <= latestPublishedAt) continue
 
         val assets = release.optJSONArray("assets") ?: continue
         var hasApk = false
@@ -350,9 +354,11 @@ class AppUpdateClient(
         require(manifestUrl == expectedUrl) {
           "The GitHub release list contains an untrusted update manifest URL."
         }
-        return expectedUrl
+        latestPublishedAt = publishedAt
+        latestManifestUrl = expectedUrl
       }
-      throw IllegalStateException("No published APK update release was found.")
+      return latestManifestUrl
+        ?: throw IllegalStateException("No published APK update release was found.")
     }
 
     private fun isValidVersion(version: String): Boolean =
