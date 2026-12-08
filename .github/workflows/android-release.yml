@@ -218,14 +218,21 @@ jobs:
         run: |
           if gh release view app-updates --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             mkdir -p current-channel
-            gh release download app-updates \
-              --repo "$GITHUB_REPOSITORY" \
-              --pattern app-update.json \
-              --dir current-channel
-            CURRENT_BUILD_CODE="$(jq -r '.version_code // 0' current-channel/app-update.json)"
-            if [[ ! "$CURRENT_BUILD_CODE" =~ ^[0-9]+$ ]]; then
-              echo "::error::The published update manifest has an invalid build code."
-              exit 1
+            CURRENT_ASSETS="$(gh release view app-updates --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+            if grep -Fxq "app-update.json" <<< "$CURRENT_ASSETS" &&
+              grep -Fxq "app-debug.apk" <<< "$CURRENT_ASSETS"; then
+              gh release download app-updates \
+                --repo "$GITHUB_REPOSITORY" \
+                --pattern app-update.json \
+                --dir current-channel
+              CURRENT_BUILD_CODE="$(jq -r '.version_code // 0' current-channel/app-update.json)"
+              if [[ ! "$CURRENT_BUILD_CODE" =~ ^[0-9]+$ ]]; then
+                echo "::error::The published update manifest has an invalid build code."
+                exit 1
+              fi
+            else
+              echo "The update channel has no complete published build yet; initializing it."
+              CURRENT_BUILD_CODE=0
             fi
             if (( CURRENT_BUILD_CODE >= APP_BUILD_CODE )); then
               echo "A newer or equal CI build is already published; keeping the channel unchanged."
