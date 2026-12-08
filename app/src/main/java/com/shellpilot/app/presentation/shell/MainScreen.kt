@@ -5,7 +5,6 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -32,10 +32,8 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.DrawerValue
@@ -62,6 +60,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,7 +69,6 @@ import com.shellpilot.app.R
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
 import com.shellpilot.app.domain.model.SettingsSection
-import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.domain.model.WorkspaceTab
 import com.shellpilot.app.presentation.shell.components.AgentWorkspacePane
 import com.shellpilot.app.presentation.shell.components.DiffApprovalSheet
@@ -97,15 +95,9 @@ fun MainScreen(
   onEvent: (MainUiEvent) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val isDarkActive =
-    when (uiState.themeMode) {
-      ThemeMode.SYSTEM -> isSystemInDarkTheme()
-      ThemeMode.DARK -> true
-      ThemeMode.LIGHT -> false
-    }
-
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val scope = rememberCoroutineScope()
+  val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
   BackHandler(enabled = drawerState.isOpen && !uiState.isSettingsOpen) {
     scope.launch { drawerState.close() }
@@ -179,17 +171,18 @@ fun MainScreen(
           topBar = {
             ShellTopBar(
               uiState = uiState,
-              isDarkActive = isDarkActive,
               onOpenDrawer = { scope.launch { drawerState.open() } },
               onOpenProjectSwitcher = { onEvent(MainUiEvent.SetProjectSwitcherOpen(true)) },
-              onToggleTheme = { onEvent(MainUiEvent.ToggleTheme(currentlyDark = isDarkActive)) },
               onOpenMarketSheet = { onEvent(MainUiEvent.SetMarketSheetOpen(true)) },
               onOpenPendingApproval = openFirstPendingApproval,
               onOpenBranchPrSheet = { onEvent(MainUiEvent.SetBranchPrSheetOpen(true)) },
             )
           },
           bottomBar = {
-            if (!isWideLayout) {
+            if (
+              !isWideLayout &&
+                (uiState.activeTab != WorkspaceTab.TERMINAL || !isImeVisible)
+            ) {
               ShellBottomBar(
                 activeTab = uiState.activeTab,
                 onSelectTab = { onEvent(MainUiEvent.SelectTab(it)) },
@@ -301,14 +294,12 @@ fun MainScreen(
                       TerminalPane(
                         project = uiState.activeProject,
                         commandHistory = uiState.commandHistory,
-                        isCommandRunning = uiState.isTerminalCommandRunning,
                         isPtyActive = uiState.isPtyActive,
                         lines = uiState.terminalLines,
                         onRunCommand = { cmd -> onEvent(MainUiEvent.RunTerminalCommand(cmd)) },
                         onSendRawInput = { raw -> onEvent(MainUiEvent.SendTerminalRawInput(raw)) },
                         onTogglePtySession = { onEvent(MainUiEvent.TogglePtySession) },
                         onSendInterrupt = { onEvent(MainUiEvent.SendTerminalInterrupt) },
-                        onClearTerminal = { onEvent(MainUiEvent.ClearTerminal) },
                         prootEnvironment = uiState.prootEnvironment,
                       )
                   }
@@ -458,10 +449,8 @@ fun MainScreen(
 @Composable
 private fun ShellTopBar(
   uiState: MainUiState,
-  isDarkActive: Boolean,
   onOpenDrawer: () -> Unit,
   onOpenProjectSwitcher: () -> Unit,
-  onToggleTheme: () -> Unit,
   onOpenMarketSheet: () -> Unit,
   onOpenPendingApproval: () -> Unit,
   onOpenBranchPrSheet: () -> Unit,
@@ -600,17 +589,6 @@ private fun ShellTopBar(
             }
           }
 
-          IconButton(
-            onClick = onToggleTheme,
-            modifier = Modifier.minimumInteractiveComponentSize().testTag("theme_toggle_button"),
-          ) {
-            Icon(
-              imageVector =
-                if (isDarkActive) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-              contentDescription = stringResource(R.string.cd_toggle_theme),
-              tint = MaterialTheme.colorScheme.onSurface,
-            )
-          }
         }
       }
       HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)

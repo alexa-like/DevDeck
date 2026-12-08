@@ -12,8 +12,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.runtime.mutableStateOf
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -1350,10 +1352,8 @@ class ProotRuntimeAndProvisionerTest {
     }
 
   @Test
-  fun `terminalPane renders PTY toggle and extra keys and dispatches raw input events`() {
-    var toggledPty = false
+  fun `terminalPane renders compact extra keys and dispatches raw input events`() {
     val rawInputs = mutableListOf<String>()
-    val commands = mutableListOf<String>()
     var interrupted = false
 
     composeRule.setContent {
@@ -1368,14 +1368,11 @@ class ProotRuntimeAndProvisionerTest {
               remotePath = "/root/projects/proj-api",
             ),
           commandHistory = listOf("ls"),
-          isCommandRunning = false,
           lines = emptyList(),
-          onRunCommand = { commands.add(it) },
+          onRunCommand = {},
           onSendInterrupt = { interrupted = true },
-          onClearTerminal = {},
           isPtyActive = true,
           onSendRawInput = { rawInputs.add(it) },
-          onTogglePtySession = { toggledPty = true },
           prootEnvironment =
             ProotEnvironmentSnapshot(
               hasProotBinary = true,
@@ -1386,23 +1383,61 @@ class ProotRuntimeAndProvisionerTest {
       }
     }
 
-    composeRule.onNodeWithTag("terminal_pty_toggle_button").assertIsDisplayed().performClick()
-    assertTrue(toggledPty)
-
+    composeRule.onNodeWithTag("terminal_viewport").assertIsDisplayed()
+    composeRule.onNodeWithTag("terminal_extra_keys_row").assertIsDisplayed()
     composeRule.onAllNodesWithTag("sandbox_status_button").assertCountEquals(0)
     composeRule.onAllNodesWithTag("terminal_runtime_diagnostic_button").assertCountEquals(0)
-    composeRule.onNodeWithTag("terminal_copy_button").assertIsDisplayed()
-    composeRule.onNodeWithTag("terminal_clear_button").assertIsDisplayed()
-    composeRule.onNodeWithTag("terminal_extra_keys_row").assertIsDisplayed()
+    composeRule.onNodeWithTag("terminal_pty_toggle_button").assertDoesNotExist()
+    composeRule.onNodeWithTag("terminal_copy_button").assertDoesNotExist()
+    composeRule.onNodeWithTag("terminal_clear_button").assertDoesNotExist()
+    composeRule.onNodeWithTag("terminal_quick_pwd").assertDoesNotExist()
+    composeRule.onNodeWithTag("terminal_ctrl_c_button").assertDoesNotExist()
     composeRule.onNodeWithTag("terminal_key_esc").performClick()
     composeRule.onNodeWithTag("terminal_key_tab").performClick()
     composeRule.onNodeWithTag("terminal_key_eof").performClick()
     assertEquals(listOf("\u001B", "\t", "\u0004"), rawInputs)
 
-    composeRule.onNodeWithTag("terminal_quick_pwd").performScrollTo().performClick()
-    assertTrue(commands.contains("pwd"))
-
-    composeRule.onNodeWithTag("terminal_ctrl_c_button").performScrollTo().performClick()
+    composeRule.onNodeWithTag("terminal_key_ctrl").performClick()
+    composeRule.onNodeWithTag("terminal_inline_input").performTextInput("c")
     assertTrue(interrupted)
+  }
+
+  @Test
+  fun `terminalPane runs commands from the inline prompt and starts PTY when tapped`() {
+    val commands = mutableListOf<String>()
+    var toggledPty = false
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = true) {
+        com.shellpilot.app.presentation.shell.components.TerminalPane(
+          project =
+            com.shellpilot.app.domain.model.ProjectContext(
+              id = "proj-api",
+              name = "edge-gateway-ts",
+              branch = "main",
+              sandboxImage = "ubuntu:24.04",
+              remotePath = "/root/projects/proj-api",
+            ),
+          commandHistory = emptyList(),
+          lines = emptyList(),
+          onRunCommand = { commands.add(it) },
+          onSendInterrupt = {},
+          prootEnvironment =
+            ProotEnvironmentSnapshot(
+              hasProotBinary = true,
+              hasProotLoaderBinary = true,
+              isRootfsReady = true,
+            ),
+          onTogglePtySession = { toggledPty = true },
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("terminal_inline_input").performTextInput("pwd")
+    composeRule.onNodeWithTag("terminal_inline_input").performImeAction()
+    assertEquals(listOf("pwd"), commands)
+
+    composeRule.onNodeWithTag("terminal_viewport").performClick()
+    assertTrue(toggledPty)
   }
 }

@@ -607,7 +607,7 @@ class ProotLinuxManager(
             add("LANG=C.UTF-8")
             add("COLUMNS=${cols.coerceIn(20, 300)}")
             add("LINES=${rows.coerceIn(8, 120)}")
-            add("PS1=\\[\\033[01;32m\\]ubuntu\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ ")
+            add("PS1=user@localhost:~/\\W\\$ ")
             add("PATH=$guestPath")
             add("NODE_PATH=$guestNodePath")
             addAll(guestLaunchArgs)
