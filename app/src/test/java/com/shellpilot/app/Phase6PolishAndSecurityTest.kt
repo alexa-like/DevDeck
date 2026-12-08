@@ -100,44 +100,30 @@ class Phase6PolishAndSecurityTest {
   }
 
   @Test
-  fun `sandboxTerminalClient rejects non-loopback ws scheme and runs scoped simulated utilities`() =
+  fun `sandboxTerminalClient rejects insecure endpoints and requires a real execution runtime`() =
     runTest {
       val dispatcher = UnconfinedTestDispatcher(testScheduler)
-      val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_p6_sim"), dispatcher)
+      val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_p6_terminal"), dispatcher)
       repo.ensureProjectInitialized(sampleProject.id)
-      val client = SandboxTerminalClient(repo, dispatcher = dispatcher, simulatedChunkDelayMs = 0L)
+      val client = SandboxTerminalClient(repo, dispatcher = dispatcher)
 
       try {
-        // Non-loopback ws:// and plain http:// must be rejected
         assertTrue(client.connectRemote("ws://remote.example.com/exec", "tok", sampleProject.id).isFailure)
         assertTrue(client.connectRemote("http://127.0.0.1:8080/exec", "tok", sampleProject.id).isFailure)
 
-        // Scoped mkdir + touch + write + head/tail/wc/grep/ls
-        assertEquals(0, client.executeCommand(sampleProject.id, "mkdir scripts", "/workspace").getOrThrow().exitCode)
-        assertEquals(0, client.executeCommand(sampleProject.id, "touch scripts/run.sh", "/workspace").getOrThrow().exitCode)
-        repo.writeFile(sampleProject.id, "scripts/run.sh", "line1\nline2 needle\nline3\nline4\n").getOrThrow()
-
-        val headRes = client.executeCommand(sampleProject.id, "head -2 scripts/run.sh", "/workspace").getOrThrow()
-        assertEquals(0, headRes.exitCode)
-        assertTrue(headRes.stdout.contains("line1"))
-        assertTrue(headRes.stdout.contains("line2 needle"))
-        assertFalse(headRes.stdout.contains("line4"))
-
-        val tailRes = client.executeCommand(sampleProject.id, "tail -2 scripts/run.sh", "/workspace").getOrThrow()
-        assertEquals(0, tailRes.exitCode)
-        assertTrue(tailRes.stdout.contains("line4"))
-
-        val wcRes = client.executeCommand(sampleProject.id, "wc scripts/run.sh", "/workspace").getOrThrow()
-        assertEquals(0, wcRes.exitCode)
-        assertTrue(wcRes.stdout.contains("scripts/run.sh"))
-
-        val grepRes = client.executeCommand(sampleProject.id, "grep needle scripts", "/workspace").getOrThrow()
-        assertEquals(0, grepRes.exitCode)
-        assertTrue(grepRes.stdout.contains("scripts/run.sh:2:"))
-
-        // Traversal attempt blocked even in simulated terminal
-        val traversalRes = client.executeCommand(sampleProject.id, "cat ../../etc/passwd", "/workspace").getOrThrow()
-        assertEquals(1, traversalRes.exitCode)
+        val result =
+          client.executeCommand(sampleProject.id, "printf 'must not run'", "/workspace")
+        assertTrue(result.isFailure)
+        assertEquals(1, client.observeLastExitCode().value)
+        assertTrue(
+          client.observeTerminalStream().value.none {
+            it.kind == com.shellpilot.app.domain.model.TerminalStreamKind.STDOUT &&
+              it.text.contains("must not run")
+          }
+        )
+        assertTrue(
+          client.observeTerminalStream().value.none { it.text.contains("simulated", ignoreCase = true) }
+        )
       } finally {
         client.close()
       }
@@ -166,7 +152,6 @@ class Phase6PolishAndSecurityTest {
         override fun currentEndpointUrl(): String = "wss://sandbox.local/exec"
         override suspend fun connectRemote(endpointWss: String, sessionToken: String, projectId: String) =
           Result.success(Unit)
-        override suspend fun enableSimulatedMode(projectId: String) = Unit
         override suspend fun disconnect() = Result.success(Unit)
         override suspend fun executeCommand(
           projectId: String,
@@ -235,7 +220,7 @@ class Phase6PolishAndSecurityTest {
           workspaceDao = db.workspaceDao(),
         )
       val gitAuth = GitHubAuthManager(app, vault, gitClient)
-      val sandbox = SandboxTerminalClient(fileRepo, Dispatchers.IO, simulatedChunkDelayMs = 0L)
+      val sandbox = SandboxTerminalClient(fileRepo, Dispatchers.IO)
       val market = MarketStreamEngine()
       val llmClient = LiveAgentLlmClient(vault, fileRepo, OkHttpClient(), Dispatchers.IO)
       val workspaceRepo = PersistentWorkspaceRepository(db.workspaceDao(), fileRepo)

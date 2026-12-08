@@ -56,7 +56,10 @@ import com.shellpilot.app.domain.model.ExternalConnectorState
 import com.shellpilot.app.domain.model.ExternalConnectorType
 import com.shellpilot.app.domain.model.GitHubAuthState
 import com.shellpilot.app.domain.model.GitWorkspaceSyncState
+import com.shellpilot.app.domain.model.ProotDiagnosticReport
 import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
+import com.shellpilot.app.domain.model.ProotSetupProgress
+import com.shellpilot.app.domain.model.ProotPackageUpdateState
 import com.shellpilot.app.domain.model.SandboxConnectionState
 import com.shellpilot.app.domain.model.SandboxUsageSnapshot
 import com.shellpilot.app.domain.model.SavedSandboxProviderConfig
@@ -87,8 +90,56 @@ internal fun SandboxSettingsDetailPane(
   onRefreshUsage: () -> Unit,
   onOpenWssBridgeSheet: () -> Unit,
   prootEnvironment: ProotEnvironmentSnapshot = ProotEnvironmentSnapshot(),
-  onOpenRuntimeDiagnostics: () -> Unit = {},
+  prootSetupProgress: ProotSetupProgress = ProotSetupProgress(),
+  prootPackageUpdateState: ProotPackageUpdateState = ProotPackageUpdateState(),
+  prootDiagnosticReport: ProotDiagnosticReport = ProotDiagnosticReport(),
+  isRuntimeDiagnosticOpen: Boolean = false,
+  onRuntimeDiagnosticsOpenChanged: (Boolean) -> Unit = {},
+  onRefreshProotEnvironment: () -> Unit = {},
+  onStartProotProvisioning: (Boolean) -> Unit = {},
+  onCheckProotPackageUpdates: () -> Unit = {},
+  onUpdateProotPackages: () -> Unit = {},
+  onPauseProotSetup: () -> Unit = {},
+  onResumeProotSetup: () -> Unit = {},
+  onRunProotDiagnostic: () -> Unit = {},
 ) {
+  if (isRuntimeDiagnosticOpen) {
+    Column(modifier = Modifier.fillMaxSize()) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+          text = "Ubuntu Runtime Setup",
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        OutlinedButton(
+          onClick = { onRuntimeDiagnosticsOpenChanged(false) },
+          modifier = Modifier.testTag("close_runtime_diagnostics_from_settings"),
+        ) {
+          Text("Back to Sandbox")
+        }
+      }
+      LinuxRuntimeDiagnosticPane(
+        environment = prootEnvironment,
+        setupProgress = prootSetupProgress,
+        packageUpdateState = prootPackageUpdateState,
+        diagnosticReport = prootDiagnosticReport,
+        onRefreshEnvironment = onRefreshProotEnvironment,
+        onStartProvisioning = onStartProotProvisioning,
+        onCheckPackageUpdates = onCheckProotPackageUpdates,
+        onUpdatePackages = onUpdateProotPackages,
+        onPauseSetup = onPauseProotSetup,
+        onResumeSetup = onResumeProotSetup,
+        onRunDiagnostic = onRunProotDiagnostic,
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+      )
+    }
+    return
+  }
+
   LazyColumn(
     modifier = Modifier.fillMaxSize().testTag("settings_sandbox_pane"),
     contentPadding = PaddingValues(16.dp),
@@ -131,26 +182,25 @@ internal fun SandboxSettingsDetailPane(
             Text(
               text =
                 when {
-                  prootEnvironment.isCliProvisioned -> "CLIS READY"
+                  prootEnvironment.isRootfsReady -> "UBUNTU READY"
                   prootEnvironment.areNativeBinariesPresent -> "BINARIES READY"
                   else -> "NEEDS BINARIES"
                 },
               style = ShellCodeTextStyles.toolBadge,
               color =
-                if (prootEnvironment.isCliProvisioned) ShellTheme.colors.diffAddedText
+                if (prootEnvironment.isRootfsReady) ShellTheme.colors.diffAddedText
                 else ShellTheme.colors.secondaryText,
             )
           }
           Text(
             text =
               "libproot.so: ${if (prootEnvironment.hasProotBinary) "OK" else "Missing"} · " +
-                "Ubuntu 24.04 ARM64: ${if (prootEnvironment.isRootfsReady) "Extracted" else "Not installed"} · " +
-                "AI CLIs: ${if (prootEnvironment.isCliProvisioned) "Installed" else "Pending"}",
+                "Ubuntu 24.04 ARM64: ${if (prootEnvironment.isRootfsReady) "Ready" else "Not installed"}",
             style = MaterialTheme.typography.bodySmall,
             color = ShellTheme.colors.secondaryText,
           )
           OutlinedButton(
-            onClick = onOpenRuntimeDiagnostics,
+            onClick = { onRuntimeDiagnosticsOpenChanged(true) },
             shape = MaterialTheme.shapes.small,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface),
             modifier =
@@ -268,7 +318,7 @@ private fun SandboxUsageLimitsCard(
 
       HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
 
-      val providerLabel = activeProvider?.displayName ?: "Docker / Local Execution"
+      val providerLabel = activeProvider?.displayName ?: "Ubuntu on device (PRoot)"
       UsageMetricRow("Active Provider", "$providerLabel (${connectionState.name})")
       if (endpointUrl.isNotBlank() && connectionState == SandboxConnectionState.CONNECTED) {
         UsageMetricRow("WSS Endpoint", endpointUrl)

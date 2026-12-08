@@ -424,7 +424,7 @@ class Phase5StreamingAndConnectionTest {
         )
       )
 
-      val client = SandboxTerminalClient(repo, dispatcher = Dispatchers.IO, simulatedChunkDelayMs = 0L)
+      val client = SandboxTerminalClient(repo, dispatcher = Dispatchers.IO)
       try {
         val wsUrl = "ws://127.0.0.1:${server.port}/sandbox"
         client.connectRemote(wsUrl, "tok-secret-1", sampleProject.id).getOrThrow()
@@ -469,7 +469,7 @@ class Phase5StreamingAndConnectionTest {
             workspaceDao = db.workspaceDao(),
           )
         val gitAuth = GitHubAuthManager(app, vault, gitClient)
-        val sandbox = SandboxTerminalClient(fileRepo, Dispatchers.IO, simulatedChunkDelayMs = 0L)
+        val sandbox = SandboxTerminalClient(fileRepo, Dispatchers.IO)
         val market = MarketStreamEngine()
         val llmClient =
           LiveAgentLlmClient(

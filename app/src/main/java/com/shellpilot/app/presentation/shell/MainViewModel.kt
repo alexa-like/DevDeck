@@ -15,12 +15,14 @@ import com.shellpilot.app.data.market.MarketStreamEngine
 import com.shellpilot.app.data.sandbox.SandboxProviderClient
 import com.shellpilot.app.data.sandbox.SandboxTerminalClient
 import com.shellpilot.app.data.security.SecureKeyVault
+import com.shellpilot.app.data.update.AppUpdateClient
 import com.shellpilot.app.domain.agent.AgentOrchestrator
 import com.shellpilot.app.domain.agent.FileToolExecutor
 import com.shellpilot.app.domain.agent.HitlDecision
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
 import com.shellpilot.app.domain.model.AgentToolCall
+import com.shellpilot.app.domain.model.AppUpdateState
 import com.shellpilot.app.domain.model.ExternalConnectorState
 import com.shellpilot.app.domain.model.ExternalConnectorType
 import com.shellpilot.app.domain.model.GitHubAuthState
@@ -30,6 +32,7 @@ import com.shellpilot.app.domain.model.MarketStreamMode
 import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.ProotDiagnosticReport
+import com.shellpilot.app.domain.model.ProotPackageUpdateState
 import com.shellpilot.app.domain.model.SandboxAdapterKind
 import com.shellpilot.app.domain.model.SandboxAuthScheme
 import com.shellpilot.app.domain.model.SandboxConnectionState
@@ -60,6 +63,7 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -84,6 +88,7 @@ class MainViewModel(
       sandboxTransport = sandboxTransport,
       sandboxProviderClient = sandboxProviderClient,
     ),
+  private val appUpdateClient: AppUpdateClient = AppUpdateClient(application),
 ) : AndroidViewModel(application) {
 
   constructor(application: Application) : this(
@@ -95,8 +100,7 @@ class MainViewModel(
     val database = ShellPilotDatabase.getInstance(application)
     val workspaceDao = database.workspaceDao()
     val keyVault: KeyVaultRepository = SecureKeyVault(application)
-    val prootProjectsDir =
-      File(application.filesDir, "ubuntu-rootfs/root/projects").apply { mkdirs() }
+    val prootProjectsDir = File(application.filesDir, "ubuntu-rootfs/root/projects")
     val legacyWorkspacesDir = File(application.filesDir, "workspaces")
     val fileRepository: WorkspaceFileRepository =
       LocalWorkspaceFileRepository(
@@ -183,11 +187,17 @@ class MainViewModel(
         activeProject = initialProjects.first(),
         projects = initialProjects,
         messages = workspaceRepository.getInitialMessages(),
+        appUpdateState =
+          AppUpdateState(
+            currentVersionName = com.shellpilot.app.BuildConfig.VERSION_NAME,
+            currentVersionCode = com.shellpilot.app.BuildConfig.VERSION_CODE.toLong(),
+          ),
       )
     )
   val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
   init {
+    checkForAppUpdates(automatic = true)
     viewModelScope.launch {
       try {
         val seededProjects = workspaceRepository.ensureSeeded()
@@ -792,16 +802,13 @@ class MainViewModel(
         }
       }
 
-      is MainUiEvent.SwitchToSimulatedSandbox -> {
-        val project = _uiState.value.activeProject
-        _uiState.update { it.copy(isSandboxConfigOpen = false) }
-        viewModelScope.launch { sandboxTransport.enableSimulatedMode(project.id) }
-      }
-
       is MainUiEvent.DisconnectSandbox -> {
         livePreviewManager.stopPreviewAsync("Disconnected sandbox")
         _uiState.update { it.copy(isSandboxConfigOpen = false, isPreviewViewerOpen = false) }
-        viewModelScope.launch { sandboxTransport.disconnect() }
+        viewModelScope.launch {
+          sandboxTransport.disconnect()
+          keyVaultRepository.setActiveSandboxProvider("docker_local")
+        }
       }
 
       is MainUiEvent.SetMarketTelemetryEnabled -> {
@@ -1223,6 +1230,23 @@ class MainViewModel(
                 isTestingSandboxConnection = false,
                 sandboxValidationMessage = "Unknown sandbox provider selected.",
                 sandboxValidationSuccess = false,
+              )
+            }
+            return@launch
+          }
+
+          if (config.isLocalFallback) {
+            val isReady = sandboxTransport.isLocalProotReady()
+            _uiState.update {
+              it.copy(
+                isTestingSandboxConnection = false,
+                sandboxValidationMessage =
+                  if (isReady) {
+                    "Ubuntu / PRoot is ready for local command execution."
+                  } else {
+                    "Ubuntu / PRoot is not ready. Open Runtime to install or repair the Linux environment."
+                  },
+                sandboxValidationSuccess = isReady,
               )
             }
             return@launch
@@ -1909,14 +1933,12 @@ class MainViewModel(
       }
 
       is MainUiEvent.SetRuntimeDiagnosticOpen -> {
-        if (event.open) {
-          sandboxTransport.refreshProotEnvironment()
-        }
+        val refreshedEnvironment =
+          if (event.open) sandboxTransport.refreshProotEnvironment() else null
         _uiState.update {
           it.copy(
             isRuntimeDiagnosticOpen = event.open,
-            activeTab = if (event.open) WorkspaceTab.TERMINAL else it.activeTab,
-            isSettingsOpen = if (event.open) false else it.isSettingsOpen,
+            prootEnvironment = refreshedEnvironment ?: it.prootEnvironment,
           )
         }
       }
@@ -1926,13 +1948,122 @@ class MainViewModel(
         _uiState.update { it.copy(prootEnvironment = snapshot) }
       }
 
+      is MainUiEvent.CheckProotPackageUpdates -> {
+        val state = _uiState.value
+        when {
+          !state.prootEnvironment.isRootfsReady -> {
+            _uiState.update {
+              it.copy(
+                prootPackageUpdateState =
+                  ProotPackageUpdateState(
+                    errorMessage = "Install Ubuntu before checking for package updates."
+                  )
+              )
+            }
+          }
+          state.prootPackageUpdateState.isChecking ||
+            state.prootPackageUpdateState.isUpdating ||
+            state.prootSetupProgress.isRunning -> Unit
+          else -> {
+            _uiState.update {
+              it.copy(
+                prootPackageUpdateState =
+                  it.prootPackageUpdateState.copy(isChecking = true, errorMessage = null)
+              )
+            }
+            viewModelScope.launch {
+              sandboxTransport.checkProotPackageUpdates().fold(
+                onSuccess = { result ->
+                  _uiState.update {
+                    it.copy(
+                      prootPackageUpdateState =
+                        ProotPackageUpdateState(
+                          packages = result.packages,
+                          downloadBytes = result.downloadBytes,
+                          archiveCount = result.archiveCount,
+                          checkedAtMs = System.currentTimeMillis(),
+                        )
+                    )
+                  }
+                },
+                onFailure = { error ->
+                  _uiState.update {
+                    it.copy(
+                      prootPackageUpdateState =
+                        ProotPackageUpdateState(
+                          checkedAtMs = System.currentTimeMillis(),
+                          errorMessage = error.message ?: "Could not check Ubuntu package updates.",
+                        )
+                    )
+                  }
+                },
+              )
+            }
+          }
+        }
+      }
+
+      is MainUiEvent.UpdateProotPackages -> {
+        val updateState = _uiState.value.prootPackageUpdateState
+        when {
+          updateState.packages.isEmpty() -> {
+            _uiState.update {
+              it.copy(
+                prootPackageUpdateState =
+                  updateState.copy(errorMessage = "Check for updates before installing them.")
+              )
+            }
+          }
+          updateState.isChecking ||
+            updateState.isUpdating ||
+            _uiState.value.prootSetupProgress.isRunning -> Unit
+          else -> {
+            _uiState.update {
+              it.copy(
+                prootPackageUpdateState =
+                  it.prootPackageUpdateState.copy(isUpdating = true, errorMessage = null)
+              )
+            }
+            viewModelScope.launch {
+              sandboxTransport.updateProotPackages().fold(
+                onSuccess = {
+                  _uiState.update {
+                    it.copy(
+                      prootEnvironment = sandboxTransport.refreshProotEnvironment(),
+                      prootPackageUpdateState =
+                        ProotPackageUpdateState(checkedAtMs = System.currentTimeMillis()),
+                    )
+                  }
+                },
+                onFailure = { error ->
+                  _uiState.update {
+                    it.copy(
+                      prootPackageUpdateState =
+                        it.prootPackageUpdateState.copy(
+                          isUpdating = false,
+                          errorMessage = error.message ?: "Ubuntu package updates could not be installed.",
+                        )
+                    )
+                  }
+                },
+              )
+            }
+          }
+        }
+      }
+
       is MainUiEvent.StartProotProvisioning -> {
+        _uiState.update { it.copy(prootPackageUpdateState = ProotPackageUpdateState()) }
         viewModelScope.launch {
           sandboxTransport.setupProotEnvironment(forceReinstall = event.forceReinstall)
           val snapshot = sandboxTransport.refreshProotEnvironment()
           _uiState.update { it.copy(prootEnvironment = snapshot) }
         }
       }
+
+      is MainUiEvent.PauseProotProvisioning -> sandboxTransport.pauseProotSetup()
+
+      is MainUiEvent.ResumeProotProvisioning -> sandboxTransport.resumeProotSetup()
 
       is MainUiEvent.RunProotDiagnostic -> {
         val cmd = event.command.ifBlank { ProotDiagnosticReport.DEFAULT_DIAGNOSTIC_COMMAND }
@@ -1983,6 +2114,117 @@ class MainViewModel(
                 )
               }
             },
+          )
+        }
+
+      }
+
+      is MainUiEvent.CheckForAppUpdates -> checkForAppUpdates(automatic = false)
+
+      is MainUiEvent.DownloadAppUpdate -> downloadAppUpdate()
+    }
+  }
+
+  private fun checkForAppUpdates(automatic: Boolean) {
+    val app = getApplication<Application>()
+    val preferences =
+      app.getSharedPreferences(
+        AppUpdateClient.AUTO_CHECK_PREFERENCES,
+        Application.MODE_PRIVATE,
+      )
+    val now = System.currentTimeMillis()
+    val lastCheck = preferences.getLong(AppUpdateClient.AUTO_CHECK_LAST_TIME_KEY, 0L)
+    if (automatic && now - lastCheck < AppUpdateClient.AUTO_CHECK_INTERVAL_MS) return
+    if (_uiState.value.appUpdateState.isChecking) return
+
+    _uiState.update {
+      it.copy(
+        appUpdateState =
+          it.appUpdateState.copy(isChecking = true, message = null),
+      )
+    }
+    viewModelScope.launch {
+      try {
+        val release = appUpdateClient.fetchLatestRelease()
+        val isAvailable = release.versionCode > _uiState.value.appUpdateState.currentVersionCode
+        preferences.edit().putLong(AppUpdateClient.AUTO_CHECK_LAST_TIME_KEY, now).apply()
+        _uiState.update {
+          it.copy(
+            appUpdateState =
+              it.appUpdateState.copy(
+                latestRelease = release,
+                isUpdateAvailable = isAvailable,
+                isChecking = false,
+                downloadedApkPath = null,
+                downloadProgress = 0f,
+                message =
+                  if (isAvailable) "Version ${release.versionName} is ready to download."
+                  else "You’re using the latest version.",
+              ),
+          )
+        }
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Exception) {
+        _uiState.update {
+          it.copy(
+            appUpdateState =
+              it.appUpdateState.copy(
+                isChecking = false,
+                message = error.message ?: "Could not check for updates.",
+              ),
+          )
+        }
+      }
+    }
+  }
+
+  private fun downloadAppUpdate() {
+    val release = _uiState.value.appUpdateState.latestRelease ?: return
+    if (!_uiState.value.appUpdateState.isUpdateAvailable ||
+      _uiState.value.appUpdateState.isDownloading
+    ) return
+
+    _uiState.update {
+      it.copy(
+        appUpdateState =
+          it.appUpdateState.copy(
+            isDownloading = true,
+            downloadProgress = 0f,
+            downloadedApkPath = null,
+            message = "Downloading version ${release.versionName}…",
+          ),
+      )
+    }
+    viewModelScope.launch {
+      try {
+        val apk =
+          appUpdateClient.downloadReleaseApk(release) { progress ->
+            _uiState.update {
+              it.copy(appUpdateState = it.appUpdateState.copy(downloadProgress = progress))
+            }
+          }
+        _uiState.update {
+          it.copy(
+            appUpdateState =
+              it.appUpdateState.copy(
+                isDownloading = false,
+                downloadProgress = 1f,
+                downloadedApkPath = apk.absolutePath,
+                message = "Download complete. Tap Install update to continue.",
+              ),
+          )
+        }
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Exception) {
+        _uiState.update {
+          it.copy(
+            appUpdateState =
+              it.appUpdateState.copy(
+                isDownloading = false,
+                message = error.message ?: "Could not download the update.",
+              ),
           )
         }
       }
@@ -2267,7 +2509,7 @@ class MainViewModel(
           sandboxUsage =
             SandboxUsageSnapshot(
               providerId = state.activeSandboxProviderId,
-              providerName = "Docker / Local Execution",
+              providerName = "Ubuntu on device (PRoot)",
               isSupportedByApi = false,
               activeSessionCommands = cmdCount,
               sessionDurationMs = durationMs,
@@ -2300,7 +2542,7 @@ class MainViewModel(
               lastCheckedStatus =
                 prev?.takeIf { it.providerId == activeProvider.providerId }?.lastCheckedStatus
                   ?: if (activeProvider.isLocalFallback) {
-                    "Local / Docker execution active"
+                    "On-device Ubuntu / PRoot"
                   } else {
                     "Tap Refresh to query ${activeProvider.displayName} credits & rate limits"
                   },

@@ -300,8 +300,6 @@ fun MainScreen(
                     WorkspaceTab.TERMINAL ->
                       TerminalPane(
                         project = uiState.activeProject,
-                        connectionState = uiState.sandboxConnectionState,
-                        lastExitCode = uiState.lastExitCode,
                         commandHistory = uiState.commandHistory,
                         isCommandRunning = uiState.isTerminalCommandRunning,
                         isPtyActive = uiState.isPtyActive,
@@ -311,21 +309,7 @@ fun MainScreen(
                         onTogglePtySession = { onEvent(MainUiEvent.TogglePtySession) },
                         onSendInterrupt = { onEvent(MainUiEvent.SendTerminalInterrupt) },
                         onClearTerminal = { onEvent(MainUiEvent.ClearTerminal) },
-                        onOpenSandboxConfig = { onEvent(MainUiEvent.SetSandboxConfigOpen(true)) },
                         prootEnvironment = uiState.prootEnvironment,
-                        prootSetupProgress = uiState.prootSetupProgress,
-                        prootDiagnosticReport = uiState.prootDiagnosticReport,
-                        isRuntimeDiagnosticOpen = uiState.isRuntimeDiagnosticOpen,
-                        onToggleRuntimeDiagnostic = { open ->
-                          onEvent(MainUiEvent.SetRuntimeDiagnosticOpen(open))
-                        },
-                        onRefreshProotEnvironment = {
-                          onEvent(MainUiEvent.RefreshProotEnvironment)
-                        },
-                        onStartProotProvisioning = { force ->
-                          onEvent(MainUiEvent.StartProotProvisioning(force))
-                        },
-                        onRunProotDiagnostic = { onEvent(MainUiEvent.RunProotDiagnostic()) },
                       )
                   }
                 }
@@ -402,7 +386,6 @@ fun MainScreen(
       onConnectRemote = { url, token ->
         onEvent(MainUiEvent.ConnectRemoteSandbox(url, token))
       },
-      onUseSimulated = { onEvent(MainUiEvent.SwitchToSimulatedSandbox) },
       onDisconnect = { onEvent(MainUiEvent.DisconnectSandbox) },
       onDismiss = { onEvent(MainUiEvent.SetSandboxConfigOpen(false)) },
     )

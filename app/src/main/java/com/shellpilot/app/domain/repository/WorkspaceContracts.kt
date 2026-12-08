@@ -24,6 +24,7 @@ import com.shellpilot.app.domain.model.TerminalLine
 import com.shellpilot.app.domain.model.ToolExecutionResult
 import com.shellpilot.app.domain.model.ProotDiagnosticReport
 import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
+import com.shellpilot.app.domain.model.ProotPackageUpdateCheck
 import com.shellpilot.app.domain.model.ProotSetupProgress
 import java.io.File
 import kotlinx.coroutines.flow.Flow
@@ -161,10 +162,7 @@ interface AgentLlmClient {
   ): Result<LlmTurnResponse>
 }
 
-/**
- * Isolated remote container execution port over secure WebSockets (WSS),
- * with an offline simulated sandbox fallback for dry-run verification.
- */
+/** Local Ubuntu/PRoot execution port with optional remote sandbox transports. */
 interface SandboxTransport {
   fun observeConnectionState(): StateFlow<SandboxConnectionState>
   fun observeTerminalStream(): StateFlow<List<TerminalLine>>
@@ -178,7 +176,6 @@ interface SandboxTransport {
     projectId: String,
   ): Result<Unit>
 
-  suspend fun enableSimulatedMode(projectId: String)
   suspend fun disconnect(): Result<Unit>
 
   suspend fun executeCommand(
@@ -199,6 +196,12 @@ interface SandboxTransport {
   fun refreshProotEnvironment(): ProotEnvironmentSnapshot = ProotEnvironmentSnapshot()
   suspend fun setupProotEnvironment(forceReinstall: Boolean = false): Result<Unit> =
     Result.failure(UnsupportedOperationException("On-device PRoot runtime requires Android Context."))
+  suspend fun checkProotPackageUpdates(): Result<ProotPackageUpdateCheck> =
+    Result.failure(UnsupportedOperationException("On-device PRoot runtime requires Android Context."))
+  suspend fun updateProotPackages(): Result<Unit> =
+    Result.failure(UnsupportedOperationException("On-device PRoot runtime requires Android Context."))
+  fun pauseProotSetup() {}
+  fun resumeProotSetup() {}
   suspend fun runProotDiagnostic(
     command: String = ProotDiagnosticReport.DEFAULT_DIAGNOSTIC_COMMAND,
   ): Result<CommandExecutionResult> =

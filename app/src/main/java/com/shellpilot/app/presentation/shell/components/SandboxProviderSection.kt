@@ -472,7 +472,7 @@ fun SandboxProviderSection(
           }
         }
       } else {
-        // Docker / Local Execution requires zero cloud API keys; Test Connection still checks local runner.
+        // On-device Ubuntu requires no cloud API keys.
         OutlinedButton(
           onClick = {
             onTestConnection(

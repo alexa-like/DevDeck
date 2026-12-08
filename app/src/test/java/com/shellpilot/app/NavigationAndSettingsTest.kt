@@ -202,6 +202,8 @@ class NavigationAndSettingsTest {
                 uiState = uiState.copy(activeSettingsSection = ev.section)
               is MainUiEvent.CloseSettings ->
                 uiState = uiState.copy(isSettingsOpen = false, activeSettingsSection = null)
+              is MainUiEvent.SetRuntimeDiagnosticOpen ->
+                uiState = uiState.copy(isRuntimeDiagnosticOpen = ev.open)
               else -> Unit
             }
           },
@@ -235,7 +237,15 @@ class NavigationAndSettingsTest {
       composeRule.onNodeWithTag("settings_section_card_${section.name.lowercase()}").assertIsDisplayed()
     }
 
+    composeRule.onNodeWithTag("settings_section_card_sandbox").performClick()
+    composeRule.onNodeWithTag("settings_proot_runtime_card").assertIsDisplayed()
+    composeRule.onNodeWithTag("open_runtime_diagnostics_from_settings").performClick()
+    composeRule.onNodeWithTag("linux_runtime_diagnostic_pane").assertIsDisplayed()
+    composeRule.onNodeWithTag("close_runtime_diagnostics_from_settings").performClick()
+    composeRule.onNodeWithTag("settings_proot_runtime_card").assertIsDisplayed()
+
     // Environmental Variables displays Coming Soon placeholder
+    composeRule.onNodeWithTag("settings_back_button").performClick()
     composeRule.onNodeWithTag("settings_section_card_environment_variables").performClick()
     composeRule.onNodeWithTag("env_vars_coming_soon_card").assertIsDisplayed()
     composeRule.onNodeWithText("Under Development / Coming Soon").assertIsDisplayed()

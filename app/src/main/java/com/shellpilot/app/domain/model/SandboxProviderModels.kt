@@ -63,7 +63,7 @@ data class SavedSandboxProviderConfig(
 
   val endpointTargetLabel: String
     get() {
-      if (isLocalFallback) return "local://docker-fallback"
+      if (isLocalFallback) return "local://ubuntu-proot"
       val host =
         baseUrl
           .removePrefix("https://")
@@ -204,9 +204,9 @@ val PRECONFIGURED_SANDBOX_PROVIDERS: List<SandboxProviderCatalogEntry> =
     ),
     SandboxProviderCatalogEntry(
       id = "docker_local",
-      displayName = "Docker / Local Execution",
+      displayName = "Ubuntu on device (PRoot)",
       slug = "local",
-      subtitle = "Built-in Local & WSS Bridge Fallback",
+      subtitle = "On-device Linux runtime; no cloud account required",
       adapterKind = SandboxAdapterKind.DOCKER_LOCAL,
       authScheme = SandboxAuthScheme.NONE_LOCAL,
       defaultBaseUrl = "wss://localhost:8080/sandbox",

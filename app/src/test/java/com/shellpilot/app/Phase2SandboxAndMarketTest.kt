@@ -9,9 +9,12 @@ import com.shellpilot.app.domain.agent.HitlDecision
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
+import com.shellpilot.app.domain.model.CommandExecutionResult
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.SandboxConnectionState
+import com.shellpilot.app.domain.repository.SandboxTransport
 import com.shellpilot.app.ui.terminal.AnsiParser
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -70,7 +73,7 @@ class Phase2SandboxAndMarketTest {
   }
 
   @Test
-  fun `sandboxTerminalClient validates wss scheme and records simulated exit codes`() = runTest {
+  fun `sandboxTerminalClient rejects insecure endpoints and does not fake command success`() = runTest {
     val dispatcher = UnconfinedTestDispatcher(testScheduler)
     val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws"), dispatcher)
     repo.ensureProjectInitialized(apiProject.id)
@@ -78,17 +81,16 @@ class Phase2SandboxAndMarketTest {
       SandboxTerminalClient(
         fileRepository = repo,
         dispatcher = dispatcher,
-        simulatedChunkDelayMs = 0L,
       )
     try {
-      assertEquals(SandboxConnectionState.SIMULATED, client.observeConnectionState().value)
+      assertEquals(SandboxConnectionState.DISCONNECTED, client.observeConnectionState().value)
       assertTrue(client.connectRemote("http://insecure", "", apiProject.id).isFailure)
 
-      val failResult =
-        client.executeCommand(apiProject.id, "npm test", apiProject.remotePath).getOrThrow()
-      assertEquals(1, failResult.exitCode)
+      val result = client.executeCommand(apiProject.id, "npm test", apiProject.remotePath)
+      assertTrue(result.isFailure)
       assertEquals(1, client.observeLastExitCode().value)
       assertEquals(listOf("npm test"), client.observeCommandHistory().value)
+      assertTrue(client.observeTerminalStream().value.none { it.text.contains("simulated-exec", ignoreCase = true) })
     } finally {
       client.close()
     }
@@ -123,12 +125,28 @@ class Phase2SandboxAndMarketTest {
     val dispatcher = UnconfinedTestDispatcher(testScheduler)
     val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws"), dispatcher)
     repo.ensureProjectInitialized(apiProject.id)
+    val terminal = SandboxTerminalClient(fileRepository = repo, dispatcher = dispatcher)
+    val commandCount = AtomicInteger()
     val sandbox =
-      SandboxTerminalClient(
-        fileRepository = repo,
-        dispatcher = dispatcher,
-        simulatedChunkDelayMs = 0L,
-      )
+      object : SandboxTransport by terminal {
+        override suspend fun executeCommand(
+          projectId: String,
+          command: String,
+          workingDir: String,
+        ): Result<CommandExecutionResult> {
+          val exitCode = if (commandCount.incrementAndGet() == 1) 1 else 0
+          return Result.success(
+            CommandExecutionResult(
+              command = command,
+              exitCode = exitCode,
+              stdout = if (exitCode == 0) "Tests passed" else "",
+              stderr = if (exitCode != 0) "Test failed" else "",
+              durationMs = 1L,
+              sandboxMode = SandboxConnectionState.LOCAL_PROOT,
+            )
+          )
+        }
+      }
     val market = MarketStreamEngine(dispatcher = dispatcher, flushIntervalMs = 50L)
     try {
       val executor = FileToolExecutor(repo, sandboxTransport = sandbox, marketStreamSource = market)
@@ -174,11 +192,11 @@ class Phase2SandboxAndMarketTest {
       withTimeout(3000) {
         orchestrator.loopState.first { it is AgentLoopState.Completed }
       }
-      assertEquals(0, sandbox.observeLastExitCode().value)
+      assertEquals(2, commandCount.get())
       val patched = repo.readFile(apiProject.id, "server/src/auth/jwt_guard.ts").getOrThrow()
       assertFalse(patched.contains("TODO: reject missing kid"))
     } finally {
-      sandbox.close()
+      terminal.close()
       market.close()
     }
   }

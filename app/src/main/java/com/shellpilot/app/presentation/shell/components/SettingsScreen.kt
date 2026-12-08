@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.shellpilot.app.R
 import com.shellpilot.app.data.security.BiometricUnlockHelper
+import com.shellpilot.app.domain.model.AppUpdateState
 import com.shellpilot.app.domain.model.AccountProfile
 import com.shellpilot.app.domain.model.ChatBubbleStyle
 import com.shellpilot.app.domain.model.GitHubAuthState
@@ -345,6 +347,9 @@ private fun SettingsMenuList(
             } else {
               "STANDARD"
             }
+          SettingsSection.UPDATES ->
+            if (uiState.appUpdateState.isUpdateAvailable) "UPDATE READY"
+            else "v${uiState.appUpdateState.currentVersionName}"
         }
 
       Surface(
@@ -428,6 +433,7 @@ private fun sectionIcon(section: SettingsSection): ImageVector =
     SettingsSection.ENVIRONMENT_VARIABLES -> Icons.Outlined.Tune
     SettingsSection.CONNECTORS -> Icons.Outlined.Extension
     SettingsSection.SECURITY -> Icons.Outlined.Security
+    SettingsSection.UPDATES -> Icons.Outlined.SystemUpdate
   }
 
 @Composable
@@ -578,7 +584,22 @@ private fun SettingsSectionContent(
         onRefreshUsage = { onEvent(MainUiEvent.RefreshSandboxUsage) },
         onOpenWssBridgeSheet = { onEvent(MainUiEvent.SetSandboxConfigOpen(true)) },
         prootEnvironment = uiState.prootEnvironment,
-        onOpenRuntimeDiagnostics = { onEvent(MainUiEvent.SetRuntimeDiagnosticOpen(true)) },
+        prootSetupProgress = uiState.prootSetupProgress,
+        prootPackageUpdateState = uiState.prootPackageUpdateState,
+        prootDiagnosticReport = uiState.prootDiagnosticReport,
+        isRuntimeDiagnosticOpen = uiState.isRuntimeDiagnosticOpen,
+        onRuntimeDiagnosticsOpenChanged = { open ->
+          onEvent(MainUiEvent.SetRuntimeDiagnosticOpen(open))
+        },
+        onRefreshProotEnvironment = { onEvent(MainUiEvent.RefreshProotEnvironment) },
+        onStartProotProvisioning = { force ->
+          onEvent(MainUiEvent.StartProotProvisioning(force))
+        },
+        onCheckProotPackageUpdates = { onEvent(MainUiEvent.CheckProotPackageUpdates) },
+        onUpdateProotPackages = { onEvent(MainUiEvent.UpdateProotPackages) },
+        onPauseProotSetup = { onEvent(MainUiEvent.PauseProotProvisioning) },
+        onResumeProotSetup = { onEvent(MainUiEvent.ResumeProotProvisioning) },
+        onRunProotDiagnostic = { onEvent(MainUiEvent.RunProotDiagnostic()) },
       )
 
     SettingsSection.ENVIRONMENT_VARIABLES -> EnvVarsPlaceholderPane()
@@ -612,6 +633,13 @@ private fun SettingsSectionContent(
         isKeyActionLocked = isKeyActionLocked,
         requestBiometricUnlock = requestBiometricUnlock,
         onEvent = onEvent,
+      )
+
+    SettingsSection.UPDATES ->
+      AppUpdatesPane(
+        state = uiState.appUpdateState,
+        onCheckForUpdates = { onEvent(MainUiEvent.CheckForAppUpdates) },
+        onDownloadUpdate = { onEvent(MainUiEvent.DownloadAppUpdate) },
       )
   }
 }

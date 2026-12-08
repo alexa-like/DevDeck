@@ -4,6 +4,7 @@ import android.content.Context
 import com.shellpilot.app.domain.model.CommandExecutionResult
 import com.shellpilot.app.domain.model.ProotDiagnosticReport
 import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
+import com.shellpilot.app.domain.model.ProotPackageUpdateCheck
 import com.shellpilot.app.domain.model.ProotSetupProgress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -28,8 +29,17 @@ class ProotProcessRunner(
 
   fun refreshEnvironment(): ProotEnvironmentSnapshot = linuxManager.refreshEnvironmentSnapshot()
 
-  suspend fun setupUbuntuAndCliTools(forceReinstall: Boolean = false): Result<Unit> =
-    linuxManager.setupDevToolsAndAiClis(forceReinstall)
+  suspend fun setupUbuntuAndDevTools(forceReinstall: Boolean = false): Result<Unit> =
+    linuxManager.setupUbuntuAndDevTools(forceReinstall)
+
+  suspend fun checkUbuntuPackageUpdates(): Result<ProotPackageUpdateCheck> =
+    linuxManager.checkUbuntuPackageUpdates()
+
+  suspend fun updateUbuntuPackages(): Result<Unit> = linuxManager.updateUbuntuPackages()
+
+  fun pauseUbuntuSetup() = linuxManager.pauseUbuntuSetup()
+
+  fun resumeUbuntuSetup() = linuxManager.resumeUbuntuSetup()
 
   suspend fun runDiagnosticCheck(
     command: String = ProotDiagnosticReport.DEFAULT_DIAGNOSTIC_COMMAND,

@@ -240,7 +240,7 @@ class Phase0WorkspaceShellStub : WorkspaceShellRepository {
         isAgent = true,
         timestamp = "READY",
         body =
-          "ShellPilot Phase 2 online: scoped file engine, WebSocket/Simulated sandbox bridge, and conflated market stream telemetry are active.",
+          "ShellPilot Phase 2 online: scoped file engine, on-device Ubuntu with optional WebSocket sandbox, and market stream telemetry are active.",
       )
     )
 }

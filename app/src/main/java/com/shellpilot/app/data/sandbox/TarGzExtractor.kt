@@ -51,14 +51,19 @@ object TarGzExtractor {
 
       while (true) {
         val readHeader = readFully(gzip, header, 0, BLOCK_SIZE)
-        if (readHeader < BLOCK_SIZE || isAllZero(header)) {
+        if (readHeader == 0 || (readHeader == BLOCK_SIZE && isAllZero(header))) {
           break
         }
+        if (readHeader != BLOCK_SIZE) {
+          throw IllegalStateException("Truncated tar archive header.")
+        }
+        validateHeaderChecksum(header)
 
         val rawName = parseTarString(header, 0, 100)
         val rawPrefix = parseTarString(header, 345, 155)
         val mode = parseOctal(header, 100, 8)
         val size = parseOctal(header, 124, 12)
+        if (size < 0L) throw IllegalStateException("Invalid negative tar entry size.")
         val typeFlag = header[156].toInt().toChar()
         val rawLinkName = parseTarString(header, 157, 100)
 
@@ -151,7 +156,9 @@ object TarGzExtractor {
               while (remaining > 0L) {
                 val toRead = minOf(copyBuf.size.toLong(), remaining).toInt()
                 val n = gzip.read(copyBuf, 0, toRead)
-                if (n <= 0) break
+                if (n <= 0) {
+                  throw IllegalStateException("Truncated tar entry payload: $resolvedName")
+                }
                 fos.write(copyBuf, 0, n)
                 remaining -= n
                 bytesWritten += n
@@ -229,7 +236,7 @@ object TarGzExtractor {
         remaining -= skipped
       } else {
         val n = input.read(discard, 0, minOf(discard.size.toLong(), remaining).toInt())
-        if (n <= 0) break
+        if (n <= 0) throw IllegalStateException("Truncated tar archive payload.")
         remaining -= n
       }
     }
@@ -241,7 +248,7 @@ object TarGzExtractor {
     var remaining = size
     while (remaining > 0L) {
       val n = input.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
-      if (n <= 0) break
+      if (n <= 0) throw IllegalStateException("Truncated tar metadata payload.")
       out.write(buf, 0, n)
       remaining -= n
     }
@@ -263,15 +270,33 @@ object TarGzExtractor {
   }
 
   private fun parseOctal(buf: ByteArray, offset: Int, length: Int): Long {
-    val str = parseTarString(buf, offset, length).trim()
+    val str = parseTarString(buf, offset, length).trim { it == ' ' || it == '\u0000' }
     if (str.isEmpty()) return 0L
     var result = 0L
     for (ch in str) {
-      if (ch in '0'..'7') {
-        result = (result shl 3) + (ch - '0')
+      if (ch !in '0'..'7') throw IllegalStateException("Invalid octal value in tar header.")
+      if (result > (Long.MAX_VALUE - (ch - '0')) / 8L) {
+        throw IllegalStateException("Tar header numeric value is too large.")
       }
+      result = (result shl 3) + (ch - '0')
     }
     return result
+  }
+
+  private fun validateHeaderChecksum(header: ByteArray) {
+    val expected = parseOctal(header, 148, 8)
+    var unsignedSum = 0L
+    var signedSum = 0L
+    for (index in header.indices) {
+      val value =
+        if (index in 148 until 156) ' '.code
+        else header[index].toInt()
+      unsignedSum += value and 0xFF
+      signedSum += value
+    }
+    if (expected != unsignedSum && expected != signedSum) {
+      throw IllegalStateException("Tar header checksum mismatch.")
+    }
   }
 
   private fun parsePaxRecords(text: String): Map<String, String> {

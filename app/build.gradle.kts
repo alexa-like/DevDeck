@@ -8,6 +8,23 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val releaseVersion = providers.environmentVariable("GITHUB_REF_NAME")
+  .orNull
+  ?.removePrefix("v")
+  ?.takeIf { Regex("^\\d+\\.\\d+(?:\\.\\d+)?$").matches(it) }
+val defaultAppVersion = "1.0.4"
+val appVersion = releaseVersion ?: defaultAppVersion
+val appVersionCode = run {
+  val parts = appVersion.split(".").map(String::toLong)
+  val major = parts[0]
+  val minor = parts[1]
+  val patch = parts.getOrElse(2) { 0L }
+  require(major <= 2_000L && minor <= 999L && patch <= 999L) {
+    "App version $appVersion is outside the supported Android versionCode range."
+  }
+  (major * 1_000_000L + minor * 1_000L + patch).toInt()
+}
+
 android {
   namespace = "com.shellpilot.app"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -16,8 +33,8 @@ android {
     applicationId = "com.shellpilot.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = appVersionCode
+    versionName = appVersion
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

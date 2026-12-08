@@ -69,7 +69,7 @@ data class LivePreviewState(
   val currentRoute: String = "/",
   val port: Int = 0,
   val sandboxProviderId: String = "docker_local",
-  val sandboxProviderName: String = "Docker / Local Execution",
+  val sandboxProviderName: String = "Ubuntu on device (PRoot)",
   val isRemoteForwarded: Boolean = false,
   val viewportMode: PreviewViewportMode = PreviewViewportMode.MOBILE,
   val reloadToken: Long = 0L,

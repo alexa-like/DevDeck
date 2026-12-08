@@ -204,7 +204,7 @@ class AgentPermissionOptimizationTest {
         val fileRepo = LocalWorkspaceFileRepository(tempFolder.newFolder(wsName), Dispatchers.IO)
         val gitClient = GitHubRepositoryClient(vault, fileRepo, workspaceDao = db.workspaceDao())
         val gitAuth = GitHubAuthManager(app, vault, gitClient)
-        val sandbox = SandboxTerminalClient(fileRepo, Dispatchers.IO, simulatedChunkDelayMs = 0L)
+        val sandbox = SandboxTerminalClient(fileRepo, Dispatchers.IO)
         val market = MarketStreamEngine()
         val llmClient = LiveAgentLlmClient(vault, fileRepo, OkHttpClient(), Dispatchers.IO)
         val workspaceRepo = PersistentWorkspaceRepository(db.workspaceDao(), fileRepo)

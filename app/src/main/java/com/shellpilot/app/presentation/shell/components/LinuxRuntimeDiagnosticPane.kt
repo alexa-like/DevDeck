@@ -19,6 +19,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Terminal
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.shellpilot.app.R
 import com.shellpilot.app.domain.model.ProotDiagnosticReport
 import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
+import com.shellpilot.app.domain.model.ProotPackageUpdateState
 import com.shellpilot.app.domain.model.ProotProvisionStage
 import com.shellpilot.app.domain.model.ProotSetupProgress
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
@@ -54,9 +56,14 @@ import com.shellpilot.app.ui.theme.ShellTheme
 fun LinuxRuntimeDiagnosticPane(
   environment: ProotEnvironmentSnapshot,
   setupProgress: ProotSetupProgress,
+  packageUpdateState: ProotPackageUpdateState = ProotPackageUpdateState(),
   diagnosticReport: ProotDiagnosticReport,
   onRefreshEnvironment: () -> Unit,
   onStartProvisioning: (forceReinstall: Boolean) -> Unit,
+  onCheckPackageUpdates: () -> Unit = {},
+  onUpdatePackages: () -> Unit = {},
+  onPauseSetup: () -> Unit = {},
+  onResumeSetup: () -> Unit = {},
   onRunDiagnostic: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -141,12 +148,6 @@ fun LinuxRuntimeDiagnosticPane(
               else "NOT INSTALLED",
             isHealthy = environment.isRootfsReady,
           )
-          DiagnosticKeyValueRow(
-            label = "AI Coding CLIs",
-            value = if (environment.isCliProvisioned) "INSTALLED" else "PENDING",
-            isHealthy = environment.isCliProvisioned,
-          )
-
           Surface(
             shape = MaterialTheme.shapes.extraSmall,
             color = ShellTheme.colors.surfaceSubtle,
@@ -228,7 +229,7 @@ fun LinuxRuntimeDiagnosticPane(
       }
     }
 
-    // 2. Ubuntu Rootfs & AI CLI Provisioner Card
+    // 2. Ubuntu rootfs and developer tools
     item {
       Surface(
         shape = MaterialTheme.shapes.small,
@@ -236,7 +237,7 @@ fun LinuxRuntimeDiagnosticPane(
         border = BorderStroke(1.dp, ShellTheme.colors.border),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth().testTag("cli_provisioner_card"),
+        modifier = Modifier.fillMaxWidth().testTag("ubuntu_provisioner_card"),
       ) {
         Column(
           modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -248,7 +249,7 @@ fun LinuxRuntimeDiagnosticPane(
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Text(
-              text = "UBUNTU ROOTFS & AI CLI PROVISIONER",
+              text = "UBUNTU ROOTFS & DEVELOPER TOOLS",
               style = ShellCodeTextStyles.toolBadge,
               color = MaterialTheme.colorScheme.onSurface,
             )
@@ -281,10 +282,137 @@ fun LinuxRuntimeDiagnosticPane(
 
           Text(
             text =
-              "Installs: curl, git, ca-certificates, build-essential, python3, python3-pip, nodejs, npm, @anthropic-ai/claude-code, @openai/codex -> /root/projects",
+              "Linux command-line tools: curl, git, certificates, build tools, Python and Node.js. These let you run common development commands in Ubuntu. Your projects stay in /root/projects.",
             style = ShellCodeTextStyles.codeSnippet,
             color = ShellTheme.colors.secondaryText,
           )
+          Text(
+            text =
+              setupProgress.packageDownloadBytes?.let { bytes ->
+                val mb = bytes.toDouble() / (1024.0 * 1024.0)
+                val fetchedMb = setupProgress.packageDownloadedBytes.toDouble() / (1024.0 * 1024.0)
+                val archives = setupProgress.packageArchiveCount?.let { " across $it archives" }.orEmpty()
+                "Package archives: estimated ${"%.1f".format(mb)} MB$archives; fetched about ${"%.1f".format(fetchedMb)} MB this run. Package-list downloads are additional."
+              } ?: "Package download estimate: calculated after Ubuntu refreshes its package list.",
+            style = ShellCodeTextStyles.codeSnippet,
+            color = ShellTheme.colors.secondaryText,
+          )
+
+          HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+          Text(
+            text = "Ubuntu package updates",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text =
+              when {
+                !environment.isRootfsReady -> "Install Ubuntu first to check for package updates."
+                packageUpdateState.isChecking -> "Refreshing package lists and checking for updates..."
+                packageUpdateState.isUpdating -> "Installing downloaded Ubuntu updates..."
+                packageUpdateState.checkedAtMs == null ->
+                  "Ubuntu is installed. Check for newer versions before choosing to download them."
+                packageUpdateState.packages.isEmpty() -> "Ubuntu is up to date."
+                else ->
+                  "${packageUpdateState.packages.size} package update${if (packageUpdateState.packages.size == 1) "" else "s"} available."
+              },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.testTag("ubuntu_update_status"),
+          )
+          if (packageUpdateState.packages.isNotEmpty()) {
+            Text(
+              text =
+                packageUpdateState.packages.take(8).joinToString(", ") +
+                  if (packageUpdateState.packages.size > 8) {
+                    " +${packageUpdateState.packages.size - 8} more"
+                  } else {
+                    ""
+                  },
+              style = ShellCodeTextStyles.codeSnippet,
+              color = ShellTheme.colors.secondaryText,
+              modifier = Modifier.testTag("ubuntu_update_package_list"),
+            )
+            Text(
+              text =
+                packageUpdateState.downloadBytes?.let { bytes ->
+                  val sizeMb = bytes.toDouble() / (1024.0 * 1024.0)
+                  val archiveLabel =
+                    packageUpdateState.archiveCount?.let { " across $it archives" }.orEmpty()
+                  "Estimated download: ${"%.1f".format(sizeMb)} MB$archiveLabel. Package-list data is additional."
+                } ?: "Download size unavailable. Package-list data is additional.",
+              style = ShellCodeTextStyles.codeSnippet,
+              color = ShellTheme.colors.secondaryText,
+              modifier = Modifier.testTag("ubuntu_update_download_estimate"),
+            )
+          }
+          if (!packageUpdateState.errorMessage.isNullOrBlank()) {
+            Text(
+              text = packageUpdateState.errorMessage,
+              style = MaterialTheme.typography.bodySmall,
+              color = ShellTheme.colors.dangerAccent,
+              modifier = Modifier.testTag("ubuntu_update_error"),
+            )
+          }
+          val updateOperationBusy =
+            setupProgress.isRunning ||
+              packageUpdateState.isChecking ||
+              packageUpdateState.isUpdating
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedButton(
+              onClick = onCheckPackageUpdates,
+              enabled = environment.isRootfsReady && !updateOperationBusy,
+              shape = MaterialTheme.shapes.small,
+              border = BorderStroke(1.dp, ShellTheme.colors.border),
+              modifier =
+                Modifier.weight(1f)
+                  .heightIn(min = 48.dp)
+                  .testTag("check_ubuntu_updates_button"),
+            ) {
+              if (packageUpdateState.isChecking) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(6.dp))
+              } else {
+                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+              }
+              Text("Check for updates", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Button(
+              onClick = onUpdatePackages,
+              enabled =
+                environment.isRootfsReady &&
+                  packageUpdateState.packages.isNotEmpty() &&
+                  !updateOperationBusy,
+              shape = MaterialTheme.shapes.small,
+              elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+              colors =
+                ButtonDefaults.buttonColors(
+                  containerColor = MaterialTheme.colorScheme.primary,
+                  contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+              modifier =
+                Modifier.weight(1f)
+                  .heightIn(min = 48.dp)
+                  .testTag("install_ubuntu_updates_button"),
+            ) {
+              if (packageUpdateState.isUpdating) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(16.dp),
+                  strokeWidth = 2.dp,
+                  color = MaterialTheme.colorScheme.onPrimary,
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+              } else {
+                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+              }
+              Text("Install updates", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+          }
 
           if (!setupProgress.errorMessage.isNullOrBlank()) {
             Surface(
@@ -319,42 +447,87 @@ fun LinuxRuntimeDiagnosticPane(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            Button(
-              onClick = { onStartProvisioning(false) },
-              enabled = !setupProgress.isRunning,
-              shape = MaterialTheme.shapes.small,
-              elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-              colors =
-                ButtonDefaults.buttonColors(
-                  containerColor = MaterialTheme.colorScheme.primary,
-                  contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-              modifier =
-                Modifier.weight(1f).heightIn(min = 48.dp).testTag("install_ubuntu_clis_button"),
+            if (!environment.isRootfsReady ||
+              (setupProgress.stage == ProotProvisionStage.ERROR &&
+                packageUpdateState.errorMessage == null)
             ) {
-              if (setupProgress.isRunning) {
-                CircularProgressIndicator(
-                  modifier = Modifier.size(16.dp),
-                  strokeWidth = 2.dp,
-                  color = MaterialTheme.colorScheme.onPrimary,
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(setupProgress.stage.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-              } else {
+              Button(
+                onClick = { onStartProvisioning(false) },
+                enabled = !setupProgress.isRunning,
+                shape = MaterialTheme.shapes.small,
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+                colors =
+                  ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                  ),
+                modifier =
+                  Modifier.weight(1f).heightIn(min = 48.dp).testTag("install_ubuntu_button"),
+              ) {
+                if (setupProgress.isRunning) {
+                  CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                  )
+                  Spacer(modifier = Modifier.width(8.dp))
+                  Text(setupProgress.stage.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else {
+                  Icon(
+                    imageVector = Icons.Outlined.Download,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text(
+                    when {
+                      setupProgress.stage == ProotProvisionStage.ERROR && environment.isRootfsReady ->
+                        "Retry Package Setup"
+                      else -> stringResource(R.string.action_install_ubuntu)
+                    }
+                  )
+                }
+              }
+            } else {
+              OutlinedButton(
+                onClick = {},
+                enabled = false,
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, ShellTheme.colors.border),
+                modifier =
+                  Modifier.weight(1f).heightIn(min = 48.dp).testTag("install_ubuntu_button"),
+              ) {
                 Icon(
-                  imageVector = Icons.Outlined.Download,
+                  imageVector = Icons.Outlined.CheckCircle,
                   contentDescription = null,
                   modifier = Modifier.size(16.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                  if (environment.isCliProvisioned) stringResource(R.string.action_reinstall_ubuntu_clis)
-                  else stringResource(R.string.action_install_ubuntu_clis)
-                )
+                Text("Ubuntu already installed", maxLines = 1, overflow = TextOverflow.Ellipsis)
               }
             }
 
-            if (environment.isRootfsReady && !setupProgress.isRunning) {
+            if (setupProgress.isRunning) {
+              OutlinedButton(
+                onClick = if (setupProgress.isPaused) onResumeSetup else onPauseSetup,
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, ShellTheme.colors.border),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("pause_resume_proot_setup_button"),
+              ) {
+                Icon(
+                  imageVector = if (setupProgress.isPaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (setupProgress.isPaused) "Resume" else "Pause")
+              }
+            }
+
+            if (environment.isRootfsReady &&
+              !setupProgress.isRunning &&
+              setupProgress.stage != ProotProvisionStage.ERROR
+            ) {
               OutlinedButton(
                 onClick = { onStartProvisioning(true) },
                 shape = MaterialTheme.shapes.small,

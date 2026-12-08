@@ -45,7 +45,7 @@ class SandboxProviderClient(
     withContext(ioDispatcher) {
       runCatching {
         if (provider.isLocalFallback) {
-          return@runCatching "Docker / Local Execution ready · local fallback runner active (no cloud key required)."
+          return@runCatching "Ubuntu / PRoot selected. Install or repair Ubuntu from Runtime before running commands; no cloud key is required."
         }
 
         val resolvedBaseUrl =

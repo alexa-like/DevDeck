@@ -17,6 +17,7 @@ enum class SettingsSection(
   ENVIRONMENT_VARIABLES("Environmental Variables", "Workspace .env & secret injection"),
   CONNECTORS("Connectors", "GitHub, GitLab & Vercel developer integrations"),
   SECURITY("Security", "Biometric lock, key vault gate & approval policy"),
+  UPDATES("Updates", "Check, download & install new ShellPilot versions"),
 }
 
 enum class UiAccentPreset(val label: String) {
@@ -153,7 +154,7 @@ enum class SandboxConnectionState {
   DISCONNECTED,
   CONNECTING,
   CONNECTED,
-  SIMULATED,
+  LOCAL_PROOT,
 }
 
 data class CommandExecutionResult(

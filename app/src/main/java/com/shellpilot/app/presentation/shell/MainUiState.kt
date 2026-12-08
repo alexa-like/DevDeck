@@ -3,6 +3,7 @@ package com.shellpilot.app.presentation.shell
 import android.app.Activity
 import com.shellpilot.app.domain.agent.HitlDecision
 import com.shellpilot.app.domain.model.AccountProfile
+import com.shellpilot.app.domain.model.AppUpdateState
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
 import com.shellpilot.app.domain.model.AgentToolCall
@@ -23,6 +24,7 @@ import com.shellpilot.app.domain.model.PreviewViewportMode
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.ProotDiagnosticReport
 import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
+import com.shellpilot.app.domain.model.ProotPackageUpdateState
 import com.shellpilot.app.domain.model.ProotSetupProgress
 import com.shellpilot.app.domain.model.ProviderKeySlot
 import com.shellpilot.app.domain.model.RecentChatSummary
@@ -50,7 +52,7 @@ data class MainUiState(
   val selectedFilePreview: WorkspaceFilePreview? = null,
   val fileActionError: String? = null,
   val terminalLines: List<TerminalLine> = emptyList(),
-  val sandboxConnectionState: SandboxConnectionState = SandboxConnectionState.SIMULATED,
+  val sandboxConnectionState: SandboxConnectionState = SandboxConnectionState.DISCONNECTED,
   val lastExitCode: Int? = null,
   val commandHistory: List<String> = emptyList(),
   val isTerminalCommandRunning: Boolean = false,
@@ -107,8 +109,10 @@ data class MainUiState(
   val isPreviewViewerOpen: Boolean = false,
   val prootEnvironment: ProotEnvironmentSnapshot = ProotEnvironmentSnapshot(),
   val prootSetupProgress: ProotSetupProgress = ProotSetupProgress(),
+  val prootPackageUpdateState: ProotPackageUpdateState = ProotPackageUpdateState(),
   val prootDiagnosticReport: ProotDiagnosticReport = ProotDiagnosticReport(),
   val isRuntimeDiagnosticOpen: Boolean = false,
+  val appUpdateState: AppUpdateState = AppUpdateState(),
 ) {
   val isAgentRunning: Boolean
     get() =
@@ -170,7 +174,6 @@ sealed interface MainUiEvent {
   data object ClearTerminal : MainUiEvent
   data class SetSandboxConfigOpen(val open: Boolean) : MainUiEvent
   data class ConnectRemoteSandbox(val endpointWss: String, val sessionToken: String) : MainUiEvent
-  data object SwitchToSimulatedSandbox : MainUiEvent
   data object DisconnectSandbox : MainUiEvent
   data class SetMarketTelemetryEnabled(val enabled: Boolean) : MainUiEvent
   data class SetMarketSheetOpen(val open: Boolean) : MainUiEvent
@@ -278,8 +281,14 @@ sealed interface MainUiEvent {
   data class AskAgentToFixPreviewError(val errorSummary: String) : MainUiEvent
   data class SetRuntimeDiagnosticOpen(val open: Boolean) : MainUiEvent
   data object RefreshProotEnvironment : MainUiEvent
+  data object CheckProotPackageUpdates : MainUiEvent
+  data object UpdateProotPackages : MainUiEvent
   data class StartProotProvisioning(val forceReinstall: Boolean = false) : MainUiEvent
+  data object PauseProotProvisioning : MainUiEvent
+  data object ResumeProotProvisioning : MainUiEvent
   data class RunProotDiagnostic(
     val command: String = ProotDiagnosticReport.DEFAULT_DIAGNOSTIC_COMMAND,
   ) : MainUiEvent
+  data object CheckForAppUpdates : MainUiEvent
+  data object DownloadAppUpdate : MainUiEvent
 }

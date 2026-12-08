@@ -5,21 +5,25 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.runtime.mutableStateOf
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.shellpilot.app.data.sandbox.CliProvisioner
+import com.shellpilot.app.data.sandbox.UbuntuProvisioner
 import com.shellpilot.app.data.sandbox.ProotLinuxManager
 import com.shellpilot.app.data.sandbox.TarGzExtractor
 import com.shellpilot.app.domain.model.CommandExecutionResult
 import com.shellpilot.app.domain.model.ProotDiagnosticReport
 import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
+import com.shellpilot.app.domain.model.ProotPackageUpdateState
 import com.shellpilot.app.domain.model.ProotProvisionStage
 import com.shellpilot.app.domain.model.ProotSetupProgress
 import com.shellpilot.app.domain.model.SandboxConnectionState
@@ -28,8 +32,16 @@ import com.shellpilot.app.ui.theme.ShellPilotTheme
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
+import java.util.Properties
+import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -64,6 +76,24 @@ class ProotRuntimeAndProvisionerTest {
       override fun getApplicationInfo(): ApplicationInfo = info
     }
   }
+
+  private fun successfulAptOutput(command: String): String =
+    when (command) {
+      UbuntuProvisioner.APT_PRINT_URIS_COMMAND ->
+        "'https://packages.example/curl.deb' curl.deb 1024 MD5Sum:abc"
+      UbuntuProvisioner.APT_VERIFY_COMMAND ->
+        listOf(
+          "installed curl",
+          "installed git",
+          "installed ca-certificates",
+          "installed build-essential",
+          "installed python3",
+          "installed python3-pip",
+          "installed nodejs",
+          "installed npm",
+        ).joinToString("\n")
+      else -> ""
+    }
 
   private fun buildTarGzBytes(entries: List<Triple<String, ByteArray, Int>>): ByteArray {
     val tarStream = ByteArrayOutputStream()
@@ -110,6 +140,59 @@ class ProotRuntimeAndProvisionerTest {
     return gzOut.toByteArray()
   }
 
+  private fun checksumResponse(fileName: String, archive: ByteArray): MockResponse {
+    val digest =
+      MessageDigest.getInstance("SHA-256")
+        .digest(archive)
+        .joinToString(separator = "") { byte -> "%02x".format(byte) }
+    return MockResponse()
+      .setResponseCode(200)
+      .setBody("$digest  $fileName\n")
+  }
+
+  private fun buildTruncatedTarGzWithValidHeader(): ByteArray {
+    val source =
+      buildTarGzBytes(
+        listOf(Triple("bin/sh", "#!/bin/sh\n".toByteArray(), 493))
+      )
+    val rawTar = GZIPInputStream(ByteArrayInputStream(source)).use { it.readBytes() }
+    val header = rawTar.copyOfRange(0, 512)
+
+    fun writeOctal(value: Long, offset: Int, width: Int) {
+      val bytes = value.toString(8).padStart(width - 1, '0').toByteArray(Charsets.US_ASCII)
+      System.arraycopy(bytes, 0, header, offset, bytes.size)
+      header[offset + width - 1] = 0
+    }
+
+    writeOctal(64, 124, 12)
+    for (index in 148 until 156) header[index] = ' '.code.toByte()
+    val checksum = header.sumOf { it.toInt() and 0xFF }
+    val checksumBytes = checksum.toString(8).padStart(6, '0').toByteArray(Charsets.US_ASCII)
+    System.arraycopy(checksumBytes, 0, header, 148, checksumBytes.size)
+    header[154] = 0
+    header[155] = ' '.code.toByte()
+
+    val truncatedTar = ByteArrayOutputStream().apply {
+      write(header)
+      write("#!/".toByteArray())
+    }
+    return ByteArrayOutputStream().also { out ->
+      GZIPOutputStream(out).use { it.write(truncatedTar.toByteArray()) }
+    }.toByteArray()
+  }
+
+  private fun buildTarGzWithInvalidHeaderChecksum(): ByteArray {
+    val source =
+      buildTarGzBytes(
+        listOf(Triple("bin/sh", "#!/bin/sh\n".toByteArray(), 493))
+      )
+    val rawTar = GZIPInputStream(ByteArrayInputStream(source)).use { it.readBytes() }
+    rawTar[0] = 'x'.code.toByte()
+    return ByteArrayOutputStream().also { out ->
+      GZIPOutputStream(out).use { it.write(rawTar) }
+    }.toByteArray()
+  }
+
   @Test
   fun `prootLinuxManager detects missing jniLibs and resolves PROOT_LOADER and PROOT_TMP_DIR`() {
     val files = tempFolder.newFolder("files")
@@ -123,7 +206,10 @@ class ProotRuntimeAndProvisionerTest {
     assertFalse(missingSnap.hasProotBinary)
     assertFalse(missingSnap.hasProotLoaderBinary)
     assertFalse(missingSnap.areNativeBinariesPresent)
-    assertEquals(File(nativeLib, "libproot-loader.so").absolutePath, missingSnap.prootLoaderPath)
+    assertEquals(
+      File(nativeLib, "libproot-loader.so").absolutePath.replace('\\', '/'),
+      missingSnap.prootLoaderPath.replace('\\', '/'),
+    )
     assertEquals(cache.absolutePath, missingSnap.prootTmpDirPath)
 
     // Create libproot.so & libproot-loader.so in nativeLibraryDir
@@ -135,6 +221,13 @@ class ProotRuntimeAndProvisionerTest {
     assertTrue(presentSnap.hasProotLoaderBinary)
     assertTrue(presentSnap.areNativeBinariesPresent)
 
+    val rootfs = File(files, "ubuntu-rootfs")
+    rootfs.deleteRecursively()
+    assertTrue(runCatching { manager.buildProcessBuilder("uname -a", "/root/projects") }.isFailure)
+    rootfs.mkdirs()
+    File(rootfs, "bin/sh").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+    File(rootfs, "usr/bin/apt-get").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+
     val pb = manager.buildProcessBuilder("uname -a", "/root/projects")
     val cmd = pb.command()
     assertEquals(File(nativeLib, "libproot.so").absolutePath, cmd[0])
@@ -143,8 +236,6 @@ class ProotRuntimeAndProvisionerTest {
     assertTrue(cmd.contains(File(files, "ubuntu-rootfs").absolutePath))
     assertTrue(cmd.contains("-w"))
     assertTrue(cmd.contains("/root/projects"))
-    assertTrue(cmd.contains("UV_USE_IO_URING=0"))
-    assertEquals("0", pb.environment()["UV_USE_IO_URING"])
     assertEquals(File(nativeLib, "libproot-loader.so").absolutePath, pb.environment()["PROOT_LOADER"])
     assertEquals(cache.absolutePath, pb.environment()["PROOT_TMP_DIR"])
   }
@@ -183,7 +274,215 @@ class ProotRuntimeAndProvisionerTest {
   }
 
   @Test
-  fun `cliProvisioner downloads extracts and executes apt and npm cli installs`() = runTest {
+  fun `tarGzExtractor rejects truncated payload even with valid header checksum`() {
+    val dest = tempFolder.newFolder("rootfs_truncated")
+    val truncated = buildTruncatedTarGzWithValidHeader()
+
+    val failure =
+      runCatching { TarGzExtractor.extract(ByteArrayInputStream(truncated), dest) }
+        .exceptionOrNull()
+
+    assertTrue(failure is IllegalStateException)
+    assertTrue(failure?.message.orEmpty().contains("Truncated tar entry payload"))
+  }
+
+  @Test
+  fun `tarGzExtractor rejects invalid header checksum`() {
+    val dest = tempFolder.newFolder("rootfs_bad_checksum")
+    val malformed = buildTarGzWithInvalidHeaderChecksum()
+
+    val failure =
+      runCatching { TarGzExtractor.extract(ByteArrayInputStream(malformed), dest) }
+        .exceptionOrNull()
+
+    assertTrue(failure is IllegalStateException)
+    assertTrue(failure?.message.orEmpty().contains("Tar header checksum mismatch"))
+  }
+
+  @Test
+  fun `apt plan parser reports only exact archive sizes and handles get output`() {
+    val provisioner = UbuntuProvisioner()
+    val plan =
+      provisioner.parseAptDownloadPlan(
+        """
+        'https://packages.example/a.deb' a.deb 1024 MD5Sum:abc
+        'https://packages.example/b.deb' b.deb 2048 MD5Sum:def
+        Reading package lists...
+        """.trimIndent()
+      )
+
+    assertEquals(3072L to 2, plan)
+    assertEquals(1024L, provisioner.parseAptGetSizeBytes("Get:1 package a [1 kB]"))
+    assertEquals(
+      setOf("curl", "python3"),
+      provisioner.parseVerifiedPackages("installed curl\ninstalled python3:arm64\nunpacked git"),
+    )
+    assertEquals(
+      listOf("curl", "git"),
+      provisioner.parseUpgradablePackages(
+        "Listing... Done\ncurl/noble-updates 8.5 arm64 [upgradable from: 8.4]\ngit/noble-updates 2.43 arm64 [upgradable from: 2.42]"
+      ),
+    )
+    assertTrue(UbuntuProvisioner.APT_UPDATE_COMMAND.contains("DPkg::Lock::Timeout=180"))
+    assertTrue(UbuntuProvisioner.APT_DOWNLOAD_COMMAND.contains("--download-only"))
+    assertTrue(UbuntuProvisioner.APT_CONFIGURE_COMMAND.contains("--no-download"))
+    assertTrue(UbuntuProvisioner.APT_DOWNLOAD_UPGRADES_COMMAND.contains("upgrade"))
+    assertTrue(UbuntuProvisioner.APT_DOWNLOAD_UPGRADES_COMMAND.contains("--download-only"))
+    assertTrue(UbuntuProvisioner.APT_INSTALL_UPGRADES_COMMAND.contains("--no-download"))
+    assertFalse(UbuntuProvisioner.APT_INSTALL_UPGRADES_COMMAND.contains("dist-upgrade"))
+  }
+
+  @Test
+  fun `installed Ubuntu updates are checked estimated downloaded and verified through apt`() = runTest {
+    val files = tempFolder.newFolder("files_ubuntu_updates")
+    val rootfsDir = File(files, "ubuntu-rootfs")
+    File(rootfsDir, "bin/sh").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+    File(rootfsDir, "usr/bin/apt-get").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+    val provisioner = UbuntuProvisioner()
+    val commands = mutableListOf<String>()
+    val runInProot: suspend (String, String, Long, (Boolean, String) -> Unit) -> CommandExecutionResult =
+      { command, _, _, onLine ->
+        commands += command
+        val stdout =
+          when (command) {
+            UbuntuProvisioner.APT_LIST_UPGRADABLE_COMMAND ->
+              "Listing... Done\ncurl/noble-updates 8.5 arm64 [upgradable from: 8.4]"
+            UbuntuProvisioner.APT_PRINT_UPGRADES_COMMAND ->
+              "'https://packages.example/curl.deb' curl.deb 2048 MD5Sum:abc"
+            UbuntuProvisioner.APT_VERIFY_UPGRADES_COMMAND ->
+              "Reading package lists...\nBuilding dependency tree...\nReading state information..."
+            else -> ""
+          }
+        if (command == UbuntuProvisioner.APT_DOWNLOAD_UPGRADES_COMMAND) {
+          onLine(false, "Get:1 package curl [2 kB]")
+        }
+        CommandExecutionResult(
+          command = command,
+          exitCode = 0,
+          stdout = stdout,
+          stderr = "",
+          durationMs = 10L,
+          sandboxMode = SandboxConnectionState.LOCAL_PROOT,
+        )
+      }
+
+    val checked =
+      provisioner.checkPackageUpdates(
+        rootfsDir = rootfsDir,
+        hasProotBinaries = true,
+        runInProot = runInProot,
+      )
+    assertTrue(checked.isSuccess)
+    assertEquals(listOf("curl"), checked.getOrThrow().packages)
+    assertEquals(2048L, checked.getOrThrow().downloadBytes)
+    assertEquals(1, checked.getOrThrow().archiveCount)
+    assertEquals(
+      listOf(
+        UbuntuProvisioner.APT_UPDATE_COMMAND,
+        UbuntuProvisioner.APT_LIST_UPGRADABLE_COMMAND,
+        UbuntuProvisioner.APT_PRINT_UPGRADES_COMMAND,
+      ),
+      commands,
+    )
+
+    commands.clear()
+    val updated =
+      provisioner.updatePackages(
+        rootfsDir = rootfsDir,
+        hasProotBinaries = true,
+        runInProot = runInProot,
+      )
+    assertTrue(updated.isSuccess)
+    assertEquals(
+      listOf(
+        UbuntuProvisioner.APT_DOWNLOAD_UPGRADES_COMMAND,
+        UbuntuProvisioner.APT_INSTALL_UPGRADES_COMMAND,
+        UbuntuProvisioner.APT_VERIFY_UPGRADES_COMMAND,
+      ),
+      commands,
+    )
+    assertEquals(ProotProvisionStage.READY, provisioner.progress.value.stage)
+    assertEquals("Ubuntu packages are up to date.", provisioner.progress.value.statusMessage)
+  }
+
+  @Test
+  fun `ubuntu provisioning reports a busy apt lock without recommending lock deletion`() = runTest {
+    val files = tempFolder.newFolder("files_apt_lock")
+    val cache = tempFolder.newFolder("cache_apt_lock")
+    val rootfsDir = File(files, "ubuntu-rootfs")
+    File(rootfsDir, "bin/sh").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+    File(rootfsDir, "usr/bin/apt-get").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+    val provisioner = UbuntuProvisioner()
+
+    val result =
+      provisioner.provisionEnvironment(
+        rootfsDir = rootfsDir,
+        cacheDir = cache,
+        hasProotBinaries = true,
+      ) { command, _, _, _ ->
+        CommandExecutionResult(
+          command = command,
+          exitCode = 100,
+          stdout = "",
+          stderr = "Could not get lock /var/lib/dpkg/lock-frontend.",
+          durationMs = 10L,
+          sandboxMode = SandboxConnectionState.CONNECTED,
+        )
+      }
+
+    assertTrue(result.isFailure)
+    assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("Do not delete lock files"))
+    assertEquals(ProotProvisionStage.ERROR, provisioner.progress.value.stage)
+  }
+
+  @Test
+  fun `pause request waits for the current package step and resumes at a safe boundary`() = runBlocking {
+    val files = tempFolder.newFolder("files_apt_pause")
+    val cache = tempFolder.newFolder("cache_apt_pause")
+    val rootfsDir = File(files, "ubuntu-rootfs")
+    File(rootfsDir, "bin/sh").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+    File(rootfsDir, "usr/bin/apt-get").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+    val updateStarted = CompletableDeferred<Unit>()
+    val finishUpdate = CompletableDeferred<Unit>()
+    val provisioner = UbuntuProvisioner()
+
+    val setup =
+      async {
+        provisioner.provisionEnvironment(
+          rootfsDir = rootfsDir,
+          cacheDir = cache,
+          hasProotBinaries = true,
+        ) { command, _, _, _ ->
+          if (command == UbuntuProvisioner.APT_UPDATE_COMMAND) {
+            updateStarted.complete(Unit)
+            finishUpdate.await()
+          }
+          CommandExecutionResult(
+            command = command,
+            exitCode = 0,
+            stdout = successfulAptOutput(command),
+            stderr = "",
+            durationMs = 10L,
+            sandboxMode = SandboxConnectionState.CONNECTED,
+          )
+        }
+      }
+
+    withTimeout(5_000L) { updateStarted.await() }
+    provisioner.pauseSetup()
+    finishUpdate.complete(Unit)
+    withTimeout(5_000L) {
+      while (!provisioner.progress.value.isPaused) delay(10L)
+    }
+    assertEquals(ProotProvisionStage.PAUSED, provisioner.progress.value.stage)
+    provisioner.resumeSetup()
+
+    assertTrue(withTimeout(5_000L) { setup.await() }.isSuccess)
+    assertEquals(ProotProvisionStage.READY, provisioner.progress.value.stage)
+  }
+
+  @Test
+  fun `ubuntuProvisioner downloads rootfs and installs general developer tools`() = runTest {
     val files = tempFolder.newFolder("files_prov")
     val cache = tempFolder.newFolder("cache_prov")
     val nativeLib = tempFolder.newFolder("native_prov")
@@ -201,12 +500,13 @@ class ProotRuntimeAndProvisionerTest {
       )
 
     val server = MockWebServer()
+    server.enqueue(checksumResponse("ubuntu-base-24.04-arm64.tar.gz", rootfsTarGz))
     server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(rootfsTarGz)))
     server.start()
 
     try {
       val provisioner =
-        CliProvisioner(rootfsUrls = listOf(server.url("/ubuntu-base-24.04-arm64.tar.gz").toString()))
+        UbuntuProvisioner(rootfsUrls = listOf(server.url("/ubuntu-base-24.04-arm64.tar.gz").toString()))
       val ctx = createTestContext(files, cache, nativeLib)
       val manager = ProotLinuxManager(ctx, provisioner)
       val executedCommands = mutableListOf<String>()
@@ -220,11 +520,31 @@ class ProotRuntimeAndProvisionerTest {
           forceReinstall = true,
         ) { cmd, cwd, _, onLine ->
           executedCommands.add("$cwd::$cmd")
-          onLine(false, "ok: $cmd")
+          when (cmd) {
+            UbuntuProvisioner.APT_PRINT_URIS_COMMAND ->
+              onLine(false, "'https://packages.example/curl.deb' curl.deb 1024 MD5Sum:abc")
+            UbuntuProvisioner.APT_DOWNLOAD_COMMAND -> onLine(false, "Get:1 package curl [1 kB]")
+          }
           CommandExecutionResult(
             command = cmd,
             exitCode = 0,
-            stdout = "ok",
+            stdout =
+              when (cmd) {
+                UbuntuProvisioner.APT_PRINT_URIS_COMMAND ->
+                  "'https://packages.example/curl.deb' curl.deb 1024 MD5Sum:abc"
+                UbuntuProvisioner.APT_VERIFY_COMMAND ->
+                  listOf(
+                  "installed curl",
+                  "installed git",
+                  "installed ca-certificates",
+                  "installed build-essential",
+                  "installed python3",
+                  "installed python3-pip",
+                  "installed nodejs",
+                  "installed npm",
+                ).joinToString("\n")
+                else -> ""
+              },
             stderr = "",
             durationMs = 10L,
             sandboxMode = SandboxConnectionState.CONNECTED,
@@ -232,31 +552,353 @@ class ProotRuntimeAndProvisionerTest {
         }
 
       assertTrue(res.isSuccess)
-      assertEquals(2, executedCommands.size)
-      assertTrue(executedCommands[0].contains("apt-get install -y curl git ca-certificates build-essential python3 python3-pip nodejs npm"))
-      assertTrue(executedCommands[1].contains("npm install -g @anthropic-ai/claude-code @openai/codex"))
-      assertTrue(executedCommands[1].contains("UV_USE_IO_URING=0"))
-      assertTrue(File(rootfsDir, CliProvisioner.MARKER_ROOTFS_READY).exists())
-      assertTrue(File(rootfsDir, CliProvisioner.MARKER_CLI_READY).exists())
+      assertEquals(5, executedCommands.size)
+      assertEquals(
+        listOf(
+          UbuntuProvisioner.APT_UPDATE_COMMAND,
+          UbuntuProvisioner.APT_PRINT_URIS_COMMAND,
+          UbuntuProvisioner.APT_DOWNLOAD_COMMAND,
+          UbuntuProvisioner.APT_CONFIGURE_COMMAND,
+          UbuntuProvisioner.APT_VERIFY_COMMAND,
+        ),
+        executedCommands.map { it.substringAfter("::") },
+      )
+      assertTrue(executedCommands.all { it.contains("DPkg::Lock::Timeout=180") || it.contains("dpkg-query") })
+      assertTrue(File(rootfsDir, UbuntuProvisioner.MARKER_ROOTFS_READY).exists())
       assertTrue(File(rootfsDir, "etc/resolv.conf").readText().contains("8.8.8.8"))
       assertTrue(File(rootfsDir, "etc/apt/apt.conf.d/99proot").exists())
       assertTrue(File(rootfsDir, "etc/dpkg/dpkg.cfg.d/01_nodoc").exists())
       assertTrue(File(rootfsDir, "usr/sbin/policy-rc.d").exists())
-      assertTrue(File(rootfsDir, "etc/environment").readText().contains("UV_USE_IO_URING=0"))
-      assertTrue(File(rootfsDir, "etc/profile.d/proot-node.sh").readText().contains("UV_USE_IO_URING=0"))
-      assertTrue(File(rootfsDir, "usr/local/lib/node_modules").exists())
-      assertTrue(File(rootfsDir, "root/.npm/_logs").exists())
-      assertTrue(File(rootfsDir, "root/.npmrc").exists())
+      assertFalse(File(rootfsDir, "usr/local/share/shellpilot-verify-clis.cjs").exists())
+      assertFalse(executedCommands.any { it.contains("@anthropic-ai/claude-code") || it.contains("@openai/codex") })
       assertTrue(File(rootfsDir, "root/projects").exists())
 
       val snap = manager.refreshEnvironmentSnapshot()
       assertTrue(snap.isRootfsReady)
-      assertTrue(snap.isCliProvisioned)
       assertEquals(ProotProvisionStage.READY, manager.setupProgress.value.stage)
       assertEquals(1.0f, manager.setupProgress.value.progressFraction, 0.001f)
+      assertEquals(1024L, manager.setupProgress.value.packageDownloadBytes)
+      assertEquals(1, manager.setupProgress.value.packageArchiveCount)
     } finally {
       server.shutdown()
     }
+  }
+
+  @Test
+  fun `ubuntuProvisioner resumes a matching partial download and verifies checksum`() = runTest {
+    val files = tempFolder.newFolder("files_resume_download")
+    val cache = tempFolder.newFolder("cache_resume_download")
+    val rootfsDir = File(files, "ubuntu-rootfs")
+    val archive =
+      buildTarGzBytes(
+        listOf(
+          Triple("bin/", ByteArray(0), 493),
+          Triple("bin/sh", "#!/bin/sh\n".toByteArray(), 493),
+          Triple("usr/bin/", ByteArray(0), 493),
+          Triple("usr/bin/apt-get", "#!/bin/sh\n".toByteArray(), 493),
+        )
+      )
+    val archiveUrl = "ubuntu-base-24.04-arm64.tar.gz"
+    val resumeOffset = archive.size / 2
+    val partialFile = File(cache, "$archiveUrl.part").apply {
+      parentFile?.mkdirs()
+      writeBytes(archive.copyOfRange(0, resumeOffset))
+    }
+    val digest =
+      MessageDigest.getInstance("SHA-256")
+        .digest(archive)
+        .joinToString(separator = "") { byte -> "%02x".format(byte) }
+    val server = MockWebServer()
+    server.enqueue(checksumResponse(archiveUrl, archive))
+    server.enqueue(
+      MockResponse()
+        .setResponseCode(206)
+        .setHeader("ETag", "\"rootfs-v1\"")
+        .setHeader("Content-Range", "bytes $resumeOffset-${archive.lastIndex}/${archive.size}")
+        .setBody(okio.Buffer().write(archive, resumeOffset, archive.size - resumeOffset))
+    )
+    server.start()
+
+    try {
+      File(cache, "$archiveUrl.part.properties").outputStream().use { output ->
+        Properties().apply {
+          setProperty("url", server.url("/$archiveUrl").toString())
+          setProperty("sha256", digest)
+          setProperty("etag", "\"rootfs-v1\"")
+        }.store(output, null)
+      }
+      val provisioner = UbuntuProvisioner(rootfsUrls = listOf(server.url("/$archiveUrl").toString()))
+      val result =
+        provisioner.provisionEnvironment(
+          rootfsDir = rootfsDir,
+          cacheDir = cache,
+          hasProotBinaries = true,
+          forceReinstall = true,
+        ) { command, _, _, _ ->
+          CommandExecutionResult(
+            command = command,
+            exitCode = 0,
+            stdout = successfulAptOutput(command),
+            stderr = "",
+            durationMs = 1L,
+            sandboxMode = SandboxConnectionState.CONNECTED,
+          )
+        }
+
+      assertTrue(result.isSuccess)
+      server.takeRequest()
+      val downloadRequest = server.takeRequest()
+      assertEquals("bytes=$resumeOffset-", downloadRequest.getHeader("Range"))
+      assertEquals("\"rootfs-v1\"", downloadRequest.getHeader("If-Range"))
+      assertFalse(partialFile.exists())
+      assertTrue(File(rootfsDir, UbuntuProvisioner.MARKER_ROOTFS_READY).exists())
+    } finally {
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun `ubuntuProvisioner rejects checksum mismatch without replacing current rootfs`() = runTest {
+    val files = tempFolder.newFolder("files_checksum_mismatch")
+    val cache = tempFolder.newFolder("cache_checksum_mismatch")
+    val rootfsDir = File(files, "ubuntu-rootfs").apply { mkdirs() }
+    File(rootfsDir, UbuntuProvisioner.MARKER_ROOTFS_READY).writeText("existing-ready\n")
+    File(rootfsDir, "existing-runtime-file").writeText("preserve")
+    val archive =
+      buildTarGzBytes(
+        listOf(
+          Triple("bin/", ByteArray(0), 493),
+          Triple("bin/sh", "#!/bin/sh\n".toByteArray(), 493),
+          Triple("usr/bin/", ByteArray(0), 493),
+          Triple("usr/bin/apt-get", "#!/bin/sh\n".toByteArray(), 493),
+        )
+      )
+    val archiveName = "ubuntu-base.tar.gz"
+    val server = MockWebServer()
+    server.enqueue(
+      MockResponse()
+        .setResponseCode(200)
+        .setBody("${"0".repeat(64)}  $archiveName\n")
+    )
+    server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(archive)))
+    server.start()
+
+    try {
+      val provisioner =
+        UbuntuProvisioner(rootfsUrls = listOf(server.url("/$archiveName").toString()))
+      val result =
+        provisioner.provisionEnvironment(
+          rootfsDir = rootfsDir,
+          cacheDir = cache,
+          hasProotBinaries = true,
+          forceReinstall = true,
+        ) { command, _, _, _ ->
+          CommandExecutionResult(
+            command = command,
+            exitCode = 0,
+            stdout = "",
+            stderr = "",
+            durationMs = 1L,
+            sandboxMode = SandboxConnectionState.CONNECTED,
+          )
+        }
+
+      assertTrue(result.isFailure)
+      assertTrue(File(rootfsDir, UbuntuProvisioner.MARKER_ROOTFS_READY).exists())
+      assertEquals("preserve", File(rootfsDir, "existing-runtime-file").readText())
+      assertFalse(File(files, "ubuntu-rootfs.provisioning").exists())
+      assertFalse(File(cache, "ubuntu-base-24.04-arm64.tar.gz.part").exists())
+    } finally {
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun `force reinstall replaces rootfs while preserving project files`() = runTest {
+    val files = tempFolder.newFolder("files_force_reinstall")
+    val cache = tempFolder.newFolder("cache_force_reinstall")
+    val rootfsDir = File(files, "ubuntu-rootfs").apply { mkdirs() }
+    File(rootfsDir, UbuntuProvisioner.MARKER_ROOTFS_READY).writeText("old\n")
+    File(rootfsDir, "old-rootfs-file").writeText("remove this")
+    File(rootfsDir, "root/projects/proj-api/README.md").apply {
+      parentFile?.mkdirs()
+      writeText("keep this project")
+    }
+
+    val archive =
+      buildTarGzBytes(
+        listOf(
+          Triple("bin/", ByteArray(0), 493),
+          Triple("bin/sh", "#!/bin/sh\n".toByteArray(), 493),
+          Triple("usr/bin/", ByteArray(0), 493),
+          Triple("usr/bin/apt-get", "#!/bin/sh\n".toByteArray(), 493),
+        )
+      )
+    val server = MockWebServer()
+    server.enqueue(checksumResponse("ubuntu-base.tar.gz", archive))
+    server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(archive)))
+    server.start()
+
+    try {
+      val provisioner =
+        UbuntuProvisioner(rootfsUrls = listOf(server.url("/ubuntu-base.tar.gz").toString()))
+      val result =
+        provisioner.provisionEnvironment(
+          rootfsDir = rootfsDir,
+          cacheDir = cache,
+          hasProotBinaries = true,
+          forceReinstall = true,
+        ) { command, _, _, _ ->
+          CommandExecutionResult(
+            command = command,
+            exitCode = 0,
+            stdout = successfulAptOutput(command),
+            stderr = "",
+            durationMs = 1L,
+            sandboxMode = SandboxConnectionState.CONNECTED,
+          )
+        }
+
+      assertTrue(result.isSuccess)
+      assertTrue(File(rootfsDir, UbuntuProvisioner.MARKER_ROOTFS_READY).exists())
+      assertFalse(File(rootfsDir, "old-rootfs-file").exists())
+      assertEquals("keep this project", File(rootfsDir, "root/projects/proj-api/README.md").readText())
+      assertFalse(File(files, "ubuntu-rootfs.previous").exists())
+      assertFalse(File(files, "ubuntu-rootfs.provisioning").exists())
+    } finally {
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun `failed rootfs reinstall keeps existing runtime and removes staging directory`() = runTest {
+    val files = tempFolder.newFolder("files_failed_reinstall")
+    val cache = tempFolder.newFolder("cache_failed_reinstall")
+    val rootfsDir = File(files, "ubuntu-rootfs").apply { mkdirs() }
+    File(rootfsDir, UbuntuProvisioner.MARKER_ROOTFS_READY).writeText("old-ready\n")
+    File(rootfsDir, "old-rootfs-file").writeText("keep old runtime")
+
+    val server = MockWebServer()
+    server.enqueue(checksumResponse("broken.tar.gz", "not a gzip archive".toByteArray()))
+    server.enqueue(MockResponse().setResponseCode(200).setBody("not a gzip archive"))
+    server.start()
+
+    try {
+      val provisioner =
+        UbuntuProvisioner(rootfsUrls = listOf(server.url("/broken.tar.gz").toString()))
+      val result =
+        provisioner.provisionEnvironment(
+          rootfsDir = rootfsDir,
+          cacheDir = cache,
+          hasProotBinaries = true,
+          forceReinstall = true,
+        ) { command, _, _, _ ->
+          CommandExecutionResult(
+            command = command,
+            exitCode = 0,
+            stdout = "",
+            stderr = "",
+            durationMs = 1L,
+            sandboxMode = SandboxConnectionState.CONNECTED,
+          )
+        }
+
+      assertTrue(result.isFailure)
+      assertTrue(File(rootfsDir, UbuntuProvisioner.MARKER_ROOTFS_READY).exists())
+      assertEquals("keep old runtime", File(rootfsDir, "old-rootfs-file").readText())
+      assertFalse(File(files, "ubuntu-rootfs.provisioning").exists())
+      assertFalse(File(cache, "ubuntu-base-24.04-arm64.tar.gz").exists())
+    } finally {
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun `proot manager restores interrupted rootfs swap before initializing directories`() {
+    val files = tempFolder.newFolder("files_swap_recovery")
+    val cache = tempFolder.newFolder("cache_swap_recovery")
+    val nativeLib = tempFolder.newFolder("native_swap_recovery")
+    val backupDir = File(files, "ubuntu-rootfs.previous").apply { mkdirs() }
+    File(backupDir, UbuntuProvisioner.MARKER_ROOTFS_READY).writeText("previous ready\n")
+    File(backupDir, "bin/sh").apply {
+      parentFile?.mkdirs()
+      writeText("#!/bin/sh\n")
+    }
+    File(backupDir, "root/projects/proj-api/README.md").apply {
+      parentFile?.mkdirs()
+      writeText("backup project version")
+    }
+    File(files, "ubuntu-rootfs/root/projects/proj-api/README.md").apply {
+      parentFile?.mkdirs()
+      writeText("preserve this additional project version")
+    }
+    File(files, "ubuntu-rootfs/root/projects/proj-api/src/main.kt").apply {
+      parentFile?.mkdirs()
+      writeText("preserve new file")
+    }
+    File(files, "ubuntu-rootfs.provisioning/incomplete").apply {
+      parentFile?.mkdirs()
+      writeText("partial rootfs")
+    }
+
+    ProotLinuxManager(createTestContext(files, cache, nativeLib), UbuntuProvisioner())
+
+    val restoredRootfs = File(files, "ubuntu-rootfs")
+    assertTrue(File(restoredRootfs, UbuntuProvisioner.MARKER_ROOTFS_READY).exists())
+    assertTrue(File(restoredRootfs, "bin/sh").exists())
+    assertEquals(
+      "backup project version",
+      File(restoredRootfs, "root/projects/proj-api/README.md").readText(),
+    )
+    assertEquals(
+      "preserve new file",
+      File(restoredRootfs, "root/projects/proj-api/src/main.kt").readText(),
+    )
+    assertFalse(backupDir.exists())
+    assertFalse(File(files, "ubuntu-rootfs.provisioning").exists())
+  }
+
+  @Test
+  fun `proot manager does not trust ready marker without required rootfs files`() {
+    val files = tempFolder.newFolder("files_marker_only_rootfs")
+    val cache = tempFolder.newFolder("cache_marker_only_rootfs")
+    val nativeLib = tempFolder.newFolder("native_marker_only_rootfs")
+    File(File(files, "ubuntu-rootfs"), UbuntuProvisioner.MARKER_ROOTFS_READY).apply {
+      parentFile?.mkdirs()
+      writeText("ready\n")
+    }
+
+    val manager = ProotLinuxManager(createTestContext(files, cache, nativeLib))
+
+    assertFalse(manager.isRootfsReady())
+  }
+
+  @Test
+  fun `ubuntu baseline replaces dangling resolv conf symlink`() {
+    val rootfs = tempFolder.newFolder("rootfs_dangling_resolv")
+    val resolv = File(rootfs, "etc/resolv.conf").apply { parentFile?.mkdirs() }
+    val createdSymlink =
+      runCatching {
+        java.nio.file.Files.createSymbolicLink(
+          resolv.toPath(),
+          java.nio.file.Paths.get("missing-resolv-target"),
+        )
+      }.isSuccess
+
+    UbuntuProvisioner().ensureRootfsBaselineConfig(rootfs)
+
+    assertTrue(resolv.isFile)
+    if (createdSymlink) assertFalse(java.nio.file.Files.isSymbolicLink(resolv.toPath()))
+    assertTrue(resolv.readText().contains("nameserver 8.8.8.8"))
+  }
+
+  @Test
+  fun `default runtime diagnostic checks general developer tools only`() {
+    val command = ProotDiagnosticReport.DEFAULT_DIAGNOSTIC_COMMAND
+    assertTrue(command.contains("node -v"))
+    assertTrue(command.contains("python3 --version"))
+    assertFalse(command.contains("claude"))
+    assertFalse(command.contains("codex"))
   }
 
   @Test
@@ -274,7 +916,6 @@ class ProotRuntimeAndProvisionerTest {
               prootLoaderPath = "/data/app/lib/arm64/libproot-loader.so",
               prootTmpDirPath = "/data/user/0/app/cache",
               isRootfsReady = false,
-              isCliProvisioned = false,
             ),
           setupProgress = ProotSetupProgress(),
           diagnosticReport = ProotDiagnosticReport(),
@@ -291,8 +932,8 @@ class ProotRuntimeAndProvisionerTest {
 
     composeRule
       .onNodeWithTag("linux_runtime_diagnostic_pane")
-      .performScrollToNode(hasTestTag("cli_provisioner_card"))
-    composeRule.onNodeWithTag("install_ubuntu_clis_button").performScrollTo().performClick()
+      .performScrollToNode(hasTestTag("ubuntu_provisioner_card"))
+    composeRule.onNodeWithTag("install_ubuntu_button").performScrollTo().performClick()
     assertTrue(provisionedClicked)
 
     composeRule
@@ -300,6 +941,86 @@ class ProotRuntimeAndProvisionerTest {
       .performScrollToNode(hasTestTag("proot_diagnostic_card"))
     composeRule.onNodeWithTag("run_runtime_diagnostic_button").performScrollTo().performClick()
     assertTrue(diagnosticClicked)
+  }
+
+  @Test
+  fun `installed Ubuntu exposes explicit update check and install actions`() {
+    var checkClicked = false
+    var updateClicked = false
+    composeRule.setContent {
+      ShellPilotTheme {
+        LinuxRuntimeDiagnosticPane(
+          environment = ProotEnvironmentSnapshot(isRootfsReady = true),
+          setupProgress =
+            ProotSetupProgress(
+              stage = ProotProvisionStage.READY,
+              progressFraction = 1f,
+              statusMessage = "Ubuntu ready.",
+            ),
+          packageUpdateState =
+            ProotPackageUpdateState(
+              packages = listOf("curl", "git"),
+              downloadBytes = 1024L * 1024L,
+              archiveCount = 2,
+              checkedAtMs = 1L,
+            ),
+          diagnosticReport = ProotDiagnosticReport(),
+          onRefreshEnvironment = {},
+          onStartProvisioning = {},
+          onCheckPackageUpdates = { checkClicked = true },
+          onUpdatePackages = { updateClicked = true },
+          onRunDiagnostic = {},
+        )
+      }
+    }
+
+    composeRule
+      .onNodeWithTag("linux_runtime_diagnostic_pane")
+      .performScrollToNode(hasTestTag("ubuntu_provisioner_card"))
+    composeRule.onNodeWithTag("ubuntu_update_status").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("2 package updates available.").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("ubuntu_update_package_list").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("Ubuntu already installed").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("check_ubuntu_updates_button").performScrollTo().performClick()
+    composeRule.onNodeWithTag("install_ubuntu_updates_button").performScrollTo().performClick()
+    assertTrue(checkClicked)
+    assertTrue(updateClicked)
+  }
+
+  @Test
+  fun `runtimeDiagnosticPane exposes safe pause and resume controls while provisioning`() {
+    var pauseClicked = false
+    var resumeClicked = false
+    val currentProgress = mutableStateOf(ProotSetupProgress(isRunning = true))
+
+    composeRule.setContent {
+      ShellPilotTheme {
+        LinuxRuntimeDiagnosticPane(
+          environment = ProotEnvironmentSnapshot(isRootfsReady = false),
+          setupProgress = currentProgress.value,
+          diagnosticReport = ProotDiagnosticReport(),
+          onRefreshEnvironment = {},
+          onStartProvisioning = {},
+          onPauseSetup = { pauseClicked = true },
+          onResumeSetup = { resumeClicked = true },
+          onRunDiagnostic = {},
+        )
+      }
+    }
+
+    composeRule
+      .onNodeWithTag("linux_runtime_diagnostic_pane")
+      .performScrollToNode(hasTestTag("ubuntu_provisioner_card"))
+    composeRule.onNodeWithTag("pause_resume_proot_setup_button").performScrollTo().performClick()
+    assertTrue(pauseClicked)
+
+    composeRule.runOnUiThread {
+      currentProgress.value =
+        currentProgress.value.copy(stage = ProotProvisionStage.PAUSED, isPaused = true)
+    }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Resume").performScrollTo().performClick()
+    assertTrue(resumeClicked)
   }
 
   @Test
@@ -355,7 +1076,7 @@ class ProotRuntimeAndProvisionerTest {
   }
 
   @Test
-  fun `cliProvisioner resolves latest rootfs dynamically from index before downloading`() = runTest {
+  fun `ubuntuProvisioner resolves latest rootfs dynamically from index before downloading`() = runTest {
     val files = tempFolder.newFolder("files_dyn")
     val cache = tempFolder.newFolder("cache_dyn")
     val rootfsDir = File(files, "ubuntu-rootfs")
@@ -376,12 +1097,13 @@ class ProotRuntimeAndProvisionerTest {
         .setResponseCode(200)
         .setBody("""<a href="ubuntu-base-24.04.5-base-arm64.tar.gz">latest</a>""")
     )
+    server.enqueue(checksumResponse("ubuntu-base-24.04.5-base-arm64.tar.gz", rootfsTarGz))
     server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(rootfsTarGz)))
     server.start()
 
     try {
       val indexUrl = server.url("/ubuntu-base/releases/noble/release/").toString()
-      val provisioner = CliProvisioner()
+      val provisioner = UbuntuProvisioner()
       val res =
         provisioner.provisionEnvironment(
           rootfsDir = rootfsDir,
@@ -400,7 +1122,7 @@ class ProotRuntimeAndProvisionerTest {
           CommandExecutionResult(
             command = cmd,
             exitCode = 0,
-            stdout = "ok",
+            stdout = successfulAptOutput(cmd),
             stderr = "",
             durationMs = 5L,
             sandboxMode = SandboxConnectionState.CONNECTED,
@@ -409,6 +1131,7 @@ class ProotRuntimeAndProvisionerTest {
 
       assertTrue(res.isSuccess)
       assertEquals("/ubuntu-base/releases/noble/release/", server.takeRequest().path)
+      assertEquals("/ubuntu-base/releases/noble/release/SHA256SUMS", server.takeRequest().path)
       assertEquals(
         "/ubuntu-base/releases/noble/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
         server.takeRequest().path,
@@ -468,127 +1191,41 @@ class ProotRuntimeAndProvisionerTest {
   }
 
   @Test
-  fun `cliProvisioner configures optional optionalDeps postinstall script and repairs stubbed claude`() = runTest {
-    val files = tempFolder.newFolder("files_stub_repair")
-    val cache = tempFolder.newFolder("cache_stub_repair")
+  fun `ubuntu provisioning does not depend on separately installed AI CLIs`() = runTest {
+    val files = tempFolder.newFolder("files_no_ai_cli_dependency")
+    val cache = tempFolder.newFolder("cache_no_ai_cli_dependency")
     val rootfsDir = File(files, "ubuntu-rootfs").apply { mkdirs() }
-
-    // Simulate an existing rootfs where apt tools & marker exist, but claude was left as the 393-byte stub
-    File(rootfsDir, CliProvisioner.MARKER_ROOTFS_READY).writeText("extracted\n")
-    File(rootfsDir, CliProvisioner.MARKER_CLI_READY).writeText("old_broken_run\n")
-    File(rootfsDir, "usr/bin").mkdirs()
+    File(rootfsDir, "bin/sh").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+    File(rootfsDir, "usr/bin/apt-get").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
     listOf("git", "curl", "python3", "node", "npm").forEach {
       File(rootfsDir, "usr/bin/$it").writeText("#!/bin/sh\n")
     }
-    val claudePkgBin = File(rootfsDir, "usr/local/lib/node_modules/@anthropic-ai/claude-code/bin").apply { mkdirs() }
-    val stubFile = File(claudePkgBin, "claude.exe")
-    stubFile.writeText("echo \"Error: claude native binary not installed.\" >&2\nexit 1\n")
-
-    // Also simulate a legacy broken host-path symlink in /usr/local/bin/codex
-    val localBinDir = File(rootfsDir, "root/projects/node_modules/.bin").apply { mkdirs() }
-    val localCodexBin = File(localBinDir, "codex").apply { writeText("#!/usr/bin/env node\n") }
-    val usrLocalBin = File(rootfsDir, "usr/local/bin").apply { mkdirs() }
-    val legacyHostSymlink = File(usrLocalBin, "codex")
-    runCatching {
-      android.system.Os.symlink(localCodexBin.absolutePath, legacyHostSymlink.absolutePath)
-    }
-
-    val provisioner = CliProvisioner()
-    assertTrue(provisioner.hasBrokenCliStub(rootfsDir))
+    File(rootfsDir, "usr/local/bin/claude").apply { parentFile?.mkdirs(); writeText("user-installed CLI") }
+    File(rootfsDir, "usr/local/bin/codex").writeText("user-installed CLI")
 
     val executedCommands = mutableListOf<String>()
-    val res =
-      provisioner.provisionEnvironment(
+    val result =
+      UbuntuProvisioner().provisionEnvironment(
         rootfsDir = rootfsDir,
         cacheDir = cache,
         hasProotBinaries = true,
-        forceReinstall = false,
-      ) { cmd, _, _, _ ->
-        executedCommands.add(cmd)
-        // Simulate verify script replacing stub with real ELF binary (>65KB) and codex vendor dir
-        val elfPayload = ByteArray(70_000).also {
-          it[0] = 0x7f
-          it[1] = 'E'.code.toByte()
-          it[2] = 'L'.code.toByte()
-          it[3] = 'F'.code.toByte()
-        }
-        stubFile.writeBytes(elfPayload)
-        File(rootfsDir, "usr/local/lib/node_modules/@openai/codex/bin").mkdirs()
-        File(rootfsDir, "usr/local/lib/node_modules/@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin").mkdirs()
+      ) { command, _, _, _ ->
+        executedCommands += command
         CommandExecutionResult(
-          command = cmd,
+          command = command,
           exitCode = 0,
-          stdout = "Verified claude: 2.1.337",
+          stdout = "ok",
           stderr = "",
-          durationMs = 10L,
+          durationMs = 1L,
           sandboxMode = SandboxConnectionState.CONNECTED,
         )
       }
 
-    assertTrue(res.isSuccess)
-    // Apt was skipped because apt tools were already present; only CLI install/repair ran
-    assertEquals(1, executedCommands.size)
-    val npmCmd = executedCommands[0]
-    assertTrue(npmCmd.contains("--include=optional"))
-    assertTrue(npmCmd.contains("--foreground-scripts"))
-    assertTrue(npmCmd.contains("unset npm_config_omit npm_config_ignore_scripts"))
-    assertTrue(npmCmd.contains(CliProvisioner.VERIFY_CLIS_SCRIPT_GUEST_PATH))
-
-    val npmrc = File(rootfsDir, "etc/npmrc").readText()
-    assertTrue(npmrc.contains("foreground-scripts=true"))
-    assertTrue(npmrc.contains("ignore-scripts=false"))
-    assertTrue(npmrc.contains("include=optional"))
-
-    val verifyScript = File(rootfsDir, CliProvisioner.VERIFY_CLIS_SCRIPT_GUEST_PATH.removePrefix("/"))
-    assertTrue(verifyScript.exists())
-    assertTrue(verifyScript.canExecute())
-
-    // Legacy host symlink must have been rewritten to guest path (no host tempFolder path)
-    if (java.nio.file.Files.isSymbolicLink(legacyHostSymlink.toPath())) {
-      val target = java.nio.file.Files.readSymbolicLink(legacyHostSymlink.toPath()).toString()
-      assertEquals("/root/projects/node_modules/.bin/codex", target)
-    }
-
-    assertFalse(provisioner.hasBrokenCliStub(rootfsDir))
-    assertTrue(provisioner.hasNativeCliBinariesOnDisk(rootfsDir))
-  }
-
-  @Test
-  fun `cliProvisioner refuses to mark ready when npm exits nonzero with only claude stub`() = runTest {
-    val files = tempFolder.newFolder("files_stub_fail")
-    val cache = tempFolder.newFolder("cache_stub_fail")
-    val rootfsDir = File(files, "ubuntu-rootfs").apply { mkdirs() }
-
-    File(rootfsDir, CliProvisioner.MARKER_ROOTFS_READY).writeText("extracted\n")
-    File(rootfsDir, "usr/bin").mkdirs()
-    listOf("git", "curl", "python3", "node", "npm").forEach {
-      File(rootfsDir, "usr/bin/$it").writeText("#!/bin/sh\n")
-    }
-
-    val provisioner = CliProvisioner()
-    val res =
-      provisioner.provisionEnvironment(
-        rootfsDir = rootfsDir,
-        cacheDir = cache,
-        hasProotBinaries = true,
-        forceReinstall = false,
-      ) { cmd, _, _, _ ->
-        val claudePkgBin = File(rootfsDir, "usr/local/lib/node_modules/@anthropic-ai/claude-code/bin").apply { mkdirs() }
-        File(claudePkgBin, "claude.exe").writeText("echo \"Error: claude native binary not installed.\" >&2\nexit 1\n")
-        File(rootfsDir, "usr/local/bin").mkdirs()
-        File(rootfsDir, "usr/local/bin/claude").writeText("stub symlink placeholder")
-        CommandExecutionResult(
-          command = cmd,
-          exitCode = 1,
-          stdout = "",
-          stderr = "claude --version failed",
-          durationMs = 10L,
-          sandboxMode = SandboxConnectionState.CONNECTED,
-        )
-      }
-
-    assertTrue(res.isFailure)
-    assertFalse(File(rootfsDir, CliProvisioner.MARKER_CLI_READY).exists())
+    assertTrue(result.isSuccess)
+    assertTrue(executedCommands.isEmpty())
+    assertEquals("user-installed CLI", File(rootfsDir, "usr/local/bin/claude").readText())
+    assertEquals("user-installed CLI", File(rootfsDir, "usr/local/bin/codex").readText())
+    assertFalse(File(rootfsDir, "usr/local/share/shellpilot-verify-clis.cjs").exists())
   }
 
   @Test
@@ -600,9 +1237,9 @@ class ProotRuntimeAndProvisionerTest {
     File(nativeLib, "libproot-loader.so").writeText("loader")
 
     val rootfs = File(files, "ubuntu-rootfs").apply { mkdirs() }
-    File(rootfs, "bin").mkdirs()
+    File(rootfs, "bin/sh").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
     File(rootfs, "bin/bash").writeText("#!/bin/sh\n")
-    File(rootfs, "usr/bin").mkdirs()
+    File(rootfs, "usr/bin/apt-get").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
     File(rootfs, "usr/bin/python3").writeText("#!/bin/sh\n")
 
     val ctx = createTestContext(files, cache, nativeLib)
@@ -623,7 +1260,7 @@ class ProotRuntimeAndProvisionerTest {
         cols = 96,
         rows = 32,
       )
-    val ptyScript = File(rootfs, CliProvisioner.PTY_BRIDGE_SCRIPT_GUEST_PATH.removePrefix("/"))
+    val ptyScript = File(rootfs, UbuntuProvisioner.PTY_BRIDGE_SCRIPT_GUEST_PATH.removePrefix("/"))
     assertTrue(ptyScript.exists())
     assertTrue(ptyScript.canExecute())
     assertTrue(ptyScript.readText().contains("pty.openpty()"))
@@ -631,7 +1268,7 @@ class ProotRuntimeAndProvisionerTest {
     val cmd = pb.command()
     assertTrue(cmd.contains("/root/projects/proj-api"))
     assertTrue(cmd.contains("/usr/bin/python3"))
-    assertTrue(cmd.contains(CliProvisioner.PTY_BRIDGE_SCRIPT_GUEST_PATH))
+    assertTrue(cmd.contains(UbuntuProvisioner.PTY_BRIDGE_SCRIPT_GUEST_PATH))
     assertTrue(cmd.contains("/bin/bash"))
     assertTrue(cmd.contains("TERM=xterm-256color"))
     assertTrue(cmd.contains("COLUMNS=96"))
@@ -651,7 +1288,6 @@ class ProotRuntimeAndProvisionerTest {
       val client =
         com.shellpilot.app.data.sandbox.SandboxTerminalClient(
           fileRepository = repo,
-          simulatedChunkDelayMs = 0L,
         )
       try {
         // Simulate external Linux tool creating a file on disk inside /root/projects/<id>
@@ -731,15 +1367,12 @@ class ProotRuntimeAndProvisionerTest {
               sandboxImage = "ubuntu:24.04",
               remotePath = "/root/projects/proj-api",
             ),
-          connectionState = SandboxConnectionState.SIMULATED,
-          lastExitCode = 0,
           commandHistory = listOf("ls"),
           isCommandRunning = false,
           lines = emptyList(),
           onRunCommand = { commands.add(it) },
           onSendInterrupt = { interrupted = true },
           onClearTerminal = {},
-          onOpenSandboxConfig = {},
           isPtyActive = true,
           onSendRawInput = { rawInputs.add(it) },
           onTogglePtySession = { toggledPty = true },
@@ -748,7 +1381,6 @@ class ProotRuntimeAndProvisionerTest {
               hasProotBinary = true,
               hasProotLoaderBinary = true,
               isRootfsReady = true,
-              isCliProvisioned = true,
             ),
         )
       }
@@ -757,14 +1389,18 @@ class ProotRuntimeAndProvisionerTest {
     composeRule.onNodeWithTag("terminal_pty_toggle_button").assertIsDisplayed().performClick()
     assertTrue(toggledPty)
 
+    composeRule.onAllNodesWithTag("sandbox_status_button").assertCountEquals(0)
+    composeRule.onAllNodesWithTag("terminal_runtime_diagnostic_button").assertCountEquals(0)
+    composeRule.onNodeWithTag("terminal_copy_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("terminal_clear_button").assertIsDisplayed()
     composeRule.onNodeWithTag("terminal_extra_keys_row").assertIsDisplayed()
     composeRule.onNodeWithTag("terminal_key_esc").performClick()
     composeRule.onNodeWithTag("terminal_key_tab").performClick()
     composeRule.onNodeWithTag("terminal_key_eof").performClick()
     assertEquals(listOf("\u001B", "\t", "\u0004"), rawInputs)
 
-    composeRule.onNodeWithTag("terminal_quick_claude").performScrollTo().performClick()
-    assertTrue(commands.contains("claude"))
+    composeRule.onNodeWithTag("terminal_quick_pwd").performScrollTo().performClick()
+    assertTrue(commands.contains("pwd"))
 
     composeRule.onNodeWithTag("terminal_ctrl_c_button").performScrollTo().performClick()
     assertTrue(interrupted)

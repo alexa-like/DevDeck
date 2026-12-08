@@ -200,7 +200,7 @@ class LivePreviewManager(
     forceStart: Boolean,
   ) {
     val providerId = activeProvider?.providerId ?: "docker_local"
-    val providerName = activeProvider?.displayName ?: "Docker / Local Execution"
+    val providerName = activeProvider?.displayName ?: "Ubuntu on device (PRoot)"
     val now = System.currentTimeMillis()
 
     _previewState.update {

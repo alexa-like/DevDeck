@@ -5,9 +5,16 @@ enum class ProotProvisionStage(val label: String) {
   CHECKING_BINARIES("Checking Native Binaries"),
   DOWNLOADING_ROOTFS("Downloading Ubuntu 24.04 ARM64 Rootfs"),
   EXTRACTING_ROOTFS("Extracting Ubuntu Rootfs"),
+  UPDATING_PACKAGE_LISTS("Preparing Package List"),
+  PLANNING_PACKAGE_DOWNLOAD("Calculating Download Size"),
+  DOWNLOADING_PACKAGES("Downloading Packages"),
+  CONFIGURING_PACKAGES("Setting Up Packages"),
+  VERIFYING_PACKAGES("Verifying Packages"),
+  CHECKING_PACKAGE_UPDATES("Checking Ubuntu Updates"),
+  UPDATING_PACKAGES("Updating Ubuntu Packages"),
+  PAUSED("Paused"),
   INSTALLING_APT_TOOLS("Installing Dev Tools (apt-get)"),
-  INSTALLING_AI_CLIS("Installing AI Coding CLIs (npm)"),
-  READY("Ubuntu & AI CLIs Ready"),
+  READY("Ubuntu Ready"),
   ERROR("Provisioning Error"),
 }
 
@@ -20,7 +27,6 @@ data class ProotEnvironmentSnapshot(
   val rootfsDirPath: String = "",
   val projectsDirPath: String = "/root/projects",
   val isRootfsReady: Boolean = false,
-  val isCliProvisioned: Boolean = false,
   val rootfsSizeMb: Long = 0L,
   val supportedAbis: String = "arm64-v8a",
 ) {
@@ -31,10 +37,31 @@ data class ProotEnvironmentSnapshot(
 data class ProotSetupProgress(
   val stage: ProotProvisionStage = ProotProvisionStage.IDLE,
   val progressFraction: Float = 0f,
-  val statusMessage: String = "Tap Install to download Ubuntu 24.04 ARM64 rootfs and AI CLIs.",
+  val statusMessage: String = "Tap Install to download Ubuntu 24.04 ARM64 and developer tools.",
   val logLines: List<String> = emptyList(),
   val errorMessage: String? = null,
   val isRunning: Boolean = false,
+  val isPaused: Boolean = false,
+  val pauseRequested: Boolean = false,
+  val packageDownloadBytes: Long? = null,
+  val packageDownloadedBytes: Long = 0L,
+  val packageArchiveCount: Int? = null,
+)
+
+data class ProotPackageUpdateCheck(
+  val packages: List<String> = emptyList(),
+  val downloadBytes: Long? = null,
+  val archiveCount: Int? = null,
+)
+
+data class ProotPackageUpdateState(
+  val isChecking: Boolean = false,
+  val isUpdating: Boolean = false,
+  val packages: List<String> = emptyList(),
+  val downloadBytes: Long? = null,
+  val archiveCount: Int? = null,
+  val checkedAtMs: Long? = null,
+  val errorMessage: String? = null,
 )
 
 data class ProotDiagnosticReport(
@@ -48,6 +75,6 @@ data class ProotDiagnosticReport(
 ) {
   companion object {
     const val DEFAULT_DIAGNOSTIC_COMMAND =
-      "uname -a && node -v && python3 --version && claude --version"
+      "uname -a && node -v && npm -v && python3 --version && git --version"
   }
 }

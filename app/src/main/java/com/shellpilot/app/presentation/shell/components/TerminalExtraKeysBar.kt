@@ -35,7 +35,6 @@ import com.shellpilot.app.ui.theme.ShellTheme
 fun TerminalExtraKeysBar(
   isPtyActive: Boolean,
   isProotReady: Boolean,
-  isCliProvisioned: Boolean,
   isCommandRunning: Boolean,
   isCtrlSticky: Boolean,
   onTogglePtySession: () -> Unit,
@@ -46,7 +45,7 @@ fun TerminalExtraKeysBar(
   modifier: Modifier = Modifier,
 ) {
   Column(modifier = modifier.fillMaxWidth()) {
-    // Row 1: PTY shell toggle, interactive CLI quick launch, quick commands, and ^C SIGINT
+    // Row 1: PTY shell toggle, quick commands, and ^C SIGINT
     Row(
       modifier =
         Modifier.fillMaxWidth()
@@ -103,10 +102,6 @@ fun TerminalExtraKeysBar(
           add("git status")
           add("npm test")
           add("pwd")
-          if (isCliProvisioned) {
-            add("claude")
-            add("codex")
-          }
         }
 
       quickCommands.forEach { quickCmd ->

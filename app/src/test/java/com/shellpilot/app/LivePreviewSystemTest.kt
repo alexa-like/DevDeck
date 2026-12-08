@@ -251,7 +251,7 @@ class LivePreviewSystemTest {
       val dispatcher = UnconfinedTestDispatcher(testScheduler)
       val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("mgr_ws"), ioDispatcher = Dispatchers.Unconfined)
       repo.writeFile("proj-web", "index.html", "<html><body>Hello</body></html>").getOrThrow()
-      val sandbox = SandboxTerminalClient(repo, dispatcher = dispatcher, simulatedChunkDelayMs = 0L)
+      val sandbox = SandboxTerminalClient(repo, dispatcher = dispatcher)
       val manager =
         LivePreviewManager(
           fileRepository = repo,
@@ -414,7 +414,7 @@ class LivePreviewSystemTest {
     val gitAuth = GitHubAuthManager(app, vault, gitClient)
     val sbxClient = SandboxProviderClient(vault)
     val extClient = ExternalConnectorClient(vault)
-    val sandbox = SandboxTerminalClient(fileRepo, sandboxProviderClient = sbxClient, simulatedChunkDelayMs = 0L)
+    val sandbox = SandboxTerminalClient(fileRepo, sandboxProviderClient = sbxClient)
     val market = MarketStreamEngine()
     val llm = LiveAgentLlmClient(vault, fileRepo)
     val wsRepo = PersistentWorkspaceRepository(db.workspaceDao(), fileRepo)
@@ -528,7 +528,7 @@ class LivePreviewSystemTest {
       var capturedWorkingDir = ""
       val fakeTransport =
         object : com.shellpilot.app.domain.repository.SandboxTransport {
-          private val conn = kotlinx.coroutines.flow.MutableStateFlow(com.shellpilot.app.domain.model.SandboxConnectionState.SIMULATED)
+          private val conn = kotlinx.coroutines.flow.MutableStateFlow(com.shellpilot.app.domain.model.SandboxConnectionState.DISCONNECTED)
           private val lines = kotlinx.coroutines.flow.MutableStateFlow<List<com.shellpilot.app.domain.model.TerminalLine>>(emptyList())
           private val code = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
           private val hist = kotlinx.coroutines.flow.MutableStateFlow<List<String>>(emptyList())
@@ -539,7 +539,6 @@ class LivePreviewSystemTest {
           override fun observeCommandHistory() = hist
           override fun observeIsCommandRunning() = running
           override suspend fun connectRemote(endpointWss: String, sessionToken: String, projectId: String) = Result.success(Unit)
-          override suspend fun enableSimulatedMode(projectId: String) {}
           override suspend fun disconnect() = Result.success(Unit)
           override suspend fun executeCommand(projectId: String, command: String, workingDir: String) =
             Result.success(
@@ -609,7 +608,7 @@ class LivePreviewSystemTest {
 
       val failingTransport =
         object : com.shellpilot.app.domain.repository.SandboxTransport {
-          private val conn = kotlinx.coroutines.flow.MutableStateFlow(com.shellpilot.app.domain.model.SandboxConnectionState.SIMULATED)
+          private val conn = kotlinx.coroutines.flow.MutableStateFlow(com.shellpilot.app.domain.model.SandboxConnectionState.DISCONNECTED)
           private val lines = kotlinx.coroutines.flow.MutableStateFlow<List<com.shellpilot.app.domain.model.TerminalLine>>(emptyList())
           private val code = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
           private val hist = kotlinx.coroutines.flow.MutableStateFlow<List<String>>(emptyList())
@@ -620,7 +619,6 @@ class LivePreviewSystemTest {
           override fun observeCommandHistory() = hist
           override fun observeIsCommandRunning() = running
           override suspend fun connectRemote(endpointWss: String, sessionToken: String, projectId: String) = Result.success(Unit)
-          override suspend fun enableSimulatedMode(projectId: String) {}
           override suspend fun disconnect() = Result.success(Unit)
           override suspend fun executeCommand(projectId: String, command: String, workingDir: String) =
             Result.failure<com.shellpilot.app.domain.model.CommandExecutionResult>(IllegalStateException("unused"))

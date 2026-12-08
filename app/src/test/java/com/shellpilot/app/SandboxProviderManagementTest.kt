@@ -212,7 +212,6 @@ class SandboxProviderManagementTest {
           SandboxTerminalClient(
             fileRepository = fileRepo,
             dispatcher = dispatcher,
-            simulatedChunkDelayMs = 0L,
             sandboxProviderClient = client,
           )
         terminal.setActiveSandboxProvider(configuredE2b)
@@ -332,7 +331,7 @@ class SandboxProviderManagementTest {
         ),
         SavedSandboxProviderConfig(
           providerId = "docker_local",
-          displayName = "Docker / Local Execution",
+          displayName = "Ubuntu on device (PRoot)",
           slug = "local",
           subtitle = "Built-in Local & WSS Bridge Fallback",
           adapterKind = SandboxAdapterKind.DOCKER_LOCAL,

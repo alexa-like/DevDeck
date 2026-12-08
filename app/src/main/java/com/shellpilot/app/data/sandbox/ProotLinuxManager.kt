@@ -7,6 +7,7 @@ import android.util.Log
 import com.shellpilot.app.domain.model.CommandExecutionResult
 import com.shellpilot.app.domain.model.ProotDiagnosticReport
 import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
+import com.shellpilot.app.domain.model.ProotPackageUpdateCheck
 import com.shellpilot.app.domain.model.ProotSetupProgress
 import com.shellpilot.app.domain.model.SandboxConnectionState
 import java.io.File
@@ -27,12 +28,12 @@ import okhttp3.Request
 /**
  * Manages the on-device Proot and Linux process execution environment.
  * Locates libproot.so and libproot-loader.so in nativeLibraryDir, configures
- * PROOT_LOADER and PROOT_TMP_DIR, provisions Ubuntu 24.04 ARM64 + AI CLIs,
+ * PROOT_LOADER and PROOT_TMP_DIR, provisions Ubuntu 24.04 ARM64 + developer tools,
  * and executes shell commands inside the isolated Linux rootfs.
  */
 class ProotLinuxManager(
   private val context: Context,
-  private val cliProvisioner: CliProvisioner = CliProvisioner(),
+  private val ubuntuProvisioner: UbuntuProvisioner = UbuntuProvisioner(),
 ) {
 
   private val TAG = "ProotLinuxManager"
@@ -53,7 +54,7 @@ class ProotLinuxManager(
   val environmentSnapshot: StateFlow<ProotEnvironmentSnapshot> = _environmentSnapshot.asStateFlow()
 
   val setupProgress: StateFlow<ProotSetupProgress>
-    get() = cliProvisioner.progress
+    get() = ubuntuProvisioner.progress
 
   init {
     ensureEnvironmentInitialized()
@@ -64,6 +65,7 @@ class ProotLinuxManager(
     try {
       cacheDir?.mkdirs()
       val rootfs = rootfsDir ?: return
+      ubuntuProvisioner.recoverInterruptedRootfsSwap(rootfs)
       if (!rootfs.exists()) {
         rootfs.mkdirs()
         File(rootfs, "bin").mkdirs()
@@ -258,8 +260,7 @@ class ProotLinuxManager(
 
   fun isRootfsReady(): Boolean {
     val rootfs = rootfsDir ?: return false
-    return File(rootfs, CliProvisioner.MARKER_ROOTFS_READY).exists() ||
-      (File(rootfs, "bin/sh").exists() && File(rootfs, "usr/bin/apt-get").exists())
+    return ubuntuProvisioner.hasUsableRootfs(rootfs)
   }
 
   fun isReadyForExecution(): Boolean = isProotAvailable() && isRootfsReady()
@@ -270,10 +271,6 @@ class ProotLinuxManager(
   fun refreshEnvironmentSnapshot(): ProotEnvironmentSnapshot {
     val rootfs = rootfsDir
     val isRootfsExtracted = isRootfsReady()
-    val isCliDone =
-      rootfs != null &&
-        File(rootfs, CliProvisioner.MARKER_CLI_READY).exists() &&
-        !cliProvisioner.hasBrokenCliStub(rootfs)
     val abis =
       runCatching { Build.SUPPORTED_ABIS?.joinToString(", ").orEmpty() }
         .getOrDefault("arm64-v8a")
@@ -289,7 +286,6 @@ class ProotLinuxManager(
         rootfsDirPath = rootfs?.absolutePath ?: "filesDir/ubuntu-rootfs",
         projectsDirPath = "/root/projects",
         isRootfsReady = isRootfsExtracted,
-        isCliProvisioned = isCliDone,
         rootfsSizeMb = if (isRootfsExtracted && rootfs != null) computeDirectoryMb(rootfs) else 0L,
         supportedAbis = abis,
       )
@@ -298,10 +294,9 @@ class ProotLinuxManager(
   }
 
   /**
-   * Downloads/extracts Ubuntu 24.04 ARM64 rootfs, installs dev tools via apt-get,
-   * and installs AI coding CLIs (@anthropic-ai/claude-code, @openai/codex) inside PRoot.
+   * Downloads/extracts Ubuntu 24.04 ARM64 rootfs and installs standard dev tools via apt-get.
    */
-  suspend fun setupDevToolsAndAiClis(forceReinstall: Boolean = false): Result<Unit> {
+  suspend fun setupUbuntuAndDevTools(forceReinstall: Boolean = false): Result<Unit> {
     ensureProotRuntimeLibs()
     val rootfs =
       rootfsDir
@@ -311,7 +306,7 @@ class ProotLinuxManager(
         ?: File(filesDir ?: File("/tmp"), "cache").also { it.mkdirs() }
 
     val result =
-      cliProvisioner.provisionEnvironment(
+      ubuntuProvisioner.provisionEnvironment(
         rootfsDir = rootfs,
         cacheDir = tmpCache,
         hasProotBinaries = isProotAvailable() && isLoaderAvailable(),
@@ -330,6 +325,46 @@ class ProotLinuxManager(
     refreshEnvironmentSnapshot()
     return result
   }
+
+  suspend fun checkUbuntuPackageUpdates(): Result<ProotPackageUpdateCheck> {
+    val rootfs =
+      rootfsDir
+        ?: return Result.failure(IllegalStateException("App files directory unavailable."))
+    return ubuntuProvisioner.checkPackageUpdates(
+      rootfsDir = rootfs,
+      hasProotBinaries = isProotAvailable() && isLoaderAvailable(),
+    ) { cmd, cwd, timeoutMs, onLine ->
+      executeCommand(
+        command = cmd,
+        workingDir = cwd,
+        timeoutMs = timeoutMs,
+        onOutputLine = onLine,
+      )
+    }
+  }
+
+  suspend fun updateUbuntuPackages(): Result<Unit> {
+    val rootfs =
+      rootfsDir
+        ?: return Result.failure(IllegalStateException("App files directory unavailable."))
+    return ubuntuProvisioner.updatePackages(
+      rootfsDir = rootfs,
+      hasProotBinaries = isProotAvailable() && isLoaderAvailable(),
+    ) { cmd, cwd, timeoutMs, onLine ->
+      executeCommand(
+        command = cmd,
+        workingDir = cwd,
+        timeoutMs = timeoutMs,
+        onOutputLine = onLine,
+      )
+    }.also {
+      refreshEnvironmentSnapshot()
+    }
+  }
+
+  fun pauseUbuntuSetup() = ubuntuProvisioner.pauseSetup()
+
+  fun resumeUbuntuSetup() = ubuntuProvisioner.resumeSetup()
 
   suspend fun runDiagnosticCheck(
     command: String = ProotDiagnosticReport.DEFAULT_DIAGNOSTIC_COMMAND,
@@ -422,7 +457,6 @@ class ProotLinuxManager(
     pb.environment()["COLORTERM"] = "truecolor"
     pb.environment()["PATH"] = guestPath
     pb.environment()["NODE_PATH"] = guestNodePath
-    pb.environment()["UV_USE_IO_URING"] = "0"
     pb.environment()["DEBIAN_FRONTEND"] = "noninteractive"
     pb.environment()["DEBCONF_NONINTERACTIVE_SEEN"] = "true"
     pb.environment()["NEEDRESTART_MODE"] = "a"
@@ -447,7 +481,9 @@ class ProotLinuxManager(
     val guestNodePath = buildGuestNodePathEnv(projectId)
 
     val pb =
-      if (actualProot != null && actualProot.exists() && rootfs != null) {
+      if (actualProot != null && actualProot.exists() &&
+        rootfs != null && ubuntuProvisioner.hasUsableRootfs(rootfs)
+      ) {
         val shellBin =
           if (File(rootfs, "bin/bash").exists()) "/bin/bash" else "/bin/sh"
         val envArgs =
@@ -461,7 +497,6 @@ class ProotLinuxManager(
             add("LANG=C.UTF-8")
             add("PATH=$guestPath")
             add("NODE_PATH=$guestNodePath")
-            add("UV_USE_IO_URING=0")
             add("DEBIAN_FRONTEND=noninteractive")
             add("DEBCONF_NONINTERACTIVE_SEEN=true")
             add("NEEDRESTART_MODE=a")
@@ -494,9 +529,9 @@ class ProotLinuxManager(
           }
         )
       } else {
-        val fallbackCwd =
-          if (workingDir.isNotBlank() && File(workingDir).exists()) workingDir else filesBase
-        ProcessBuilder("/system/bin/sh", "-c", command).apply { directory(File(fallbackCwd)) }
+        throw IllegalStateException(
+          "Ubuntu / PRoot is not ready. Install or repair the Linux runtime before running commands."
+        )
       }
 
     applyProotHostEnv(pb, projectId = projectId, extraEnv = extraEnv)
@@ -510,7 +545,7 @@ class ProotLinuxManager(
     rows: Int = 28,
   ): ProcessBuilder {
     ensureProotRuntimeLibs()
-    rootfsDir?.let { cliProvisioner.ensureRootfsBaselineConfig(it) }
+    rootfsDir?.let { ubuntuProvisioner.ensureRootfsBaselineConfig(it) }
     val actualProot = resolvedProotBin()
     val rootfs = rootfsDir
     val filesBase = filesDir?.absolutePath ?: "/tmp"
@@ -519,12 +554,14 @@ class ProotLinuxManager(
     val guestNodePath = buildGuestNodePathEnv(projectId)
 
     val pb =
-      if (actualProot != null && actualProot.exists() && rootfs != null) {
+      if (actualProot != null && actualProot.exists() &&
+        rootfs != null && ubuntuProvisioner.hasUsableRootfs(rootfs)
+      ) {
         val hasPython =
           File(rootfs, "usr/bin/python3").exists() || File(rootfs, "bin/python3").exists()
         val hasScript = File(rootfs, "usr/bin/script").exists()
         val ptyHelperExists =
-          File(rootfs, CliProvisioner.PTY_BRIDGE_SCRIPT_GUEST_PATH.removePrefix("/")).exists()
+          File(rootfs, UbuntuProvisioner.PTY_BRIDGE_SCRIPT_GUEST_PATH.removePrefix("/")).exists()
         val shellBin =
           if (File(rootfs, "bin/bash").exists()) "/bin/bash" else "/bin/sh"
 
@@ -534,7 +571,7 @@ class ProotLinuxManager(
               listOf(
                 if (File(rootfs, "usr/bin/python3").exists()) "/usr/bin/python3" else "/bin/python3",
                 "-u",
-                CliProvisioner.PTY_BRIDGE_SCRIPT_GUEST_PATH,
+                UbuntuProvisioner.PTY_BRIDGE_SCRIPT_GUEST_PATH,
                 shellBin,
                 "--login",
                 "-i",
@@ -573,14 +610,13 @@ class ProotLinuxManager(
             add("PS1=\\[\\033[01;32m\\]ubuntu\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ ")
             add("PATH=$guestPath")
             add("NODE_PATH=$guestNodePath")
-            add("UV_USE_IO_URING=0")
             addAll(guestLaunchArgs)
           }
         )
       } else {
-        val fallbackCwd =
-          if (workingDir.isNotBlank() && File(workingDir).exists()) workingDir else filesBase
-        ProcessBuilder("/system/bin/sh", "-i").apply { directory(File(fallbackCwd)) }
+        throw IllegalStateException(
+          "Ubuntu / PRoot is not ready. Install or repair the Linux runtime before opening a shell."
+        )
       }
 
     pb.redirectErrorStream(true)
@@ -624,7 +660,7 @@ class ProotLinuxManager(
     onExit: (Int) -> Unit,
   ): Result<ProotBackgroundProcess> = runCatching {
     ensureProotRuntimeLibs()
-    rootfsDir?.let { cliProvisioner.ensureRootfsBaselineConfig(it) }
+    rootfsDir?.let { ubuntuProvisioner.ensureRootfsBaselineConfig(it) }
     val pb =
       buildProcessBuilder(
         command = command,
@@ -656,7 +692,7 @@ class ProotLinuxManager(
 
       try {
         ensureProotRuntimeLibs()
-        rootfsDir?.let { cliProvisioner.ensureRootfsBaselineConfig(it) }
+        rootfsDir?.let { ubuntuProvisioner.ensureRootfsBaselineConfig(it) }
         val processBuilder = buildProcessBuilder(command, workingDir, projectId = projectId)
         val process = processBuilder.start()
         runCatching { process.outputStream.close() }
@@ -719,7 +755,7 @@ class ProotLinuxManager(
         stdout = stdout.toString().trimEnd(),
         stderr = stderr.toString().trimEnd(),
         durationMs = duration,
-        sandboxMode = SandboxConnectionState.CONNECTED,
+        sandboxMode = SandboxConnectionState.LOCAL_PROOT,
       )
     }
 

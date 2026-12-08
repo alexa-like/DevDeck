@@ -498,7 +498,7 @@ class AgentOrchestrator(
         currentCoroutineContext().ensureActive()
         val toolCall =
           if (rawCall is AgentToolCall.RunCommand) {
-            val target = sandboxTransport?.currentEndpointUrl() ?: "simulated://dry-run"
+            val target = sandboxTransport?.currentEndpointUrl() ?: "local://ubuntu-proot"
             rawCall.copy(sandboxTarget = target)
           } else {
             rawCall

@@ -3,9 +3,12 @@ package com.shellpilot.app
 import com.shellpilot.app.domain.security.PathSanitizer
 import com.shellpilot.app.domain.security.PathSecurityException
 import java.io.File
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -36,14 +39,21 @@ class PathSanitizerTest {
     sanitizer.resolveSafe("/etc/passwd")
   }
 
-  @Test(expected = PathSecurityException::class)
+  @Test
   fun `resolveSafe blocks symlinks escaping workspace root`() {
     val root = tempFolder.newFolder("proj")
     val outside = tempFolder.newFile("outside_secret.txt")
     val link = File(root, "escape_link.txt")
-    Files.createSymbolicLink(link.toPath(), outside.toPath())
+    try {
+      Files.createSymbolicLink(link.toPath(), outside.toPath())
+    } catch (exception: FileSystemException) {
+      if (System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)) {
+        Assume.assumeNoException("Windows does not permit creating symlinks in this environment", exception)
+      }
+      throw exception
+    }
 
     val sanitizer = PathSanitizer(root)
-    sanitizer.resolveSafe("escape_link.txt")
+    assertThrows(PathSecurityException::class.java) { sanitizer.resolveSafe("escape_link.txt") }
   }
 }

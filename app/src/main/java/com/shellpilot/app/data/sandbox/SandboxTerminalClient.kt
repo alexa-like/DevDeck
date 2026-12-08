@@ -2,6 +2,7 @@ package com.shellpilot.app.data.sandbox
 
 import com.shellpilot.app.domain.model.CommandExecutionResult
 import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
+import com.shellpilot.app.domain.model.ProotPackageUpdateCheck
 import com.shellpilot.app.domain.model.ProotSetupProgress
 import com.shellpilot.app.domain.model.SandboxConnectionState
 import com.shellpilot.app.domain.model.SavedSandboxProviderConfig
@@ -19,9 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -39,9 +38,7 @@ import okhttp3.WebSocketListener
 import org.json.JSONObject
 
 /**
- * Resilient remote WebSocket sandbox client (OkHttp WebSockets + SharedFlow)
- * with exponential-backoff reconnection, heartbeat ping/pong, session auth headers,
- * and an offline dry-run Simulated Sandbox fallback runner.
+ * Local Ubuntu/PRoot terminal with optional remote WSS and cloud sandbox transports.
  */
 class SandboxTerminalClient(
   private val fileRepository: WorkspaceFileRepository,
@@ -52,7 +49,6 @@ class SandboxTerminalClient(
       .connectTimeout(10, TimeUnit.SECONDS)
       .readTimeout(0, TimeUnit.MILLISECONDS)
       .build(),
-  private val simulatedChunkDelayMs: Long = 80L,
   private val sandboxProviderClient: SandboxProviderClient? = null,
   private val context: android.content.Context? = null,
 ) : SandboxTransport {
@@ -62,19 +58,31 @@ class SandboxTerminalClient(
   private val scope = CoroutineScope(SupervisorJob() + dispatcher)
   private val lineIdCounter = AtomicLong(0)
 
-  private val _connectionState = MutableStateFlow(SandboxConnectionState.SIMULATED)
+  private val _connectionState =
+    MutableStateFlow(
+      if (prootRunner?.isReadyForExecution() == true) {
+        SandboxConnectionState.LOCAL_PROOT
+      } else {
+        SandboxConnectionState.DISCONNECTED
+      }
+    )
   private val _terminalLines =
     MutableStateFlow(
       listOf(
         TerminalLine(
           id = nextLineId(),
           kind = TerminalStreamKind.SYSTEM,
-          text = "\u001B[2m[shellpilot] sandbox bridge initialized · SIMULATED DRY-RUN mode active\u001B[0m",
+          text =
+            if (_connectionState.value == SandboxConnectionState.LOCAL_PROOT) {
+              "\u001B[32m[proot] Ubuntu is ready for local command execution.\u001B[0m"
+            } else {
+              "\u001B[33m[proot] Ubuntu is not ready. Open Runtime to install or repair it before running commands.\u001B[0m"
+            },
         ),
         TerminalLine(
           id = nextLineId(),
           kind = TerminalStreamKind.SYSTEM,
-          text = "\u001B[2m[hint] tap 'Remote WSS' above to attach a Docker/Firecracker container, or run commands offline.\u001B[0m",
+          text = "\u001B[2m[hint] Commands run in on-device Ubuntu unless a cloud sandbox is explicitly selected.\u001B[0m",
         ),
       )
     )
@@ -138,8 +146,18 @@ class SandboxTerminalClient(
     activeSandboxProvider = provider
     if (provider != null && provider.providerId != previousId) {
       val modeLabel =
-        if (provider.isLocalFallback) "Docker / Local Execution (fallback)"
+        if (provider.isLocalFallback) "Ubuntu / PRoot on this device"
         else "${provider.displayName} (${provider.endpointTargetLabel})"
+      if (_connectionState.value != SandboxConnectionState.CONNECTED &&
+        _connectionState.value != SandboxConnectionState.CONNECTING
+      ) {
+        _connectionState.value =
+          if (provider.isLocalFallback && prootRunner?.isReadyForExecution() == true) {
+            SandboxConnectionState.LOCAL_PROOT
+          } else {
+            SandboxConnectionState.DISCONNECTED
+          }
+      }
       appendLine(
         TerminalStreamKind.SYSTEM,
         "\u001B[36m[sandbox] active provider switched to $modeLabel\u001B[0m",
@@ -157,7 +175,18 @@ class SandboxTerminalClient(
     prootRunner?.observeSetupProgress() ?: MutableStateFlow(ProotSetupProgress())
 
   override fun refreshProotEnvironment(): ProotEnvironmentSnapshot =
-    prootRunner?.refreshEnvironment() ?: ProotEnvironmentSnapshot()
+    (prootRunner?.refreshEnvironment() ?: ProotEnvironmentSnapshot()).also { environment ->
+      if (_connectionState.value != SandboxConnectionState.CONNECTED &&
+        _connectionState.value != SandboxConnectionState.CONNECTING
+      ) {
+        _connectionState.value =
+          if (environment.isRootfsReady && activeSandboxProvider?.isLocalFallback != false) {
+            SandboxConnectionState.LOCAL_PROOT
+          } else {
+            SandboxConnectionState.DISCONNECTED
+          }
+      }
+    }
 
   override suspend fun setupProotEnvironment(forceReinstall: Boolean): Result<Unit> {
     val runner =
@@ -165,14 +194,19 @@ class SandboxTerminalClient(
         ?: return Result.failure(IllegalStateException("On-device PRoot runner unavailable."))
     appendLine(
       TerminalStreamKind.SYSTEM,
-      "\u001B[36m[proot] starting Ubuntu 24.04 ARM64 & AI CLI provisioning...\u001B[0m",
+      "\u001B[36m[proot] starting Ubuntu 24.04 ARM64 and developer-tools provisioning...\u001B[0m",
     )
-    val res = runner.setupUbuntuAndCliTools(forceReinstall = forceReinstall)
+    val res = runner.setupUbuntuAndDevTools(forceReinstall = forceReinstall)
     res.fold(
       onSuccess = {
+        if (activeSandboxProvider?.isLocalFallback != false &&
+          _connectionState.value != SandboxConnectionState.CONNECTED
+        ) {
+          _connectionState.value = SandboxConnectionState.LOCAL_PROOT
+        }
         appendLine(
           TerminalStreamKind.SYSTEM,
-          "\u001B[32m[proot] Ubuntu rootfs & AI CLIs ready in /root/projects\u001B[0m",
+          "\u001B[32m[proot] Ubuntu rootfs and developer tools ready in /root/projects\u001B[0m",
         )
       },
       onFailure = { err ->
@@ -183,6 +217,36 @@ class SandboxTerminalClient(
       },
     )
     return res
+  }
+
+  override suspend fun checkProotPackageUpdates(): Result<ProotPackageUpdateCheck> {
+    val runner =
+      prootRunner
+        ?: return Result.failure(IllegalStateException("On-device PRoot runner unavailable."))
+    return runner.checkUbuntuPackageUpdates()
+  }
+
+  override suspend fun updateProotPackages(): Result<Unit> {
+    val runner =
+      prootRunner
+        ?: return Result.failure(IllegalStateException("On-device PRoot runner unavailable."))
+    val result = runner.updateUbuntuPackages()
+    result.onSuccess {
+      if (activeSandboxProvider?.isLocalFallback != false &&
+        _connectionState.value != SandboxConnectionState.CONNECTED
+      ) {
+        _connectionState.value = SandboxConnectionState.LOCAL_PROOT
+      }
+    }
+    return result
+  }
+
+  override fun pauseProotSetup() {
+    prootRunner?.pauseUbuntuSetup()
+  }
+
+  override fun resumeProotSetup() {
+    prootRunner?.resumeUbuntuSetup()
   }
 
   override suspend fun runProotDiagnostic(command: String): Result<CommandExecutionResult> {
@@ -252,20 +316,6 @@ class SandboxTerminalClient(
     return Result.success(Unit)
   }
 
-  override suspend fun enableSimulatedMode(projectId: String) {
-    manualDisconnect = true
-    activeRemoteEndpointUrl = null
-    reconnectJob?.cancel()
-    stopPtySessionInternal(emitNotice = false)
-    webSocket?.close(1000, "Switching to simulated mode")
-    webSocket = null
-    _connectionState.value = SandboxConnectionState.SIMULATED
-    appendLine(
-      TerminalStreamKind.SYSTEM,
-      "\u001B[33m[sandbox] switched to SIMULATED DRY-RUN runner for '$projectId'\u001B[0m",
-    )
-  }
-
   override suspend fun disconnect(): Result<Unit> {
     manualDisconnect = true
     activeRemoteEndpointUrl = null
@@ -277,7 +327,14 @@ class SandboxTerminalClient(
     webSocket?.close(1000, "Operator disconnected")
     webSocket = null
     _isCommandRunning.value = false
-    _connectionState.value = SandboxConnectionState.DISCONNECTED
+    _connectionState.value =
+      if (activeSandboxProvider?.isLocalFallback != false &&
+        prootRunner?.isReadyForExecution() == true
+      ) {
+        SandboxConnectionState.LOCAL_PROOT
+      } else {
+        SandboxConnectionState.DISCONNECTED
+      }
     appendLine(
       TerminalStreamKind.SYSTEM,
       "\u001B[2m[sandbox] disconnected\u001B[0m",
@@ -304,6 +361,7 @@ class SandboxTerminalClient(
       ptyPartialLineId = null
     }
 
+    _connectionState.value = SandboxConnectionState.LOCAL_PROOT
     appendLine(
       TerminalStreamKind.SYSTEM,
       "\u001B[36m[pty] starting interactive Ubuntu shell in /root/projects/$projectId...\u001B[0m",
@@ -345,7 +403,10 @@ class SandboxTerminalClient(
       )
     }
 
-    return sessionResult.map { Unit }
+    return sessionResult.fold(
+      onSuccess = { Result.success(Unit) },
+      onFailure = { Result.failure(it) },
+    )
   }
 
   override suspend fun sendPtyInput(rawInput: String): Result<Unit> {
@@ -416,14 +477,6 @@ class SandboxTerminalClient(
     }
     appendLine(TerminalStreamKind.COMMAND, "$ $cleanCmd")
 
-    if (_connectionState.value == SandboxConnectionState.DISCONNECTED) {
-      _connectionState.value = SandboxConnectionState.SIMULATED
-      appendLine(
-        TerminalStreamKind.SYSTEM,
-        "\u001B[33m[fallback] no active WSS tunnel; running inside offline SIMULATED sandbox.\u001B[0m",
-      )
-    }
-
     val startMs = System.currentTimeMillis()
     _isCommandRunning.value = true
 
@@ -442,7 +495,9 @@ class SandboxTerminalClient(
             executeOverCloudSandboxRest(cloudProvider, projectId, cleanCmd, workingDir)
           prootRunner != null &&
             prootRunner.isReadyForExecution() &&
-            (cloudProvider == null || cloudProvider.isLocalFallback) -> {
+            (cloudProvider == null || cloudProvider.isLocalFallback) &&
+            _connectionState.value != SandboxConnectionState.CONNECTING -> {
+            _connectionState.value = SandboxConnectionState.LOCAL_PROOT
             val res =
               prootRunner.runCommand(cleanCmd, workingDir, projectId = projectId) { isErr, line ->
                 appendLine(
@@ -457,8 +512,37 @@ class SandboxTerminalClient(
             )
             res
           }
+          cloudProvider != null && !cloudProvider.isLocalFallback &&
+            !cloudProvider.isConfigured ->
+            throw IllegalStateException(
+              "${cloudProvider.displayName} is selected but has no valid credentials. Configure it in Settings → Sandbox, or switch back to Ubuntu / PRoot."
+            )
+          cloudProvider != null && !cloudProvider.isLocalFallback &&
+            (cloudProvider.baseUrl.startsWith("wss://") ||
+              cloudProvider.baseUrl.startsWith("ws://")) ->
+            throw IllegalStateException(
+              "The selected provider uses a WebSocket endpoint. Connect it from the sandbox connection panel before running commands."
+            )
+          cloudProvider != null && !cloudProvider.isLocalFallback ->
+            throw IllegalStateException(
+              "The selected cloud sandbox transport is unavailable. Reconnect it or switch back to Ubuntu / PRoot."
+            )
+          _connectionState.value == SandboxConnectionState.CONNECTING ->
+            throw IllegalStateException(
+              "The remote sandbox is still connecting. Wait for the connection to finish, or disconnect to use Ubuntu / PRoot."
+            )
+          prootRunner == null ->
+            throw IllegalStateException(
+              "On-device Ubuntu is unavailable in this app process. Restart ShellPilot and retry."
+            )
+          !prootRunner.isReadyForExecution() ->
+            throw IllegalStateException(
+              "Ubuntu / PRoot is not ready. Open Runtime from the terminal toolbar and install or repair Ubuntu before running commands."
+            )
           else ->
-            executeInSimulatedSandbox(projectId, cleanCmd, workingDir, startMs)
+            throw IllegalStateException(
+              "No execution environment is available. Select Ubuntu / PRoot or configure a cloud sandbox."
+            )
         }
       _lastExitCode.value = result.exitCode
       sessionCommandCount.incrementAndGet()
@@ -576,333 +660,6 @@ class SandboxTerminalClient(
     return res
   }
 
-  private suspend fun executeInSimulatedSandbox(
-    projectId: String,
-    command: String,
-    workingDir: String,
-    startMs: Long,
-  ): CommandExecutionResult {
-    val jobDeferred = CompletableDeferred<CommandExecutionResult>()
-    val stdout = StringBuilder()
-    val stderr = StringBuilder()
-
-    val job =
-      scope.launch {
-        try {
-          val exitCode = runSimulatedCommand(projectId, command, workingDir, stdout, stderr)
-          val duration = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-          jobDeferred.complete(
-            CommandExecutionResult(
-              command = command,
-              exitCode = exitCode,
-              stdout = stdout.toString().trimEnd(),
-              stderr = stderr.toString().trimEnd(),
-              durationMs = duration,
-              sandboxMode = SandboxConnectionState.SIMULATED,
-            )
-          )
-        } catch (ce: CancellationException) {
-          jobDeferred.cancel(ce)
-          throw ce
-        } catch (t: Throwable) {
-          jobDeferred.completeExceptionally(t)
-        }
-      }
-    activeCommandJob = job
-    return jobDeferred.await()
-  }
-
-  private suspend fun runSimulatedCommand(
-    projectId: String,
-    command: String,
-    workingDir: String,
-    stdoutAcc: StringBuilder,
-    stderrAcc: StringBuilder,
-  ): Int {
-    val tokens = command.trim().split(Regex("\\s+"))
-    val bin = tokens.firstOrNull().orEmpty()
-
-    suspend fun emitOut(line: String) {
-      currentCoroutineContext().ensureActive()
-      stdoutAcc.appendLine(stripAnsi(line))
-      appendLine(TerminalStreamKind.STDOUT, line)
-      if (simulatedChunkDelayMs > 0) delay(simulatedChunkDelayMs)
-    }
-
-    suspend fun emitErr(line: String, exitCode: Int? = null) {
-      currentCoroutineContext().ensureActive()
-      stderrAcc.appendLine(stripAnsi(line))
-      appendLine(TerminalStreamKind.STDERR, line, exitCode = exitCode)
-      if (simulatedChunkDelayMs > 0) delay(simulatedChunkDelayMs)
-    }
-
-    return when {
-      bin == "clear" -> {
-        clearTerminal()
-        0
-      }
-
-      bin == "help" -> {
-        emitOut("Built-in sandbox commands: ls [dir], cat <file>, head <file>, tail <file>, wc <file>, grep <query>, mkdir <dir>, touch <file>, pwd, echo, git status, clear")
-        0
-      }
-
-      bin == "pwd" -> {
-        emitOut(workingDir)
-        0
-      }
-
-      bin == "echo" -> {
-        val rest = command.removePrefix("echo").trim()
-        emitOut(rest)
-        0
-      }
-
-      bin == "ls" -> {
-        val subPath = tokens.getOrNull(1)?.takeIf { it.isNotBlank() } ?: "."
-        val entriesRes = fileRepository.listDir(projectId, subPath, depth = 2)
-        entriesRes.fold(
-          onSuccess = { entries ->
-            if (entries.isEmpty()) {
-              emitOut("(empty workspace)")
-            } else {
-              entries.forEach { node ->
-                val formatted =
-                  if (node.isDirectory) "\u001B[34m${node.path}/\u001B[0m" else node.path
-                emitOut(formatted)
-              }
-            }
-            0
-          },
-          onFailure = { err ->
-            emitErr("\u001B[31mls: ${err.message}\u001B[0m", exitCode = 1)
-            1
-          },
-        )
-      }
-
-      bin == "mkdir" -> {
-        val target = tokens.getOrNull(1)
-        if (target.isNullOrBlank()) {
-          emitErr("\u001B[31mmkdir: missing operand\u001B[0m", exitCode = 1)
-          1
-        } else {
-          fileRepository.createDir(projectId, target).fold(
-            onSuccess = {
-              emitOut("created directory '$target'")
-              0
-            },
-            onFailure = { err ->
-              emitErr("\u001B[31mmkdir: ${err.message}\u001B[0m", exitCode = 1)
-              1
-            },
-          )
-        }
-      }
-
-      bin == "touch" -> {
-        val target = tokens.getOrNull(1)
-        if (target.isNullOrBlank()) {
-          emitErr("\u001B[31mtouch: missing file operand\u001B[0m", exitCode = 1)
-          1
-        } else {
-          val existing = fileRepository.readFile(projectId, target)
-          if (existing.isSuccess) {
-            0
-          } else {
-            fileRepository.writeFile(projectId, target, "").fold(
-              onSuccess = { 0 },
-              onFailure = { err ->
-                emitErr("\u001B[31mtouch: ${err.message}\u001B[0m", exitCode = 1)
-                1
-              },
-            )
-          }
-        }
-      }
-
-      bin == "head" || bin == "tail" -> {
-        val flag = tokens.getOrNull(1)
-        val count =
-          if (flag != null && flag.startsWith("-") && flag.drop(1).toIntOrNull() != null) {
-            flag.drop(1).toInt().coerceIn(1, 200)
-          } else {
-            10
-          }
-        val target =
-          if (flag != null && flag.startsWith("-") && flag.drop(1).toIntOrNull() != null) {
-            tokens.getOrNull(2)
-          } else {
-            tokens.getOrNull(1)
-          }
-        if (target.isNullOrBlank()) {
-          emitErr("\u001B[31m$bin: missing file operand\u001B[0m", exitCode = 1)
-          1
-        } else {
-          fileRepository.readFile(projectId, target).fold(
-            onSuccess = { text ->
-              val lines = text.lines()
-              val slice = if (bin == "head") lines.take(count) else lines.takeLast(count)
-              slice.forEach { emitOut(it) }
-              0
-            },
-            onFailure = { err ->
-              emitErr("\u001B[31m$bin: ${err.message}\u001B[0m", exitCode = 1)
-              1
-            },
-          )
-        }
-      }
-
-      bin == "wc" -> {
-        val target = tokens.getOrNull(1)
-        if (target.isNullOrBlank()) {
-          emitErr("\u001B[31mwc: missing file operand\u001B[0m", exitCode = 1)
-          1
-        } else {
-          fileRepository.readFile(projectId, target).fold(
-            onSuccess = { text ->
-              val lineCount = if (text.isEmpty()) 0 else text.lines().size
-              val wordCount = text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
-              val byteCount = text.toByteArray(Charsets.UTF_8).size
-              emitOut(" $lineCount  $wordCount $byteCount $target")
-              0
-            },
-            onFailure = { err ->
-              emitErr("\u001B[31mwc: ${err.message}\u001B[0m", exitCode = 1)
-              1
-            },
-          )
-        }
-      }
-
-      bin == "grep" -> {
-        val query = tokens.getOrNull(1)?.trim('"', '\'')
-        val scopePath = tokens.getOrNull(2) ?: "."
-        if (query.isNullOrBlank()) {
-          emitErr("\u001B[31mgrep: missing search pattern\u001B[0m", exitCode = 1)
-          1
-        } else {
-          val filesRes = fileRepository.listDir(projectId, scopePath, depth = 5)
-          filesRes.fold(
-            onSuccess = { nodes ->
-              var hits = 0
-              nodes.filter { !it.isDirectory }.forEach { node ->
-                val text = fileRepository.readFile(projectId, node.path).getOrNull() ?: return@forEach
-                text.lines().forEachIndexed { idx, line ->
-                  if (line.contains(query, ignoreCase = true) && hits < 50) {
-                    emitOut("\u001B[36m${node.path}:${idx + 1}:\u001B[0m $line")
-                    hits++
-                  }
-                }
-              }
-              if (hits == 0) 1 else 0
-            },
-            onFailure = { err ->
-              emitErr("\u001B[31mgrep: ${err.message}\u001B[0m", exitCode = 1)
-              1
-            },
-          )
-        }
-      }
-
-      bin == "cat" -> {
-        val target = tokens.getOrNull(1)
-        if (target.isNullOrBlank()) {
-          emitErr("\u001B[31mcat: missing file operand\u001B[0m", exitCode = 1)
-          1
-        } else {
-          val readRes = fileRepository.readFile(projectId, target)
-          readRes.fold(
-            onSuccess = { text ->
-              text.lines().forEach { emitOut(it) }
-              0
-            },
-            onFailure = { err ->
-              emitErr("\u001B[31mcat: ${err.message}\u001B[0m", exitCode = 1)
-              1
-            },
-          )
-        }
-      }
-
-      bin == "git" && tokens.getOrNull(1) == "status" -> {
-        val entries = fileRepository.listDir(projectId, ".", depth = 5).getOrNull().orEmpty()
-        val changed = entries.filter { it.statusBadge != null }
-        if (changed.isEmpty()) {
-          emitOut("\u001B[32mOn branch main · nothing to commit, working tree clean\u001B[0m")
-        } else {
-          changed.forEach {
-            val badge = it.statusBadge ?: "M"
-            emitOut(" \u001B[33m$badge\u001B[0m  ${it.path}")
-          }
-        }
-        0
-      }
-
-      command.startsWith("npm test") -> {
-        emitOut("\u001B[2m> vitest run --environment isolated-node\u001B[0m")
-        val guardContent =
-          fileRepository.readFile(projectId, "server/src/auth/jwt_guard.ts").getOrNull().orEmpty()
-        if (guardContent.contains("TODO: reject missing kid") ||
-          (!guardContent.contains("MISSING_KID") && !guardContent.contains("hardened"))
-        ) {
-          emitErr(
-            "\u001B[31mFAIL\u001B[0m server/src/auth/jwt_guard.test.ts",
-          )
-          emitErr(
-            "\u001B[31m  AssertionError: expected missing 'kid' header to reject with MISSING_KID\u001B[0m",
-          )
-          emitErr(
-            "\u001B[2m    at verifyBearerToken (server/src/auth/jwt_guard.ts:10:21)\u001B[0m",
-            exitCode = 1,
-          )
-          1
-        } else {
-          emitOut("\u001B[32mPASS\u001B[0m server/src/auth/jwt_guard.test.ts (2 tests, 14ms)")
-          0
-        }
-      }
-
-      command.startsWith("cargo test") -> {
-        emitOut("\u001B[2m   Compiling rust-sandbox-daemon v0.1.0 ($workingDir)\u001B[0m")
-        emitOut("\u001B[32mtest result: ok.\u001B[0m 4 passed; 0 failed; 0 ignored")
-        0
-      }
-
-      command.startsWith("python3") -> {
-        val scriptPath = tokens.getOrNull(1)
-        if (scriptPath != null && fileRepository.readFile(projectId, scriptPath).isFailure) {
-          emitErr("\u001B[31mpython3: can't open file '$scriptPath': No such file\u001B[0m", exitCode = 2)
-          2
-        } else {
-          emitOut("""{"valid": true, "egress": "deny", "sandbox": "isolated"}""")
-          0
-        }
-      }
-
-      bin == "exit" -> {
-        val code = tokens.getOrNull(1)?.toIntOrNull() ?: 1
-        if (code == 0) {
-          emitOut("\u001B[32m[exit 0]\u001B[0m")
-        } else {
-          emitErr("\u001B[31m[simulated non-zero exit $code]\u001B[0m", exitCode = code)
-        }
-        code
-      }
-
-      command.contains("fail") -> {
-        emitErr("\u001B[31m[stderr] simulated failure triggered by command '$command'\u001B[0m", exitCode = 1)
-        1
-      }
-
-      else -> {
-        emitOut("\u001B[32m[simulated-exec]\u001B[0m ran '$command' in $workingDir (exit 0)")
-        0
-      }
-    }
-  }
-
   private fun openSocketWithBackoff(
     endpointWss: String,
     sessionToken: String,
@@ -967,7 +724,7 @@ class SandboxTerminalClient(
       _connectionState.value = SandboxConnectionState.DISCONNECTED
       appendLine(
         TerminalStreamKind.STDERR,
-        "\u001B[31m[wss] max reconnect attempts reached ($reason). Switch to SIMULATED mode to work offline.\u001B[0m",
+        "\u001B[31m[wss] max reconnect attempts reached ($reason). Use Ubuntu / PRoot locally or reconnect a cloud sandbox.\u001B[0m",
       )
       return
     }

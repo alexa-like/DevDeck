@@ -374,7 +374,6 @@ fun SandboxConnectionSheet(
   initialEndpointUrl: String,
   hasBoundSandboxToken: Boolean = false,
   onConnectRemote: (endpointWss: String, token: String) -> Unit,
-  onUseSimulated: () -> Unit,
   onDisconnect: () -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -468,14 +467,6 @@ fun SandboxConnectionSheet(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          OutlinedButton(
-            onClick = onUseSimulated,
-            shape = MaterialTheme.shapes.small,
-            border = BorderStroke(1.dp, ShellTheme.colors.border),
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sandbox_simulated_btn"),
-          ) {
-            Text("Use Simulated")
-          }
           Button(
             onClick = { onConnectRemote(endpointUrl, sessionToken) },
             shape = MaterialTheme.shapes.small,
