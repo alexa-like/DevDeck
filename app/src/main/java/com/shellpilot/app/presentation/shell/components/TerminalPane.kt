@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,10 +13,20 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -23,6 +34,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,17 +50,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.shellpilot.app.R
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
 import com.shellpilot.app.domain.model.TerminalLine
@@ -54,7 +74,7 @@ import com.shellpilot.app.ui.terminal.AnsiParser
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
 
-private val shellBannerPattern = Regex("\\[(proot|hint|sandbox)]")
+private val shellBannerPattern = Regex("\\[(proot|hint|sandbox|pty)]")
 private val terminalFailurePattern = Regex("(?i)\\b(error|failed|failure|exception|denied)\\b")
 private val terminalAnsiPattern = Regex("\u001B\\[[0-9;?]*[A-Za-z]")
 
@@ -75,11 +95,16 @@ fun TerminalPane(
   var historyIndex by remember(commandHistory.size) { mutableIntStateOf(-1) }
   var isCtrlSticky by remember { mutableStateOf(false) }
   var ptyStartRequested by remember(project.id) { mutableStateOf(false) }
+  var hasTappedTerminal by remember(project.id) { mutableStateOf(false) }
   val listState = rememberLazyListState()
   val focusRequester = remember { FocusRequester() }
   val keyboardController = LocalSoftwareKeyboardController.current
   val isDark = ShellTheme.isDark
   val isProotReady = prootEnvironment.isRootfsReady && prootEnvironment.hasProotBinary
+  val appName = stringResource(R.string.app_name)
+  val density = LocalDensity.current
+  val imeBottomPx = WindowInsets.ime.getBottom(density)
+
   val visibleLines =
     remember(lines) {
       lines.filterNot { line ->
@@ -96,20 +121,33 @@ fun TerminalPane(
         onSendRawInput(commandText)
         commandText = ""
       }
+      if (hasTappedTerminal) {
+        runCatching { focusRequester.requestFocus() }
+        keyboardController?.show()
+      }
     }
   }
+
+  val showInlinePromptRow = !isPtyActive || visibleLines.isEmpty()
 
   LaunchedEffect(
     visibleLines.lastOrNull()?.id,
     visibleLines.lastOrNull()?.text,
-    isPtyActive,
+    visibleLines.size,
+    showInlinePromptRow,
+    imeBottomPx,
   ) {
-    val welcomeCount = if (visibleLines.isEmpty()) 1 else 0
-    val lastItemIndex = visibleLines.size + welcomeCount - 1
-    if (lastItemIndex >= 0) listState.animateScrollToItem(lastItemIndex)
+    val welcomeCount = 1
+    val promptCount = if (showInlinePromptRow) 1 else 0
+    val lastItemIndex = welcomeCount + visibleLines.size + promptCount - 1
+    if (lastItemIndex >= 0) {
+      listState.animateScrollToItem(lastItemIndex)
+    }
   }
 
-  BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+  BoxWithConstraints(
+    modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+  ) {
     val cursorAlpha by
       rememberInfiniteTransition(label = "terminal_cursor")
         .animateFloat(
@@ -120,8 +158,8 @@ fun TerminalPane(
         )
     val terminalTextStyle =
       ShellCodeTextStyles.terminalLine.copy(
-        fontSize = if (maxWidth < 360.dp) 11.sp else 12.5.sp,
-        lineHeight = if (maxWidth < 360.dp) 16.sp else 19.sp,
+        fontSize = if (maxWidth < 360.dp) 11.5.sp else 13.sp,
+        lineHeight = if (maxWidth < 360.dp) 17.sp else 20.sp,
       )
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -132,6 +170,7 @@ fun TerminalPane(
             .pointerInput(isPtyActive, isProotReady, ptyStartRequested) {
               detectTapGestures(
                 onTap = {
+                  hasTappedTerminal = true
                   focusRequester.requestFocus()
                   keyboardController?.show()
                   if (isProotReady && !isPtyActive && !ptyStartRequested) {
@@ -143,175 +182,286 @@ fun TerminalPane(
             }
             .testTag("terminal_viewport"),
       ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-          SelectionContainer(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(
-              state = listState,
-              modifier = Modifier.fillMaxSize().testTag("terminal_output_list"),
-              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-              verticalArrangement = Arrangement.spacedBy(0.dp),
-            ) {
-              if (visibleLines.isEmpty()) {
-                item(key = "terminal_welcome") {
-                  androidx.compose.material3.Text(
-                    text = "Welcome to ShellPilot Terminal",
-                    style = terminalTextStyle,
-                    color = ShellTheme.colors.secondaryText,
-                    modifier = Modifier.fillMaxWidth(),
-                  )
-                }
-              }
-
-              items(visibleLines, key = { it.id }, contentType = { "terminal_line" }) { line ->
-                val defaultColor =
-                  when (line.kind) {
-                    TerminalStreamKind.SYSTEM -> ShellTheme.colors.secondaryText
-                    TerminalStreamKind.COMMAND -> androidx.compose.material3.MaterialTheme.colorScheme.primary
-                    TerminalStreamKind.STDOUT -> androidx.compose.material3.MaterialTheme.colorScheme.onSurface
-                    TerminalStreamKind.STDERR -> ShellTheme.colors.dangerAccent
-                  }
-                val parsed =
-                  remember(line.id, line.text, isDark) {
-                    AnsiParser.parse(line.text, isDarkTheme = isDark, defaultColor = defaultColor)
-                  }
-                val renderedText =
-                  if (
-                    isPtyActive &&
-                      line.id == visibleLines.lastOrNull()?.id &&
-                      cursorAlpha >= 0.5f
-                  ) {
-                    buildAnnotatedString {
-                      append(parsed)
-                      withStyle(
-                        SpanStyle(
-                          color = androidx.compose.material3.MaterialTheme.colorScheme.primary
-                        )
-                      ) {
-                        append("▌")
-                      }
-                    }
-                  } else {
-                    parsed
-                  }
-                androidx.compose.material3.Text(
-                  text = renderedText,
-                  style = terminalTextStyle,
-                  softWrap = true,
-                  overflow = TextOverflow.Clip,
-                  modifier =
-                    Modifier.fillMaxWidth()
-                      .testTag("terminal_output_${line.kind.name.lowercase()}"),
+        SelectionContainer(modifier = Modifier.fillMaxSize()) {
+          LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().testTag("terminal_output_list"),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+          ) {
+            item(key = "terminal_welcome") {
+              Column(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                Text(
+                  text = "Welcome to $appName Terminal",
+                  style = terminalTextStyle.copy(fontWeight = FontWeight.SemiBold),
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.fillMaxWidth().testTag("terminal_welcome_title"),
                 )
+                Text(
+                  text = "$appName · ${project.name}",
+                  style = terminalTextStyle,
+                  color = ShellTheme.colors.secondaryText,
+                  modifier = Modifier.fillMaxWidth().testTag("terminal_welcome_subtitle"),
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+              }
+            }
+
+            items(visibleLines, key = { it.id }, contentType = { "terminal_line" }) { line ->
+              val defaultColor =
+                when (line.kind) {
+                  TerminalStreamKind.SYSTEM -> ShellTheme.colors.secondaryText
+                  TerminalStreamKind.COMMAND -> MaterialTheme.colorScheme.primary
+                  TerminalStreamKind.STDOUT -> MaterialTheme.colorScheme.onSurface
+                  TerminalStreamKind.STDERR -> ShellTheme.colors.dangerAccent
+                }
+              val parsed =
+                remember(line.id, line.text, isDark) {
+                  AnsiParser.parse(line.text, isDarkTheme = isDark, defaultColor = defaultColor)
+                }
+              val renderedText =
+                if (
+                  isPtyActive &&
+                    line.id == visibleLines.lastOrNull()?.id &&
+                    cursorAlpha >= 0.5f
+                ) {
+                  buildAnnotatedString {
+                    append(parsed)
+                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary)) {
+                      append("▌")
+                    }
+                  }
+                } else {
+                  parsed
+                }
+              Text(
+                text = renderedText,
+                style = terminalTextStyle,
+                softWrap = true,
+                overflow = TextOverflow.Clip,
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .testTag("terminal_output_${line.kind.name.lowercase()}"),
+              )
+            }
+
+            if (showInlinePromptRow) {
+              item(key = "terminal_inline_prompt_row") {
+                if (!isPtyActive) {
+                  BasicTextField(
+                    value = commandText,
+                    onValueChange = { updated ->
+                      if (isCtrlSticky && updated.length > commandText.length) {
+                        val added = updated.removePrefix(commandText).take(1)
+                        if (added.equals("c", ignoreCase = true)) {
+                          commandText = ""
+                          isCtrlSticky = false
+                          onSendInterrupt()
+                          return@BasicTextField
+                        } else if (added.equals("l", ignoreCase = true)) {
+                          commandText = ""
+                          isCtrlSticky = false
+                          onRunCommand("clear")
+                          return@BasicTextField
+                        }
+                        isCtrlSticky = false
+                      }
+                      commandText = updated
+                    },
+                    singleLine = true,
+                    textStyle =
+                      terminalTextStyle.copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(Color.Transparent),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions =
+                      KeyboardActions(
+                        onSend = {
+                          submitTerminalInput(
+                            commandText = commandText,
+                            isPtyActive = false,
+                            onRunCommand = onRunCommand,
+                            onSendRawInput = onSendRawInput,
+                            clearInput = { commandText = "" },
+                          )
+                        }
+                      ),
+                    modifier =
+                      Modifier.fillMaxWidth()
+                        .padding(top = 2.dp)
+                        .focusRequester(focusRequester)
+                        .testTag("terminal_inline_input"),
+                    decorationBox = { innerTextField ->
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                      ) {
+                        Text(
+                          text = "${project.name}> ",
+                          style = terminalTextStyle.copy(fontWeight = FontWeight.SemiBold),
+                          color = MaterialTheme.colorScheme.primary,
+                          maxLines = 1,
+                          overflow = TextOverflow.Clip,
+                        )
+                        Box(
+                          modifier = Modifier.weight(1f, fill = false).widthIn(min = 1.dp),
+                          contentAlignment = Alignment.CenterStart,
+                        ) {
+                          innerTextField()
+                        }
+                        Box(
+                          modifier =
+                            Modifier.padding(start = 1.dp)
+                              .size(width = 8.dp, height = 16.dp)
+                              .alpha(cursorAlpha)
+                              .background(MaterialTheme.colorScheme.primary)
+                              .testTag("terminal_blinking_cursor"),
+                        )
+                      }
+                    },
+                  )
+                } else {
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text(
+                      text = "${project.name}> ",
+                      style = terminalTextStyle.copy(fontWeight = FontWeight.SemiBold),
+                      color = MaterialTheme.colorScheme.primary,
+                      maxLines = 1,
+                      overflow = TextOverflow.Clip,
+                    )
+                    Box(
+                      modifier =
+                        Modifier.padding(start = 1.dp)
+                          .size(width = 8.dp, height = 16.dp)
+                          .alpha(cursorAlpha)
+                          .background(MaterialTheme.colorScheme.primary)
+                          .testTag("terminal_blinking_cursor"),
+                    )
+                  }
+                }
               }
             }
           }
+        }
+      }
 
-          BasicTextField(
-            value = commandText,
-            onValueChange = { updated ->
-              if (isPtyActive) {
-                val previous = commandText
-                val wasCtrlSticky = isCtrlSticky
-                updateTerminalInput(
-                  previous = previous,
-                  updated = updated,
+      if (isPtyActive) {
+        BasicTextField(
+          value = commandText,
+          onValueChange = { updated ->
+            val previous = commandText
+            val wasCtrlSticky = isCtrlSticky
+            updateTerminalInput(
+              previous = previous,
+              updated = updated,
+              isPtyActive = true,
+              isCtrlSticky = wasCtrlSticky,
+              onSendRawInput = onSendRawInput,
+              onSendInterrupt = onSendInterrupt,
+              onConsumeCtrl = { isCtrlSticky = false },
+            )
+            commandText = if (wasCtrlSticky) previous else updated
+          },
+          singleLine = true,
+          textStyle = terminalTextStyle.copy(color = MaterialTheme.colorScheme.onSurface),
+          cursorBrush = SolidColor(Color.Transparent),
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+          keyboardActions =
+            KeyboardActions(
+              onSend = {
+                submitTerminalInput(
+                  commandText = commandText,
                   isPtyActive = true,
-                  isCtrlSticky = wasCtrlSticky,
+                  onRunCommand = onRunCommand,
                   onSendRawInput = onSendRawInput,
-                  onSendInterrupt = onSendInterrupt,
-                  onConsumeCtrl = { isCtrlSticky = false },
+                  clearInput = { commandText = "" },
                 )
-                commandText = if (wasCtrlSticky) previous else updated
-              } else {
-                commandText = updated
               }
-            },
-            singleLine = true,
-            textStyle =
-              terminalTextStyle.copy(
-                color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface
-              ),
-            cursorBrush =
-              SolidColor(
-                if (isPtyActive) {
-                  androidx.compose.ui.graphics.Color.Transparent
-                } else {
-                  androidx.compose.material3.MaterialTheme.colorScheme.primary
+            ),
+          modifier =
+            Modifier.size(1.dp)
+              .alpha(0f)
+              .focusRequester(focusRequester)
+              .testTag("terminal_inline_input"),
+        )
+      }
+
+      Surface(
+        color = ShellTheme.colors.surfaceSubtle,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier =
+          Modifier.fillMaxWidth()
+            .windowInsetsPadding(
+              WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
+            )
+            .testTag("terminal_extra_keys_container"),
+      ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+          HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+          TerminalExtraKeysBar(
+            isPtyActive = isPtyActive,
+            canBrowseHistory = commandHistory.isNotEmpty(),
+            isCtrlSticky = isCtrlSticky,
+            onToggleCtrlSticky = { isCtrlSticky = !isCtrlSticky },
+            onSendRawKey = { raw ->
+              when {
+                raw == "\u0003" -> {
+                  isCtrlSticky = false
+                  if (!isPtyActive) {
+                    commandText = ""
+                  }
+                  onSendInterrupt()
                 }
-              ),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions =
-              KeyboardActions(
-                onSend = {
-                  submitTerminalInput(
-                    commandText = commandText,
-                    isPtyActive = isPtyActive,
-                    onRunCommand = onRunCommand,
+                !isPtyActive && raw == "\u001B[A" && commandHistory.isNotEmpty() -> {
+                  historyIndex =
+                    if (historyIndex < 0) commandHistory.lastIndex
+                    else (historyIndex - 1).coerceAtLeast(0)
+                  commandText = commandHistory[historyIndex]
+                }
+                !isPtyActive && raw == "\u001B[B" && historyIndex >= 0 -> {
+                  historyIndex += 1
+                  commandText =
+                    commandHistory.getOrNull(historyIndex).also {
+                      if (it == null) historyIndex = -1
+                    }.orEmpty()
+                }
+                !isPtyActive && raw == "\u001B" -> {
+                  isCtrlSticky = false
+                }
+                !isPtyActive && raw == "\t" -> {
+                  focusRequester.requestFocus()
+                  keyboardController?.show()
+                  if (isProotReady && !ptyStartRequested) {
+                    ptyStartRequested = true
+                    onTogglePtySession()
+                  }
+                }
+                !isPtyActive && raw.length == 1 && raw[0].code >= 32 -> {
+                  commandText += raw
+                  focusRequester.requestFocus()
+                  keyboardController?.show()
+                }
+                !isPtyActive -> Unit
+                isCtrlSticky && raw.length == 1 -> {
+                  sendControlKey(
+                    raw = raw,
                     onSendRawInput = onSendRawInput,
-                    clearInput = { commandText = "" },
+                    onSendInterrupt = onSendInterrupt,
                   )
+                  isCtrlSticky = false
                 }
-              ),
-            modifier =
-              (if (isPtyActive) Modifier.size(1.dp).alpha(0f) else Modifier.fillMaxWidth())
-                .focusRequester(focusRequester)
-                .testTag("terminal_inline_input"),
-            decorationBox = { innerTextField ->
-              if (isPtyActive) {
-                innerTextField()
-              } else {
-                Row(
-                  modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  androidx.compose.material3.Text(
-                    text = "user@localhost:~/${project.name}\$ ",
-                    style = terminalTextStyle,
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Clip,
-                  )
-                  Box(modifier = Modifier.weight(1f)) { innerTextField() }
-                }
+                else -> onSendRawInput(raw)
               }
             },
           )
         }
       }
-
-      TerminalExtraKeysBar(
-        isPtyActive = isPtyActive,
-        canBrowseHistory = commandHistory.isNotEmpty(),
-        isCtrlSticky = isCtrlSticky,
-        onToggleCtrlSticky = { isCtrlSticky = !isCtrlSticky },
-        onSendRawKey = { raw ->
-          when {
-            !isPtyActive && raw == "\u001B[A" && commandHistory.isNotEmpty() -> {
-              historyIndex =
-                if (historyIndex < 0) commandHistory.lastIndex
-                else (historyIndex - 1).coerceAtLeast(0)
-              commandText = commandHistory[historyIndex]
-            }
-            !isPtyActive && raw == "\u001B[B" && historyIndex >= 0 -> {
-              historyIndex += 1
-              commandText =
-                commandHistory.getOrNull(historyIndex).also {
-                  if (it == null) historyIndex = -1
-                }.orEmpty()
-            }
-            !isPtyActive -> Unit
-            isCtrlSticky && raw.length == 1 -> {
-              sendControlKey(
-                raw = raw,
-                onSendRawInput = onSendRawInput,
-                onSendInterrupt = onSendInterrupt,
-              )
-              isCtrlSticky = false
-            }
-            else -> onSendRawInput(raw)
-          }
-        },
-      )
     }
   }
 }

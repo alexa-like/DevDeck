@@ -1,6 +1,8 @@
 package com.shellpilot.app.domain.repository
 
+import com.shellpilot.app.domain.model.AgentEffort
 import com.shellpilot.app.domain.model.AgentMessage
+import com.shellpilot.app.domain.model.AgentMode
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ChatModelSelection
 import com.shellpilot.app.domain.model.CommandExecutionResult
@@ -15,6 +17,8 @@ import com.shellpilot.app.domain.model.LlmProviderType
 import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
 import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.ProjectContext
+import com.shellpilot.app.domain.model.ProviderApiKeyEntry
+import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.ProviderKeySlot
 import com.shellpilot.app.domain.model.ProviderModelInfo
 import com.shellpilot.app.domain.model.SandboxConnectionState
@@ -49,6 +53,22 @@ interface KeyVaultRepository {
   suspend fun revokeKey(alias: String): Result<Unit>
   suspend fun readSecret(alias: String): String?
   suspend fun getMaskedPreview(alias: String): String?
+  suspend fun addProviderApiKey(
+    providerId: String,
+    label: String,
+    secretChars: CharArray,
+  ): Result<ProviderApiKeyEntry>
+  suspend fun revokeProviderApiKey(providerId: String, alias: String): Result<Unit>
+  suspend fun setProviderKeyRoutingMode(
+    providerId: String,
+    mode: ProviderKeyRoutingMode,
+  ): Result<Unit>
+  suspend fun updateKeyTestStatus(
+    providerId: String,
+    alias: String,
+    success: Boolean,
+    message: String?,
+  ): Result<Unit>
   suspend fun updateLlmConfig(config: LlmConfig): Result<Unit>
   suspend fun saveCustomProvider(
     providerId: String?,
@@ -158,6 +178,8 @@ interface AgentLlmClient {
     project: ProjectContext,
     conversation: List<AgentMessage>,
     workspaceFiles: List<String>,
+    mode: AgentMode = AgentMode.BUILD,
+    effort: AgentEffort = AgentEffort.MEDIUM,
     onTokenDelta: (String) -> Unit = {},
   ): Result<LlmTurnResponse>
 }

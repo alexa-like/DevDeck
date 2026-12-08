@@ -16,6 +16,7 @@ import com.shellpilot.app.domain.model.FileNode
 import com.shellpilot.app.domain.model.GitHubAuthState
 import com.shellpilot.app.domain.model.GitHubRepoSummary
 import com.shellpilot.app.domain.model.GitWorkspaceSyncState
+import com.shellpilot.app.domain.model.BrowserState
 import com.shellpilot.app.domain.model.LivePreviewState
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
@@ -26,8 +27,10 @@ import com.shellpilot.app.domain.model.ProotDiagnosticReport
 import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
 import com.shellpilot.app.domain.model.ProotPackageUpdateState
 import com.shellpilot.app.domain.model.ProotSetupProgress
+import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.ProviderKeySlot
 import com.shellpilot.app.domain.model.RecentChatSummary
+import com.shellpilot.app.domain.model.RecentEditorFile
 import com.shellpilot.app.domain.model.SandboxConnectionState
 import com.shellpilot.app.domain.model.SandboxUsageSnapshot
 import com.shellpilot.app.domain.model.SavedProviderConfig
@@ -38,7 +41,13 @@ import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.domain.model.UiAccentPreset
 import com.shellpilot.app.domain.model.UiFontScale
 import com.shellpilot.app.domain.model.WorkspaceFilePreview
+import com.shellpilot.app.domain.model.WorkspaceNote
 import com.shellpilot.app.domain.model.WorkspaceTab
+
+enum class ProviderViewMode {
+  LIST,
+  GRID,
+}
 
 data class MainUiState(
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -68,10 +77,15 @@ data class MainUiState(
   val providerConfigs: List<SavedProviderConfig> = emptyList(),
   val chatModelSelection: ChatModelSelection = ChatModelSelection.GlobalAuto,
   val selectedProviderIdForConfig: String = "openai",
+  val isProviderDetailOpen: Boolean = false,
+  val providerViewMode: ProviderViewMode = ProviderViewMode.LIST,
+  val revealedKeySecretsByAlias: Map<String, String> = emptyMap(),
+  val testingKeyAliases: Set<String> = emptySet(),
   val isTestingProviderKey: Boolean = false,
   val keyValidationMessage: String? = null,
   val keyValidationSuccess: Boolean? = null,
   val isFetchingModels: Boolean = false,
+  val isBatchTestingModels: Boolean = false,
   val testingModelIds: Set<String> = emptySet(),
   val isTestingLlmConnection: Boolean = false,
   val sandboxProviders: List<SavedSandboxProviderConfig> = emptyList(),
@@ -125,6 +139,10 @@ data class MainUiState(
   val agentEffort: com.shellpilot.app.domain.model.AgentEffort = com.shellpilot.app.domain.model.AgentEffort.MEDIUM,
   val isThinkingEnabled: Boolean = true,
   val pendingExternalPreviewUrl: String? = null,
+  val recentIdeFiles: List<RecentEditorFile> = emptyList(),
+  val browserState: BrowserState = BrowserState(),
+  val notes: List<WorkspaceNote> = emptyList(),
+  val selectedNoteId: String? = null,
 ) {
   val isAgentRunning: Boolean
     get() =
@@ -201,6 +219,23 @@ sealed interface MainUiEvent {
   data class UpdateLlmConfig(val config: LlmConfig) : MainUiEvent
   data object TestLlmConnection : MainUiEvent
   data class SelectConfigProvider(val providerId: String) : MainUiEvent
+  data class OpenProviderDetail(val providerId: String) : MainUiEvent
+  data object CloseProviderDetail : MainUiEvent
+  data class SetProviderViewMode(val mode: ProviderViewMode) : MainUiEvent
+  data class AddProviderApiKey(
+    val providerId: String,
+    val label: String,
+    val apiKey: String,
+  ) : MainUiEvent
+  data class RevokeProviderApiKey(val providerId: String, val alias: String) : MainUiEvent
+  data class TestSavedProviderKey(val providerId: String, val alias: String) : MainUiEvent
+  data class TestAllProviderKeys(val providerId: String) : MainUiEvent
+  data class SetProviderKeyRoutingMode(
+    val providerId: String,
+    val mode: ProviderKeyRoutingMode,
+  ) : MainUiEvent
+  data class RevealProviderKey(val alias: String) : MainUiEvent
+  data class HideProviderKey(val alias: String) : MainUiEvent
   data class TestProviderKey(
     val protocol: LlmProviderType,
     val baseUrl: String,
@@ -219,6 +254,11 @@ sealed interface MainUiEvent {
   data class DeleteCustomProvider(val providerId: String) : MainUiEvent
   data class FetchProviderModels(val providerId: String) : MainUiEvent
   data class TestSingleModel(val providerId: String, val modelId: String) : MainUiEvent
+  data class TestAllProviderModels(
+    val providerId: String,
+    val modelIds: List<String>,
+  ) : MainUiEvent
+  data object StopBatchModelTesting : MainUiEvent
   data class SaveProviderEnabledModels(
     val providerId: String,
     val enabledModelIds: List<String>,
@@ -316,4 +356,28 @@ sealed interface MainUiEvent {
   data class SetThinkingEnabled(val enabled: Boolean) : MainUiEvent
   data class RegenerateAgentReply(val messageId: String) : MainUiEvent
   data object ClearPendingExternalPreview : MainUiEvent
+  data class OpenIdeFile(val relativePath: String) : MainUiEvent
+  data class BrowserNavigate(val rawUrlOrQuery: String) : MainUiEvent
+  data object BrowserReload : MainUiEvent
+  data class BrowserSetDesktopMode(val enabled: Boolean) : MainUiEvent
+  data class BrowserSetShowHome(val show: Boolean) : MainUiEvent
+  data class BrowserUpdateNavigationMeta(
+    val currentUrl: String,
+    val pageTitle: String,
+    val isLoading: Boolean,
+    val progress: Int,
+    val canGoBack: Boolean,
+    val canGoForward: Boolean,
+    val navigationError: String? = null,
+  ) : MainUiEvent
+  data class BrowserSecurityWarning(val message: String?) : MainUiEvent
+  data class SelectNote(val noteId: String?) : MainUiEvent
+  data class CreateWorkspaceNote(
+    val title: String = "Untitled Note",
+    val topic: String = "General",
+  ) : MainUiEvent
+  data class SaveWorkspaceNote(val note: WorkspaceNote) : MainUiEvent
+  data class ToggleNoteReadOnly(val noteId: String) : MainUiEvent
+  data class ToggleNotePinned(val noteId: String) : MainUiEvent
+  data class DeleteWorkspaceNote(val noteId: String) : MainUiEvent
 }

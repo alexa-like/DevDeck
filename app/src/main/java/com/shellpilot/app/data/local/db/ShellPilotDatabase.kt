@@ -51,6 +51,34 @@ data class GitBaselineEntity(
   val contentText: String,
 )
 
+@Entity(
+  tableName = "recent_editor_files",
+  primaryKeys = ["projectId", "path"],
+  indices = [Index(value = ["projectId", "openedAtMs"])],
+)
+data class RecentEditorFileEntity(
+  val projectId: String,
+  val path: String,
+  val openedAtMs: Long,
+)
+
+@Entity(
+  tableName = "workspace_notes",
+  indices = [Index(value = ["isPinned", "updatedAtMs"])],
+)
+data class WorkspaceNoteEntity(
+  @PrimaryKey val id: String,
+  val projectId: String,
+  val title: String,
+  val topic: String,
+  val content: String,
+  val isReadOnly: Boolean,
+  val isPinned: Boolean,
+  val stylePresetName: String,
+  val createdAtMs: Long,
+  val updatedAtMs: Long,
+)
+
 @Dao
 interface WorkspaceDao {
   @Query("SELECT * FROM projects ORDER BY createdAtMs ASC")
@@ -134,17 +162,100 @@ interface WorkspaceDao {
       insertBaselines(baselines)
     }
   }
+
+  @Query("SELECT * FROM recent_editor_files WHERE projectId = :projectId ORDER BY openedAtMs DESC LIMIT 5")
+  fun observeRecentEditorFiles(projectId: String): Flow<List<RecentEditorFileEntity>>
+
+  @Query("SELECT * FROM recent_editor_files WHERE projectId = :projectId ORDER BY openedAtMs DESC LIMIT 5")
+  suspend fun getRecentEditorFilesOnce(projectId: String): List<RecentEditorFileEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertRecentEditorFile(entry: RecentEditorFileEntity)
+
+  @Query(
+    "DELETE FROM recent_editor_files WHERE projectId = :projectId AND path NOT IN (SELECT path FROM recent_editor_files WHERE projectId = :projectId ORDER BY openedAtMs DESC LIMIT 5)"
+  )
+  suspend fun trimRecentEditorFilesToFive(projectId: String)
+
+  @Transaction
+  suspend fun recordRecentEditorFile(entry: RecentEditorFileEntity) {
+    upsertRecentEditorFile(entry)
+    trimRecentEditorFilesToFive(entry.projectId)
+  }
+
+  @Query("DELETE FROM recent_editor_files WHERE projectId = :projectId AND path = :path")
+  suspend fun deleteRecentEditorFile(projectId: String, path: String)
+
+  @Query("DELETE FROM recent_editor_files WHERE projectId = :projectId")
+  suspend fun deleteRecentEditorFilesForProject(projectId: String)
+
+  @Query("SELECT * FROM workspace_notes ORDER BY isPinned DESC, updatedAtMs DESC")
+  fun observeNotes(): Flow<List<WorkspaceNoteEntity>>
+
+  @Query("SELECT * FROM workspace_notes ORDER BY isPinned DESC, updatedAtMs DESC")
+  suspend fun getNotesOnce(): List<WorkspaceNoteEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertNote(note: WorkspaceNoteEntity)
+
+  @Query("DELETE FROM workspace_notes WHERE id = :noteId")
+  suspend fun deleteNoteById(noteId: String)
 }
 
 @Database(
-  entities = [ProjectEntity::class, ChatMessageEntity::class, GitBaselineEntity::class],
-  version = 1,
+  entities = [
+    ProjectEntity::class,
+    ChatMessageEntity::class,
+    GitBaselineEntity::class,
+    RecentEditorFileEntity::class,
+    WorkspaceNoteEntity::class,
+  ],
+  version = 2,
   exportSchema = false,
 )
 abstract class ShellPilotDatabase : RoomDatabase() {
   abstract fun workspaceDao(): WorkspaceDao
 
   companion object {
+    val MIGRATION_1_2 =
+      object : androidx.room.migration.Migration(1, 2) {
+        override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `recent_editor_files` (
+              `projectId` TEXT NOT NULL,
+              `path` TEXT NOT NULL,
+              `openedAtMs` INTEGER NOT NULL,
+              PRIMARY KEY(`projectId`, `path`)
+            )
+            """.trimIndent()
+          )
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_recent_editor_files_projectId_openedAtMs` ON `recent_editor_files` (`projectId`, `openedAtMs`)"
+          )
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `workspace_notes` (
+              `id` TEXT NOT NULL,
+              `projectId` TEXT NOT NULL,
+              `title` TEXT NOT NULL,
+              `topic` TEXT NOT NULL,
+              `content` TEXT NOT NULL,
+              `isReadOnly` INTEGER NOT NULL,
+              `isPinned` INTEGER NOT NULL,
+              `stylePresetName` TEXT NOT NULL,
+              `createdAtMs` INTEGER NOT NULL,
+              `updatedAtMs` INTEGER NOT NULL,
+              PRIMARY KEY(`id`)
+            )
+            """.trimIndent()
+          )
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_workspace_notes_isPinned_updatedAtMs` ON `workspace_notes` (`isPinned`, `updatedAtMs`)"
+          )
+        }
+      }
+
     private val instancesByPath =
       java.util.concurrent.ConcurrentHashMap<String, ShellPilotDatabase>()
 
@@ -159,6 +270,7 @@ abstract class ShellPilotDatabase : RoomDatabase() {
               ShellPilotDatabase::class.java,
               "shellpilot_workspace.db",
             )
+              .addMigrations(MIGRATION_1_2)
               .fallbackToDestructiveMigration(dropAllTables = true)
               .build()
           }

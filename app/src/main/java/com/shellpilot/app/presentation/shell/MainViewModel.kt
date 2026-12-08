@@ -40,9 +40,15 @@ import com.shellpilot.app.domain.model.SandboxAuthScheme
 import com.shellpilot.app.domain.model.SandboxConnectionState
 import com.shellpilot.app.domain.model.SandboxUsageSnapshot
 import com.shellpilot.app.domain.model.SavedSandboxProviderConfig
+import com.shellpilot.app.domain.browser.BrowserUrlValidator
+import com.shellpilot.app.domain.browser.ValidatedBrowserTarget
+import com.shellpilot.app.domain.model.BrowserState
+import com.shellpilot.app.domain.model.NoteStylePreset
+import com.shellpilot.app.domain.model.RecentEditorFile
 import com.shellpilot.app.domain.model.SettingsSection
 import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.domain.model.WorkspaceFilePreview
+import com.shellpilot.app.domain.model.WorkspaceNote
 import com.shellpilot.app.domain.model.WorkspaceTab
 import com.shellpilot.app.domain.preview.LivePreviewManager
 import com.shellpilot.app.presentation.shell.components.CUSTOM_SANDBOX_SELECTION_ID
@@ -54,8 +60,13 @@ import com.shellpilot.app.domain.repository.MarketStreamSource
 import com.shellpilot.app.domain.repository.SandboxTransport
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,9 +76,10 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(
@@ -185,6 +197,7 @@ class MainViewModel(
   private val persistMessagesMutex = Mutex()
   private var persistedMessagesProjectId: String? = null
   private var persistedMessagesSnapshot: List<AgentMessage> = emptyList()
+  private var batchModelTestJob: Job? = null
 
   private val _uiState =
     MutableStateFlow(
@@ -347,6 +360,29 @@ class MainViewModel(
           )
         }
         refreshGitStatusInternal(activeProjectIdFlow.value)
+      }
+      .launchIn(viewModelScope)
+
+    activeProjectIdFlow
+      .flatMapLatest { projectId -> workspaceRepository.observeRecentEditorFiles(projectId) }
+      .onEach { recent ->
+        _uiState.update { state -> state.copy(recentIdeFiles = recent.take(5)) }
+      }
+      .launchIn(viewModelScope)
+
+    workspaceRepository
+      .observeNotes()
+      .onEach { persistedNotes ->
+        _uiState.update { state ->
+          val currentSelected = state.selectedNoteId
+          val keepSelection =
+            if (currentSelected != null && persistedNotes.any { it.id == currentSelected }) {
+              currentSelected
+            } else {
+              null
+            }
+          state.copy(notes = persistedNotes, selectedNoteId = keepSelection)
+        }
       }
       .launchIn(viewModelScope)
 
@@ -571,6 +607,8 @@ class MainViewModel(
         if (event.tab == WorkspaceTab.FILES) {
           val projId = _uiState.value.activeProject.id
           viewModelScope.launch { fileRepository.refreshFileTree(projId) }
+        } else if (event.tab == WorkspaceTab.IDE) {
+          viewModelScope.launch { openMostRecentIdeFileIfNeeded() }
         }
       }
 
@@ -724,24 +762,7 @@ class MainViewModel(
       is MainUiEvent.OpenFilePreview -> {
         val projectId = _uiState.value.activeProject.id
         viewModelScope.launch {
-          fileRepository
-            .readFile(projectId, event.node.path)
-            .onSuccess { content ->
-              _uiState.update {
-                it.copy(
-                  selectedFilePreview =
-                    WorkspaceFilePreview(
-                      path = event.node.path,
-                      content = content,
-                      byteCount = content.length,
-                    ),
-                  fileActionError = null,
-                )
-              }
-            }
-            .onFailure { error ->
-              _uiState.update { it.copy(fileActionError = error.message) }
-            }
+          openFileIntoEditorInternal(projectId = projectId, relativePath = event.node.path)
         }
       }
 
@@ -819,6 +840,7 @@ class MainViewModel(
                   fileActionError = null,
                 )
               }
+              workspaceRepository.renameRecentEditorFile(projectId, oldPath, newPath)
               refreshGitStatusInternal(projectId)
               livePreviewManager.onWorkspaceFilesChangedAsync(
                 _uiState.value.activeProject,
@@ -862,6 +884,7 @@ class MainViewModel(
                   fileActionError = null,
                 )
               }
+              workspaceRepository.removeRecentEditorFile(projectId, deletedPath)
               refreshGitStatusInternal(projectId)
               livePreviewManager.onWorkspaceFilesChangedAsync(
                 _uiState.value.activeProject,
@@ -885,6 +908,8 @@ class MainViewModel(
         viewModelScope.launch {
           if (_uiState.value.isPtyActive) {
             sandboxTransport.sendPtyInput("$cleanCmd\n")
+          } else if (cleanCmd == "clear") {
+            sandboxTransport.clearTerminal()
           } else {
             val activeProvider = currentActiveSandboxProvider()
             val canUseLocalProot =
@@ -1102,9 +1127,210 @@ class MainViewModel(
         _uiState.update {
           it.copy(
             selectedProviderIdForConfig = event.providerId,
+            revealedKeySecretsByAlias = emptyMap(),
             keyValidationMessage = null,
             keyValidationSuccess = null,
           )
+        }
+      }
+
+      is MainUiEvent.OpenProviderDetail -> {
+        if (_uiState.value.selectedProviderIdForConfig != event.providerId) {
+          batchModelTestJob?.cancel()
+        }
+        _uiState.update {
+          it.copy(
+            selectedProviderIdForConfig = event.providerId,
+            isProviderDetailOpen = true,
+            revealedKeySecretsByAlias = emptyMap(),
+            keyValidationMessage = null,
+            keyValidationSuccess = null,
+            isBatchTestingModels = false,
+            testingModelIds = emptySet(),
+          )
+        }
+      }
+
+      is MainUiEvent.CloseProviderDetail -> {
+        batchModelTestJob?.cancel()
+        _uiState.update {
+          it.copy(
+            isProviderDetailOpen = false,
+            revealedKeySecretsByAlias = emptyMap(),
+            keyValidationMessage = null,
+            keyValidationSuccess = null,
+            isBatchTestingModels = false,
+            testingModelIds = emptySet(),
+          )
+        }
+      }
+
+      is MainUiEvent.SetProviderViewMode -> {
+        _uiState.update { it.copy(providerViewMode = event.mode) }
+      }
+
+      is MainUiEvent.AddProviderApiKey -> {
+        if (rejectLockedKeyAction()) return
+        val provider =
+          _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
+        viewModelScope.launch {
+          val chars = event.apiKey.toCharArray()
+          keyVaultRepository
+            .addProviderApiKey(
+              providerId = event.providerId,
+              label = event.label,
+              secretChars = chars,
+            )
+            .onSuccess { added ->
+              _uiState.update {
+                it.copy(
+                  vaultStatusMessage =
+                    "Added ${added.label} for ${provider.displayName} in Android Keystore.",
+                  keyValidationMessage =
+                    "Added ${added.label} (${added.maskedPreview ?: "BOUND"}) to ${provider.displayName}.",
+                  keyValidationSuccess = true,
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  keyValidationMessage = err.message ?: "Failed to add API key.",
+                  keyValidationSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.RevokeProviderApiKey -> {
+        if (rejectLockedKeyAction()) return
+        viewModelScope.launch {
+          keyVaultRepository
+            .revokeProviderApiKey(event.providerId, event.alias)
+            .onSuccess {
+              _uiState.update {
+                it.copy(
+                  revealedKeySecretsByAlias = it.revealedKeySecretsByAlias - event.alias,
+                  vaultStatusMessage = "Revoked API key from Keystore vault.",
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(vaultStatusMessage = err.message ?: "Failed to revoke API key.")
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.TestSavedProviderKey -> {
+        val provider =
+          _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
+        _uiState.update { it.copy(testingKeyAliases = it.testingKeyAliases + event.alias) }
+        viewModelScope.launch {
+          val secret = keyVaultRepository.readSecret(event.alias).orEmpty()
+          val res =
+            if (secret.isBlank()) {
+              Result.failure(IllegalStateException("Saved key could not be read from vault."))
+            } else {
+              llmClient.testProviderKey(
+                protocol = provider.protocol,
+                baseUrl = provider.baseUrl,
+                apiKey = secret,
+                fallbackModel = provider.defaultModel,
+              )
+            }
+          val success = res.isSuccess
+          val msg = res.getOrElse { it.message ?: "Validation failed." }
+          keyVaultRepository.updateKeyTestStatus(event.providerId, event.alias, success, msg)
+          _uiState.update {
+            it.copy(
+              testingKeyAliases = it.testingKeyAliases - event.alias,
+              keyValidationMessage = msg,
+              keyValidationSuccess = success,
+            )
+          }
+        }
+      }
+
+      is MainUiEvent.TestAllProviderKeys -> {
+        val provider =
+          _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
+        val keys = provider.apiKeys
+        if (keys.isEmpty()) return
+        _uiState.update {
+          it.copy(
+            testingKeyAliases = it.testingKeyAliases + keys.map { k -> k.alias },
+            keyValidationMessage = "Testing ${keys.size} key(s) for ${provider.displayName}...",
+            keyValidationSuccess = null,
+          )
+        }
+        viewModelScope.launch {
+          val gate = Semaphore(3)
+          val results =
+            coroutineScope {
+              keys.map { entry ->
+                async {
+                  gate.withPermit {
+                    val secret = keyVaultRepository.readSecret(entry.alias).orEmpty()
+                    val res =
+                      if (secret.isBlank()) {
+                        Result.failure(IllegalStateException("Empty key in vault."))
+                      } else {
+                        llmClient.testProviderKey(
+                          protocol = provider.protocol,
+                          baseUrl = provider.baseUrl,
+                          apiKey = secret,
+                          fallbackModel = provider.defaultModel,
+                        )
+                      }
+                    val ok = res.isSuccess
+                    val msg = res.getOrElse { it.message ?: "Failed" }
+                    keyVaultRepository.updateKeyTestStatus(provider.providerId, entry.alias, ok, msg)
+                    _uiState.update { it.copy(testingKeyAliases = it.testingKeyAliases - entry.alias) }
+                    ok
+                  }
+                }
+              }.awaitAll()
+            }
+          val passedCount = results.count { it }
+          val failedCount = results.size - passedCount
+          _uiState.update {
+            it.copy(
+              keyValidationMessage =
+                "Tested ${results.size} key(s): $passedCount healthy, $failedCount failed.",
+              keyValidationSuccess = passedCount > 0 && failedCount == 0,
+            )
+          }
+        }
+      }
+
+      is MainUiEvent.SetProviderKeyRoutingMode -> {
+        viewModelScope.launch {
+          keyVaultRepository.setProviderKeyRoutingMode(event.providerId, event.mode)
+        }
+      }
+
+      is MainUiEvent.RevealProviderKey -> {
+        if (rejectLockedKeyAction()) return
+        viewModelScope.launch {
+          val secret = keyVaultRepository.readSecret(event.alias)
+          if (!secret.isNullOrBlank()) {
+            _uiState.update {
+              it.copy(revealedKeySecretsByAlias = it.revealedKeySecretsByAlias + (event.alias to secret))
+            }
+          } else {
+            _uiState.update {
+              it.copy(vaultStatusMessage = "Saved secret could not be located in Keystore vault.")
+            }
+          }
+        }
+      }
+
+      is MainUiEvent.HideProviderKey -> {
+        _uiState.update {
+          it.copy(revealedKeySecretsByAlias = it.revealedKeySecretsByAlias - event.alias)
         }
       }
 
@@ -1193,7 +1419,13 @@ class MainViewModel(
               val keyTrimmed = event.apiKey.trim()
               if (keyTrimmed.isNotEmpty()) {
                 val storeRes =
-                  keyVaultRepository.storeKey(saved.keystoreAlias, keyTrimmed.toCharArray())
+                  if (saved.apiKeys.isEmpty()) {
+                    keyVaultRepository.storeKey(saved.keystoreAlias, keyTrimmed.toCharArray())
+                  } else {
+                    keyVaultRepository
+                      .addProviderApiKey(saved.providerId, "", keyTrimmed.toCharArray())
+                      .map {}
+                  }
                 if (storeRes.isFailure) {
                   _uiState.update {
                     it.copy(
@@ -1208,6 +1440,7 @@ class MainViewModel(
               _uiState.update {
                 it.copy(
                   selectedProviderIdForConfig = saved.providerId,
+                  isProviderDetailOpen = true,
                   vaultStatusMessage =
                     "Saved custom provider '${saved.displayName}'. Tap Fetch Models to list models.",
                   keyValidationMessage = "Saved ${saved.displayName}.",
@@ -1235,6 +1468,8 @@ class MainViewModel(
               _uiState.update {
                 it.copy(
                   selectedProviderIdForConfig = "openai",
+                  isProviderDetailOpen = false,
+                  revealedKeySecretsByAlias = emptyMap(),
                   keyValidationMessage = null,
                   keyValidationSuccess = null,
                   vaultStatusMessage = "Deleted custom provider.",
@@ -1310,6 +1545,88 @@ class MainViewModel(
               )
               _uiState.update { it.copy(testingModelIds = it.testingModelIds - event.modelId) }
             }
+        }
+      }
+
+      is MainUiEvent.TestAllProviderModels -> {
+        val provider =
+          _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
+        val targets = event.modelIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (targets.isEmpty()) return
+
+        batchModelTestJob?.cancel()
+        _uiState.update {
+          it.copy(
+            isBatchTestingModels = true,
+            testingModelIds = it.testingModelIds + targets,
+          )
+        }
+        batchModelTestJob =
+          viewModelScope.launch {
+            try {
+              val gate = Semaphore(3)
+              val outcomes =
+                coroutineScope {
+                  targets.map { modelId ->
+                    async {
+                      gate.withPermit {
+                        keyVaultRepository.updateModelTestStatus(
+                          providerId = provider.providerId,
+                          modelId = modelId,
+                          status = ModelTestStatus.TESTING,
+                          message = "Pinging...",
+                        )
+                        val res = llmClient.testSingleModel(provider, modelId)
+                        res
+                          .onSuccess { summary ->
+                            keyVaultRepository.updateModelTestStatus(
+                              providerId = provider.providerId,
+                              modelId = modelId,
+                              status = ModelTestStatus.PASSED,
+                              message = summary,
+                            )
+                          }
+                          .onFailure { err ->
+                            keyVaultRepository.updateModelTestStatus(
+                              providerId = provider.providerId,
+                              modelId = modelId,
+                              status = ModelTestStatus.FAILED,
+                              message = err.message ?: "Ping failed",
+                            )
+                          }
+                        _uiState.update { it.copy(testingModelIds = it.testingModelIds - modelId) }
+                        res.isSuccess
+                      }
+                    }
+                  }.awaitAll()
+                }
+              val passed = outcomes.count { it }
+              val failed = outcomes.size - passed
+              _uiState.update {
+                it.copy(
+                  vaultStatusMessage =
+                    "Tested ${outcomes.size} model(s) on ${provider.displayName}: $passed working, $failed failed.",
+                )
+              }
+            } finally {
+              _uiState.update {
+                it.copy(
+                  isBatchTestingModels = false,
+                  testingModelIds = it.testingModelIds - targets.toSet(),
+                )
+              }
+            }
+          }
+      }
+
+      is MainUiEvent.StopBatchModelTesting -> {
+        batchModelTestJob?.cancel()
+        batchModelTestJob = null
+        _uiState.update {
+          it.copy(
+            isBatchTestingModels = false,
+            testingModelIds = emptySet(),
+          )
         }
       }
 
@@ -1626,7 +1943,13 @@ class MainViewModel(
       }
 
       is MainUiEvent.SetVaultUnlocked -> {
-        _uiState.update { it.copy(isVaultUnlocked = event.unlocked) }
+        _uiState.update {
+          it.copy(
+            isVaultUnlocked = event.unlocked,
+            revealedKeySecretsByAlias =
+              if (event.unlocked) it.revealedKeySecretsByAlias else emptyMap(),
+          )
+        }
         keyVaultRepository.setVaultUnlocked(event.unlocked)
       }
 
@@ -1841,6 +2164,8 @@ class MainViewModel(
           it.copy(
             isSettingsOpen = true,
             activeSettingsSection = event.section,
+            isProviderDetailOpen = false,
+            revealedKeySecretsByAlias = emptyMap(),
           )
         }
         if (event.section == SettingsSection.SANDBOX || event.section == null) {
@@ -1849,16 +2174,27 @@ class MainViewModel(
       }
 
       is MainUiEvent.CloseSettings -> {
+        batchModelTestJob?.cancel()
         _uiState.update {
           it.copy(
             isSettingsOpen = false,
             activeSettingsSection = null,
+            isProviderDetailOpen = false,
+            revealedKeySecretsByAlias = emptyMap(),
+            isBatchTestingModels = false,
+            testingModelIds = emptySet(),
           )
         }
       }
 
       is MainUiEvent.SelectSettingsSection -> {
-        _uiState.update { it.copy(activeSettingsSection = event.section) }
+        _uiState.update {
+          it.copy(
+            activeSettingsSection = event.section,
+            isProviderDetailOpen = false,
+            revealedKeySecretsByAlias = emptyMap(),
+          )
+        }
         if (event.section == SettingsSection.SANDBOX) {
           viewModelScope.launch { refreshSandboxUsageInternal(fetchRemote = false) }
         }
@@ -2098,10 +2434,13 @@ class MainViewModel(
             activeTab = WorkspaceTab.AGENT,
           )
         }
-        val project = _uiState.value.activeProject
+        val state = _uiState.value
         orchestrator.startTask(
-          project,
-          "Debug and fix this error observed in Live Preview:\n${event.errorSummary}",
+          project = state.activeProject,
+          userPrompt = "Debug and fix this error observed in Live Preview:\n${event.errorSummary}",
+          mode = state.agentMode,
+          effort = state.agentEffort,
+          thinkingEnabled = state.isThinkingEnabled,
         )
       }
 
@@ -2395,6 +2734,183 @@ class MainViewModel(
       is MainUiEvent.ClearPendingExternalPreview -> {
         _uiState.update { it.copy(pendingExternalPreviewUrl = null) }
       }
+
+      is MainUiEvent.OpenIdeFile -> {
+        val projectId = _uiState.value.activeProject.id
+        _uiState.update { it.copy(activeTab = WorkspaceTab.IDE) }
+        viewModelScope.launch {
+          openFileIntoEditorInternal(projectId = projectId, relativePath = event.relativePath)
+        }
+      }
+
+      is MainUiEvent.BrowserNavigate -> {
+        when (val validated = BrowserUrlValidator.normalizeAddressBarInput(event.rawUrlOrQuery)) {
+          is ValidatedBrowserTarget.Allowed -> {
+            _uiState.update { state ->
+              state.copy(
+                browserState =
+                  state.browserState.copy(
+                    currentUrl = validated.url,
+                    pendingUrlInput = validated.url,
+                    showBookmarksHome = false,
+                    navigationError = null,
+                    securityWarning = null,
+                    reloadToken = state.browserState.reloadToken + 1L,
+                  )
+              )
+            }
+          }
+          is ValidatedBrowserTarget.Blocked -> {
+            _uiState.update { state ->
+              state.copy(
+                browserState =
+                  state.browserState.copy(
+                    securityWarning = validated.reason,
+                  )
+              )
+            }
+          }
+        }
+      }
+
+      is MainUiEvent.BrowserReload -> {
+        _uiState.update { state ->
+          state.copy(
+            browserState =
+              state.browserState.copy(
+                showBookmarksHome = false,
+                navigationError = null,
+                reloadToken = state.browserState.reloadToken + 1L,
+              )
+          )
+        }
+      }
+
+      is MainUiEvent.BrowserSetDesktopMode -> {
+        _uiState.update { state ->
+          state.copy(
+            browserState =
+              state.browserState.copy(
+                isDesktopMode = event.enabled,
+                reloadToken = state.browserState.reloadToken + 1L,
+              )
+          )
+        }
+      }
+
+      is MainUiEvent.BrowserSetShowHome -> {
+        _uiState.update { state ->
+          state.copy(
+            browserState = state.browserState.copy(showBookmarksHome = event.show)
+          )
+        }
+      }
+
+      is MainUiEvent.BrowserUpdateNavigationMeta -> {
+        _uiState.update { state ->
+          state.copy(
+            browserState =
+              state.browserState.copy(
+                currentUrl = event.currentUrl.ifBlank { state.browserState.currentUrl },
+                pendingUrlInput = event.currentUrl.ifBlank { state.browserState.pendingUrlInput },
+                pageTitle = event.pageTitle.ifBlank { state.browserState.pageTitle },
+                isLoading = event.isLoading,
+                progress = event.progress.coerceIn(0, 100),
+                canGoBack = event.canGoBack,
+                canGoForward = event.canGoForward,
+                navigationError = event.navigationError,
+              )
+          )
+        }
+      }
+
+      is MainUiEvent.BrowserSecurityWarning -> {
+        _uiState.update { state ->
+          state.copy(
+            browserState = state.browserState.copy(securityWarning = event.message)
+          )
+        }
+      }
+
+      is MainUiEvent.SelectNote -> {
+        _uiState.update { it.copy(selectedNoteId = event.noteId) }
+      }
+
+      is MainUiEvent.CreateWorkspaceNote -> {
+        val now = System.currentTimeMillis()
+        val note =
+          WorkspaceNote(
+            id = "note-${java.util.UUID.randomUUID().toString().take(8)}",
+            projectId = _uiState.value.activeProject.id,
+            title = event.title.trim().ifEmpty { "Untitled Note" },
+            topic = event.topic.trim().ifEmpty { "General" },
+            content = "",
+            isReadOnly = false,
+            isPinned = false,
+            stylePreset = NoteStylePreset.STANDARD,
+            createdAtMs = now,
+            updatedAtMs = now,
+          )
+        _uiState.update { state ->
+          state.copy(
+            notes = listOf(note) + state.notes,
+            selectedNoteId = note.id,
+          )
+        }
+        viewModelScope.launch { workspaceRepository.upsertNote(note) }
+      }
+
+      is MainUiEvent.SaveWorkspaceNote -> {
+        val existing = _uiState.value.notes.firstOrNull { it.id == event.note.id }
+        if (existing != null && existing.isReadOnly && event.note.isReadOnly) {
+          // Enforce read-only lock when caller hasn't unlocked the note
+          val onlyPinChanged = existing.copy(isPinned = event.note.isPinned) == event.note
+          if (!onlyPinChanged) return
+        }
+        val updated = event.note.copy(updatedAtMs = System.currentTimeMillis())
+        _uiState.update { state ->
+          val nextList =
+            if (state.notes.any { it.id == updated.id }) {
+              state.notes.map { if (it.id == updated.id) updated else it }
+            } else {
+              listOf(updated) + state.notes
+            }.sortedWith(compareByDescending<WorkspaceNote> { it.isPinned }.thenByDescending { it.updatedAtMs })
+          state.copy(notes = nextList, selectedNoteId = updated.id)
+        }
+        viewModelScope.launch { workspaceRepository.upsertNote(updated) }
+      }
+
+      is MainUiEvent.ToggleNoteReadOnly -> {
+        val target = _uiState.value.notes.firstOrNull { it.id == event.noteId } ?: return
+        val toggled = target.copy(isReadOnly = !target.isReadOnly, updatedAtMs = System.currentTimeMillis())
+        _uiState.update { state ->
+          state.copy(notes = state.notes.map { if (it.id == toggled.id) toggled else it })
+        }
+        viewModelScope.launch { workspaceRepository.upsertNote(toggled) }
+      }
+
+      is MainUiEvent.ToggleNotePinned -> {
+        val target = _uiState.value.notes.firstOrNull { it.id == event.noteId } ?: return
+        val toggled = target.copy(isPinned = !target.isPinned, updatedAtMs = System.currentTimeMillis())
+        _uiState.update { state ->
+          val next =
+            state.notes
+              .map { if (it.id == toggled.id) toggled else it }
+              .sortedWith(compareByDescending<WorkspaceNote> { it.isPinned }.thenByDescending { it.updatedAtMs })
+          state.copy(notes = next)
+        }
+        viewModelScope.launch { workspaceRepository.upsertNote(toggled) }
+      }
+
+      is MainUiEvent.DeleteWorkspaceNote -> {
+        _uiState.update { state ->
+          val remaining = state.notes.filterNot { it.id == event.noteId }
+          val nextSelection =
+            if (state.selectedNoteId == event.noteId) null else state.selectedNoteId
+          state.copy(notes = remaining, selectedNoteId = nextSelection)
+        }
+        viewModelScope.launch { workspaceRepository.deleteNote(event.noteId) }
+      }
     }
   }
 
@@ -2565,6 +3081,69 @@ class MainViewModel(
     }
   }
 
+  private suspend fun openFileIntoEditorInternal(projectId: String, relativePath: String) {
+    val cleanPath = normalizeRelativeDir(relativePath)
+    if (cleanPath.isEmpty()) return
+    fileRepository
+      .readFile(projectId, cleanPath)
+      .onSuccess { content ->
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+          val updatedRecent =
+            (listOf(RecentEditorFile(projectId = projectId, path = cleanPath, openedAtMs = now)) +
+              state.recentIdeFiles.filterNot { it.path == cleanPath }).take(5)
+          state.copy(
+            selectedFilePreview =
+              WorkspaceFilePreview(
+                path = cleanPath,
+                content = content,
+                byteCount = content.length,
+              ),
+            recentIdeFiles = updatedRecent,
+            fileActionError = null,
+          )
+        }
+        workspaceRepository.recordRecentEditorFile(projectId, cleanPath, now)
+      }
+      .onFailure { error ->
+        _uiState.update { it.copy(fileActionError = error.message) }
+      }
+  }
+
+  private suspend fun openMostRecentIdeFileIfNeeded() {
+    val state = _uiState.value
+    val projectId = state.activeProject.id
+    val currentOpen = state.selectedFilePreview
+    val recentList =
+      state.recentIdeFiles.ifEmpty { workspaceRepository.getRecentEditorFilesOnce(projectId) }
+    if (currentOpen != null) {
+      // Ensure currently open file is reflected in the recent 5 MRU list
+      workspaceRepository.recordRecentEditorFile(projectId, currentOpen.path)
+      return
+    }
+    for (candidate in recentList) {
+      val readRes = fileRepository.readFile(projectId, candidate.path)
+      if (readRes.isSuccess) {
+        val content = readRes.getOrThrow()
+        _uiState.update { cur ->
+          cur.copy(
+            selectedFilePreview =
+              WorkspaceFilePreview(
+                path = candidate.path,
+                content = content,
+                byteCount = content.length,
+              ),
+            recentIdeFiles = recentList.take(5),
+            fileActionError = null,
+          )
+        }
+        return
+      } else {
+        workspaceRepository.removeRecentEditorFile(projectId, candidate.path)
+      }
+    }
+  }
+
   private fun saveFileInternal(relativePath: String, content: String) {
     val projectId = _uiState.value.activeProject.id
     val normalizedPath = normalizeRelativeDir(relativePath)
@@ -2575,10 +3154,15 @@ class MainViewModel(
           val parentDir =
             if ('/' in normalizedPath) normalizedPath.substringBeforeLast('/') else ""
           val ancestorDirs = collectAncestorDirs(parentDir)
-          _uiState.update {
-            it.copy(
+          val now = System.currentTimeMillis()
+          _uiState.update { state ->
+            val updatedRecent =
+              (listOf(RecentEditorFile(projectId = projectId, path = normalizedPath, openedAtMs = now)) +
+                state.recentIdeFiles.filterNot { it.path == normalizedPath }).take(5)
+            state.copy(
               fileActionError = null,
-              explicitFolders = it.explicitFolders + ancestorDirs,
+              explicitFolders = state.explicitFolders + ancestorDirs,
+              recentIdeFiles = updatedRecent,
               selectedFilePreview =
                 WorkspaceFilePreview(
                   path = normalizedPath,
@@ -2587,6 +3171,7 @@ class MainViewModel(
                 ),
             )
           }
+          workspaceRepository.recordRecentEditorFile(projectId, normalizedPath, now)
           refreshGitStatusInternal(projectId)
           livePreviewManager.onWorkspaceFilesChangedAsync(
             _uiState.value.activeProject,

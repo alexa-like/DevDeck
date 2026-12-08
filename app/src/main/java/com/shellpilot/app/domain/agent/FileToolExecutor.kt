@@ -15,12 +15,15 @@ internal object JsonUtils {
   fun escape(value: String): String =
     buildString(value.length + 8) {
       for (ch in value) {
-        when (ch) {
-          '\\' -> append("\\\\")
-          '"' -> append("\\\"")
-          '\n' -> append("\\n")
-          '\r' -> append("\\r")
-          '\t' -> append("\\t")
+        when {
+          ch == '\\' -> append("\\\\")
+          ch == '"' -> append("\\\"")
+          ch == '\n' -> append("\\n")
+          ch == '\r' -> append("\\r")
+          ch == '\t' -> append("\\t")
+          ch == '\b' -> append("\\b")
+          ch == '\u000C' -> append("\\f")
+          ch < ' ' -> append(String.format(Locale.US, "\\u%04x", ch.code))
           else -> append(ch)
         }
       }

@@ -35,16 +35,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
+import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.DrawerValue
@@ -98,9 +104,12 @@ import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.SettingsSection
 import com.shellpilot.app.domain.model.WorkspaceTab
 import com.shellpilot.app.presentation.shell.components.AgentWorkspacePane
+import com.shellpilot.app.presentation.shell.components.BrowserPane
 import com.shellpilot.app.presentation.shell.components.DiffApprovalSheet
 import com.shellpilot.app.presentation.shell.components.ChatInputSandboxSelector
 import com.shellpilot.app.presentation.shell.components.FileEditorScreen
+import com.shellpilot.app.presentation.shell.components.IdeWorkspacePane
+import com.shellpilot.app.presentation.shell.components.NotesPane
 import com.shellpilot.app.presentation.shell.components.ThemesScreen
 import com.shellpilot.app.ui.theme.findThemeById
 import com.shellpilot.app.presentation.shell.components.FileExplorerPane
@@ -260,6 +269,8 @@ fun MainScreen(
     } else if (uiState.activeTab == WorkspaceTab.FILES && uiState.selectedFilePreview != null) {
       FileEditorScreen(
         preview = uiState.selectedFilePreview,
+        recentFiles = uiState.recentIdeFiles,
+        onSelectRecentFile = { path -> onEvent(MainUiEvent.OpenIdeFile(path)) },
         onBack = { onEvent(MainUiEvent.CloseFilePreview) },
         onSaveFile = { path, content -> onEvent(MainUiEvent.SaveWorkspaceFile(path, content)) },
         onRenameFile = { oldPath, newPath ->
@@ -273,6 +284,10 @@ fun MainScreen(
         val density = LocalDensity.current
         val containerWidthPx = with(density) { maxWidth.toPx() }
         val containerHeightPx = with(density) { maxHeight.toPx() }
+        val usesStandaloneHeader =
+          uiState.activeTab == WorkspaceTab.IDE ||
+            uiState.activeTab == WorkspaceTab.BROWSER ||
+            uiState.activeTab == WorkspaceTab.NOTES
 
         Scaffold(
           modifier = Modifier.fillMaxSize(),
@@ -280,21 +295,20 @@ fun MainScreen(
           contentColor = MaterialTheme.colorScheme.onBackground,
           contentWindowInsets = WindowInsets(0, 0, 0, 0),
           topBar = {
-            ShellTopBar(
-              uiState = uiState,
-              onOpenDrawer = { scope.launch { drawerState.open() } },
-              onStartNewChat = { onEvent(MainUiEvent.StartNewChat) },
-              onOpenMarketSheet = { onEvent(MainUiEvent.SetMarketSheetOpen(true)) },
-              onOpenPendingApproval = openFirstPendingApproval,
-              onSelectSandboxProvider = { id -> onEvent(MainUiEvent.ActivateSandboxProvider(id)) },
-              onOpenSandboxSettings = {
-                onEvent(MainUiEvent.OpenSettings(SettingsSection.SANDBOX))
-              },
-              onNavigateFilesUp = { onEvent(MainUiEvent.NavigateDirectoryUp) },
-              onNavigateFilesDir = { path -> onEvent(MainUiEvent.SetCurrentDirectory(path)) },
-              onOpenCreateFileDialog = { isCreateFileDialogOpen = true },
-              onOpenCreateDirDialog = { isCreateDirDialogOpen = true },
-            )
+            if (!usesStandaloneHeader) {
+              ShellTopBar(
+                uiState = uiState,
+                onOpenDrawer = { scope.launch { drawerState.open() } },
+                onOpenProjectSwitcher = { onEvent(MainUiEvent.SetProjectSwitcherOpen(true)) },
+                onStartNewChat = { onEvent(MainUiEvent.StartNewChat) },
+                onOpenMarketSheet = { onEvent(MainUiEvent.SetMarketSheetOpen(true)) },
+                onOpenPendingApproval = openFirstPendingApproval,
+                onNavigateFilesUp = { onEvent(MainUiEvent.NavigateDirectoryUp) },
+                onNavigateFilesDir = { path -> onEvent(MainUiEvent.SetCurrentDirectory(path)) },
+                onOpenCreateFileDialog = { isCreateFileDialogOpen = true },
+                onOpenCreateDirDialog = { isCreateDirDialogOpen = true },
+              )
+            }
           },
         ) { innerPadding ->
           Row(
@@ -384,6 +398,27 @@ fun MainScreen(
                         onToggleApprovalMode = { allowAll ->
                           onEvent(MainUiEvent.SetSessionAutoAllow(allowAll))
                         },
+                        onSelectPermissionPolicy = { policy ->
+                          when (policy) {
+                            com.shellpilot.app.domain.model.AgentPermissionPolicy.ALWAYS_ASK -> {
+                              if (uiState.isSessionAutoAllowEnabled) {
+                                onEvent(MainUiEvent.SetSessionAutoAllow(false))
+                              }
+                              if (uiState.isAlwaysAllowEnabled) {
+                                onEvent(MainUiEvent.SetAlwaysAllow(false))
+                              }
+                            }
+                            com.shellpilot.app.domain.model.AgentPermissionPolicy.ALLOW_SESSION -> {
+                              if (uiState.isAlwaysAllowEnabled) {
+                                onEvent(MainUiEvent.SetAlwaysAllow(false))
+                              }
+                              onEvent(MainUiEvent.SetSessionAutoAllow(true))
+                            }
+                            com.shellpilot.app.domain.model.AgentPermissionPolicy.ALWAYS_ALLOW -> {
+                              onEvent(MainUiEvent.SetAlwaysAllow(true))
+                            }
+                          }
+                        },
                         pendingExternalPreviewUrl = uiState.pendingExternalPreviewUrl,
                         onClearPendingExternalPreview = {
                           onEvent(MainUiEvent.ClearPendingExternalPreview)
@@ -391,6 +426,9 @@ fun MainScreen(
                         onRegenerateReply = { msgId ->
                           onEvent(MainUiEvent.RegenerateAgentReply(msgId))
                         },
+                        projectName = uiState.activeProject.name,
+                        projectBranch = uiState.activeProject.branch,
+                        userName = uiState.accountProfile?.username?.takeIf { it.isNotBlank() } ?: "Alex",
                       )
 
                     WorkspaceTab.FILES ->
@@ -439,6 +477,80 @@ fun MainScreen(
                         onTogglePtySession = { onEvent(MainUiEvent.TogglePtySession) },
                         onSendInterrupt = { onEvent(MainUiEvent.SendTerminalInterrupt) },
                         prootEnvironment = uiState.prootEnvironment,
+                      )
+
+                    WorkspaceTab.IDE ->
+                      IdeWorkspacePane(
+                        project = uiState.activeProject,
+                        selectedPreview = uiState.selectedFilePreview,
+                        recentFiles = uiState.recentIdeFiles,
+                        workspaceNodes = uiState.fileNodes,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onSelectFilePath = { path -> onEvent(MainUiEvent.OpenIdeFile(path)) },
+                        onCloseFilePreview = { onEvent(MainUiEvent.CloseFilePreview) },
+                        onOpenFilesExplorer = { onEvent(MainUiEvent.SelectTab(WorkspaceTab.FILES)) },
+                        onCreateFile = { path, content ->
+                          onEvent(MainUiEvent.CreateWorkspaceFile(path, content))
+                        },
+                        onSaveFile = { path, content ->
+                          onEvent(MainUiEvent.SaveWorkspaceFile(path, content))
+                        },
+                        onRenameFile = { oldPath, newPath ->
+                          onEvent(MainUiEvent.RenameWorkspaceFile(oldPath, newPath))
+                        },
+                        onDeleteFile = { path -> onEvent(MainUiEvent.DeleteWorkspaceFile(path)) },
+                      )
+
+                    WorkspaceTab.BROWSER ->
+                      BrowserPane(
+                        browserState = uiState.browserState,
+                        activePreviewUrl = uiState.livePreviewState.fullPreviewUrl.takeIf { it.isNotBlank() },
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onNavigate = { urlOrQuery -> onEvent(MainUiEvent.BrowserNavigate(urlOrQuery)) },
+                        onReload = { onEvent(MainUiEvent.BrowserReload) },
+                        onToggleDesktopMode = { enabled ->
+                          onEvent(MainUiEvent.BrowserSetDesktopMode(enabled))
+                        },
+                        onToggleBookmarksHome = { show ->
+                          onEvent(MainUiEvent.BrowserSetShowHome(show))
+                        },
+                        onNavigationMetaChanged = { currentUrl, pageTitle, isLoading, progress, canGoBack, canGoForward, navErr ->
+                          onEvent(
+                            MainUiEvent.BrowserUpdateNavigationMeta(
+                              currentUrl = currentUrl,
+                              pageTitle = pageTitle,
+                              isLoading = isLoading,
+                              progress = progress,
+                              canGoBack = canGoBack,
+                              canGoForward = canGoForward,
+                              navigationError = navErr,
+                            )
+                          )
+                        },
+                        onSecurityWarning = { warning ->
+                          onEvent(MainUiEvent.BrowserSecurityWarning(warning))
+                        },
+                      )
+
+                    WorkspaceTab.NOTES ->
+                      NotesPane(
+                        notes = uiState.notes,
+                        selectedNoteId = uiState.selectedNoteId,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onSelectNote = { noteId -> onEvent(MainUiEvent.SelectNote(noteId)) },
+                        onCreateNote = { title, topic ->
+                          onEvent(MainUiEvent.CreateWorkspaceNote(title, topic))
+                        },
+                        onSaveNote = { updated -> onEvent(MainUiEvent.SaveWorkspaceNote(updated)) },
+                        onToggleReadOnly = { noteId ->
+                          onEvent(MainUiEvent.ToggleNoteReadOnly(noteId))
+                        },
+                        onTogglePinned = { noteId ->
+                          onEvent(MainUiEvent.ToggleNotePinned(noteId))
+                        },
+                        onDeleteNote = { noteId ->
+                          onEvent(MainUiEvent.DeleteWorkspaceNote(noteId))
+                        },
                       )
                   }
                 }
@@ -591,30 +703,16 @@ fun MainScreen(
 private fun ShellTopBar(
   uiState: MainUiState,
   onOpenDrawer: () -> Unit,
+  onOpenProjectSwitcher: () -> Unit,
   onStartNewChat: () -> Unit,
   onOpenMarketSheet: () -> Unit,
   onOpenPendingApproval: () -> Unit,
-  onSelectSandboxProvider: (String) -> Unit,
-  onOpenSandboxSettings: () -> Unit,
   onNavigateFilesUp: () -> Unit,
   onNavigateFilesDir: (String) -> Unit,
   onOpenCreateFileDialog: () -> Unit,
   onOpenCreateDirDialog: () -> Unit,
 ) {
   val activeTheme = ShellTheme.appTheme
-  val dynamicChatTitle =
-    remember(uiState.messages, uiState.activeTab, uiState.activeProject.name) {
-      if (uiState.activeTab == WorkspaceTab.TERMINAL) {
-        "${uiState.activeProject.name} · Terminal"
-      } else {
-        val firstUserPrompt = uiState.messages.firstOrNull { !it.isAgent }?.body?.trim()
-        if (!firstUserPrompt.isNullOrBlank()) {
-          firstUserPrompt.replace('\n', ' ')
-        } else {
-          "New Chat"
-        }
-      }
-    }
 
   Surface(
     color = activeTheme.surfaceSolid.copy(alpha = 0.88f),
@@ -678,15 +776,34 @@ private fun ShellTopBar(
               )
             }
 
-            Text(
-              text = dynamicChatTitle,
-              style = MaterialTheme.typography.titleSmall,
-              fontWeight = FontWeight.SemiBold,
-              color = activeTheme.textPrimary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f, fill = false).testTag("top_bar_chat_title"),
-            )
+            Surface(
+              onClick = onOpenProjectSwitcher,
+              shape = RoundedCornerShape(8.dp),
+              color = Color.Transparent,
+              modifier = Modifier.testTag("top_bar_project_switcher_button"),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+              ) {
+                Text(
+                  text = uiState.activeProject.name,
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = activeTheme.textPrimary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.testTag("top_bar_chat_title"),
+                )
+                Icon(
+                  imageVector = Icons.Outlined.KeyboardArrowDown,
+                  contentDescription = stringResource(R.string.cd_switch_project),
+                  tint = activeTheme.textSecondary,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
           }
 
           Row(
@@ -712,13 +829,6 @@ private fun ShellTopBar(
                   modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                 )
               }
-            } else if (uiState.sandboxProviders.isNotEmpty()) {
-              ChatInputSandboxSelector(
-                sandboxProviders = uiState.sandboxProviders,
-                activeSandboxProviderId = uiState.activeSandboxProviderId,
-                onSelectSandbox = onSelectSandboxProvider,
-                onOpenManageSandboxes = onOpenSandboxSettings,
-              )
             }
 
             IconButton(
@@ -912,10 +1022,16 @@ private fun ShellNavigationRail(
       val selected = tab == activeTab
       val icon =
         when (tab) {
-          WorkspaceTab.AGENT -> if (selected) Icons.Filled.Code else Icons.Outlined.Code
+          WorkspaceTab.AGENT ->
+            if (selected) Icons.Filled.ChatBubble else Icons.AutoMirrored.Outlined.Chat
           WorkspaceTab.FILES -> if (selected) Icons.Filled.Folder else Icons.Outlined.Folder
           WorkspaceTab.TERMINAL ->
             if (selected) Icons.Filled.Terminal else Icons.Outlined.Terminal
+          WorkspaceTab.IDE -> if (selected) Icons.Filled.Code else Icons.Outlined.Code
+          WorkspaceTab.BROWSER ->
+            if (selected) Icons.Filled.Language else Icons.Outlined.Language
+          WorkspaceTab.NOTES ->
+            if (selected) Icons.Filled.Description else Icons.Outlined.Description
         }
       NavigationRailItem(
         selected = selected,

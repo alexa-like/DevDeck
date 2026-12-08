@@ -383,13 +383,7 @@ class SandboxProviderManagementTest {
       }
     }
 
-    composeRule.onNodeWithTag("chat_sandbox_selector_button").assertIsDisplayed().performClick()
-    composeRule.onNodeWithTag("chat_sandbox_dropdown").assertIsDisplayed()
-    // Unconfigured Daytona should not clutter ready options
-    assertEquals(0, composeRule.onAllNodesWithTag("sandbox_select_option_daytona").fetchSemanticsNodes().size)
-    // Configured E2B should be selectable
-    composeRule.onNodeWithTag("sandbox_select_option_e2b").performClick()
-    assertEquals("e2b", activeSandboxId)
-    composeRule.onNodeWithTag("chat_sandbox_selector_button").assertTextContains("E2B", substring = true)
+    composeRule.onNodeWithTag("chat_sandbox_selector_button").assertDoesNotExist()
+    composeRule.onNodeWithTag("top_bar_chat_title").assertIsDisplayed()
   }
 }

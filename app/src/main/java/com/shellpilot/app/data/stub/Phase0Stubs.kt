@@ -9,6 +9,8 @@ import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.PRECONFIGURED_PROVIDERS
 import com.shellpilot.app.domain.model.PRECONFIGURED_SANDBOX_PROVIDERS
 import com.shellpilot.app.domain.model.ProjectContext
+import com.shellpilot.app.domain.model.ProviderApiKeyEntry
+import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.ProviderKeySlot
 import com.shellpilot.app.domain.model.ProviderModelInfo
 import com.shellpilot.app.domain.model.SavedProviderConfig
@@ -139,6 +141,30 @@ class Phase0KeyVaultStub : KeyVaultRepository {
 
   override suspend fun revokeKey(alias: String): Result<Unit> =
     Result.failure(UnsupportedOperationException("Use SecureKeyVault"))
+
+  override suspend fun addProviderApiKey(
+    providerId: String,
+    label: String,
+    secretChars: CharArray,
+  ): Result<ProviderApiKeyEntry> {
+    secretChars.fill('\u0000')
+    return Result.failure(UnsupportedOperationException("Use SecureKeyVault"))
+  }
+
+  override suspend fun revokeProviderApiKey(providerId: String, alias: String): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Use SecureKeyVault"))
+
+  override suspend fun setProviderKeyRoutingMode(
+    providerId: String,
+    mode: ProviderKeyRoutingMode,
+  ): Result<Unit> = Result.success(Unit)
+
+  override suspend fun updateKeyTestStatus(
+    providerId: String,
+    alias: String,
+    success: Boolean,
+    message: String?,
+  ): Result<Unit> = Result.success(Unit)
 
   override suspend fun readSecret(alias: String): String? = null
 

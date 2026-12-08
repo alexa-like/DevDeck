@@ -4,6 +4,9 @@ enum class WorkspaceTab(val label: String) {
   AGENT("Agent"),
   FILES("Files"),
   TERMINAL("Terminal"),
+  IDE("IDE"),
+  BROWSER("Browser"),
+  NOTES("Notes"),
 }
 
 enum class SettingsSection(
@@ -121,6 +124,13 @@ enum class AgentEffort(val label: String) {
   LOW("Low"),
   MEDIUM("Medium"),
   HIGH("High"),
+  EXTRA_HIGH("Extra High"),
+}
+
+enum class AgentPermissionPolicy(val label: String) {
+  ALWAYS_ASK("Always ask"),
+  ALLOW_SESSION("Allow this session"),
+  ALWAYS_ALLOW("Always allow"),
 }
 
 data class AgentMessage(
@@ -319,3 +329,97 @@ data class ProviderKeySlot(
   val isConfigured: Boolean,
   val maskedPreview: String? = null,
 )
+
+data class RecentEditorFile(
+  val projectId: String,
+  val path: String,
+  val openedAtMs: Long,
+) {
+  val fileName: String
+    get() = path.substringAfterLast('/')
+}
+
+enum class NoteStylePreset(val label: String) {
+  STANDARD("Standard"),
+  MONOSPACE("Monospace"),
+  EDITORIAL("Editorial"),
+  COMPACT("Compact"),
+}
+
+data class WorkspaceNote(
+  val id: String,
+  val projectId: String,
+  val title: String,
+  val topic: String = "General",
+  val content: String = "",
+  val isReadOnly: Boolean = false,
+  val isPinned: Boolean = false,
+  val stylePreset: NoteStylePreset = NoteStylePreset.STANDARD,
+  val createdAtMs: Long,
+  val updatedAtMs: Long,
+)
+
+data class BrowserBookmark(
+  val id: String,
+  val title: String,
+  val url: String,
+  val subtitle: String,
+)
+
+data class BrowserState(
+  val currentUrl: String = DEFAULT_BROWSER_URL,
+  val pendingUrlInput: String = DEFAULT_BROWSER_URL,
+  val pageTitle: String = "Google AI Studio",
+  val isLoading: Boolean = false,
+  val progress: Int = 0,
+  val canGoBack: Boolean = false,
+  val canGoForward: Boolean = false,
+  val isDesktopMode: Boolean = false,
+  val reloadToken: Long = 0L,
+  val navigationError: String? = null,
+  val securityWarning: String? = null,
+  val showBookmarksHome: Boolean = false,
+  val bookmarks: List<BrowserBookmark> = DEFAULT_BROWSER_BOOKMARKS,
+) {
+  companion object {
+    const val DEFAULT_BROWSER_URL = "https://aistudio.google.com"
+    val DEFAULT_BROWSER_BOOKMARKS = listOf(
+      BrowserBookmark(
+        id = "aistudio",
+        title = "Google AI Studio",
+        url = "https://aistudio.google.com",
+        subtitle = "Gemini & AI Studio Workspace",
+      ),
+      BrowserBookmark(
+        id = "github",
+        title = "GitHub",
+        url = "https://github.com",
+        subtitle = "Repositories, PRs & Sign-in",
+      ),
+      BrowserBookmark(
+        id = "fastapi",
+        title = "FastAPI",
+        url = "https://fastapi.tiangolo.com",
+        subtitle = "Python web API documentation",
+      ),
+      BrowserBookmark(
+        id = "localhost_3000",
+        title = "Localhost :3000",
+        url = "http://localhost:3000",
+        subtitle = "Local web frontend server",
+      ),
+      BrowserBookmark(
+        id = "localhost_8000",
+        title = "Localhost :8000",
+        url = "http://localhost:8000",
+        subtitle = "Local FastAPI / Python server",
+      ),
+      BrowserBookmark(
+        id = "google",
+        title = "Google",
+        url = "https://www.google.com",
+        subtitle = "Web search",
+      ),
+    )
+  }
+}

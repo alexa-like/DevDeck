@@ -1,8 +1,10 @@
 package com.shellpilot.app.domain.agent
 
 import com.shellpilot.app.domain.diff.UnifiedDiffGenerator
+import com.shellpilot.app.domain.model.AgentEffort
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
+import com.shellpilot.app.domain.model.AgentMode
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.GitSyncAction
@@ -199,7 +201,7 @@ class AgentOrchestrator(
     val turnStartMs = System.currentTimeMillis()
     if (llmClient != null) {
       if (llmClient.isConfigured()) {
-        runLiveLlmLoop(project, turnStartMs, thinkingEnabled)
+        runLiveLlmLoop(project, mode, effort, turnStartMs, thinkingEnabled)
       } else {
         val msg =
           "No API key is bound for the active LLM provider. Open the Keys tab to bind a Gemini, Anthropic, or OpenAI key before running tasks."
@@ -277,6 +279,32 @@ class AgentOrchestrator(
     val currentContent = fileRepository.readFile(project.id, targetFilePath).getOrElse { "" }
     _loopState.value = AgentLoopState.Observing(readTool.toolName, readResult.summary)
     pauseCheckpoint()
+
+    if (mode == AgentMode.PLAN) {
+      val planSummary =
+        "Plan mode active (read-only): inspected ${project.name} and $targetFilePath. Switch to Build mode to apply code changes or run shell commands."
+      val (tokens, ctxPct, latency) = estimateStats(_messages.value, planSummary, turnStartMs)
+      val planReasoning =
+        if (thinkingEnabled) {
+          "Scanned workspace tree, inspected $targetFilePath (${effort.label} effort), and withheld mutating code/command execution in Plan mode."
+        } else {
+          null
+        }
+      _loopState.value = AgentLoopState.Completed(planSummary, executedCount)
+      appendMessage(
+        AgentMessage(
+          id = nextId("done"),
+          isAgent = true,
+          timestamp = "DONE",
+          body = planSummary,
+          reasoning = planReasoning,
+          totalTokens = tokens,
+          contextPercent = ctxPct,
+          latencyMs = latency,
+        )
+      )
+      return
+    }
 
     // Step 3: Plan mutating/command chain & handle self-debugging on non-zero exit codes
     step++
@@ -388,6 +416,8 @@ class AgentOrchestrator(
 
   private suspend fun runLiveLlmLoop(
     project: ProjectContext,
+    mode: AgentMode = AgentMode.BUILD,
+    effort: AgentEffort = AgentEffort.MEDIUM,
     turnStartMs: Long = System.currentTimeMillis(),
     thinkingEnabled: Boolean = true,
   ) {
@@ -420,6 +450,8 @@ class AgentOrchestrator(
             project = project,
             conversation = _messages.value,
             workspaceFiles = workspaceFiles,
+            mode = mode,
+            effort = effort,
             onTokenDelta = { delta ->
               if (delta.isEmpty()) return@planNextTurn
               var snapshotToEmit: String? = null
@@ -544,7 +576,9 @@ class AgentOrchestrator(
             rawCall
           }
         val result =
-          if (toolCall.requiresHitlApproval) {
+          if (mode == AgentMode.PLAN && !isToolAllowedInPlanMode(toolCall)) {
+            recordBlockedPlanModeTool(toolCall)
+          } else if (toolCall.requiresHitlApproval) {
             awaitAndRunHitlTool(project.id, toolCall)
           } else {
             executeSafeTool(project.id, toolCall, "Running ${toolCall.toolName}...")
@@ -570,6 +604,46 @@ class AgentOrchestrator(
         latencyMs = latency,
       )
     )
+  }
+
+  private fun isToolAllowedInPlanMode(toolCall: AgentToolCall): Boolean =
+    when (toolCall) {
+      is AgentToolCall.ReadFile,
+      is AgentToolCall.ListDir,
+      is AgentToolCall.QueryMarketSnapshot -> true
+      is AgentToolCall.GitSync -> toolCall.action == GitSyncAction.STATUS
+      is AgentToolCall.WriteFile -> {
+        val fileName = toolCall.path.substringAfterLast('/')
+        fileName.endsWith(".md", ignoreCase = true) ||
+          fileName.equals("README", ignoreCase = true)
+      }
+      is AgentToolCall.DeleteFile,
+      is AgentToolCall.CreateDir,
+      is AgentToolCall.RunCommand -> false
+    }
+
+  private fun recordBlockedPlanModeTool(toolCall: AgentToolCall): ToolExecutionResult {
+    val blockedCall = toolCall.withApprovalStatus(ApprovalStatus.REJECTED)
+    val result =
+      ToolExecutionResult(
+        toolCallId = blockedCall.id,
+        toolName = blockedCall.toolName,
+        success = false,
+        jsonPayload =
+          """{"tool":"${JsonUtils.escape(blockedCall.toolName)}","status":"blocked_in_plan_mode","error":"Plan mode is read-only. Only inspection or Markdown documentation edits are permitted; switch to Build mode to modify code or run commands."}""",
+        summary = "Blocked in Plan Mode (${blockedCall.toolName}): switch to Build Mode to modify code or run commands.",
+      )
+    appendMessage(
+      AgentMessage(
+        id = nextId("plan_block"),
+        isAgent = true,
+        timestamp = "PLAN",
+        body = result.summary,
+        toolCalls = listOf(blockedCall),
+        toolResults = listOf(result),
+      )
+    )
+    return result
   }
 
   private suspend fun executeSafeTool(

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -54,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -119,11 +121,83 @@ fun SettingsScreen(
     }
   }
 
-  BackHandler {
-    if (uiState.activeSettingsSection != null) {
-      onEvent(MainUiEvent.SelectSettingsSection(null))
+  var pendingFallbackRevealAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+  val requestSecretRevealAuth: (() -> Unit) -> Unit = { onVerified ->
+    if (activity != null && BiometricUnlockHelper.canAuthenticate(context)) {
+      BiometricUnlockHelper.promptUnlock(
+        activity = activity,
+        title = "Verify Identity to Reveal Key",
+        subtitle = "Confirm using fingerprint, face, or device password",
+        onSuccess = {
+          onEvent(MainUiEvent.SetVaultUnlocked(true))
+          onVerified()
+        },
+        onError = { msg -> onEvent(MainUiEvent.SetVaultStatusMessage(msg)) },
+      )
+    } else if (uiState.isBiometricLockEnabled) {
+      onEvent(
+        MainUiEvent.SetVaultStatusMessage(
+          "Enroll fingerprint or device lock screen in Android Settings to reveal saved keys."
+        )
+      )
     } else {
-      onEvent(MainUiEvent.CloseSettings)
+      pendingFallbackRevealAction = onVerified
+    }
+  }
+
+  val activeProviderDetailTitle: String? =
+    if (uiState.activeSettingsSection == SettingsSection.PROVIDERS && uiState.isProviderDetailOpen) {
+      if (uiState.selectedProviderIdForConfig == CUSTOM_PROVIDER_SELECTION_ID) {
+        stringResource(R.string.label_custom_provider)
+      } else {
+        uiState.providerConfigs
+          .firstOrNull { it.providerId == uiState.selectedProviderIdForConfig }
+          ?.displayName ?: SettingsSection.PROVIDERS.title
+      }
+    } else {
+      null
+    }
+
+  if (pendingFallbackRevealAction != null) {
+    AlertDialog(
+      onDismissRequest = { pendingFallbackRevealAction = null },
+      title = { Text("Confirm API Key Reveal") },
+      text = {
+        Text(
+          "No biometric or device PIN is configured on this device. Reveal this saved API key temporarily?"
+        )
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            val action = pendingFallbackRevealAction
+            pendingFallbackRevealAction = null
+            action?.invoke()
+          }
+        ) {
+          Text("Reveal Key")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingFallbackRevealAction = null }) {
+          Text("Cancel")
+        }
+      },
+    )
+  }
+
+  BackHandler {
+    when {
+      uiState.activeSettingsSection == SettingsSection.PROVIDERS && uiState.isProviderDetailOpen -> {
+        onEvent(MainUiEvent.CloseProviderDetail)
+      }
+      uiState.activeSettingsSection != null -> {
+        onEvent(MainUiEvent.SelectSettingsSection(null))
+      }
+      else -> {
+        onEvent(MainUiEvent.CloseSettings)
+      }
     }
   }
 
@@ -134,13 +208,20 @@ fun SettingsScreen(
     Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
       SettingsTopBar(
         activeSection = if (isWide) null else uiState.activeSettingsSection,
+        titleOverride = activeProviderDetailTitle,
         isBiometricLockEnabled = uiState.isBiometricLockEnabled,
         isVaultUnlocked = uiState.isVaultUnlocked,
         onBack = {
-          if (!isWide && uiState.activeSettingsSection != null) {
-            onEvent(MainUiEvent.SelectSettingsSection(null))
-          } else {
-            onEvent(MainUiEvent.CloseSettings)
+          when {
+            uiState.activeSettingsSection == SettingsSection.PROVIDERS && uiState.isProviderDetailOpen -> {
+              onEvent(MainUiEvent.CloseProviderDetail)
+            }
+            !isWide && uiState.activeSettingsSection != null -> {
+              onEvent(MainUiEvent.SelectSettingsSection(null))
+            }
+            else -> {
+              onEvent(MainUiEvent.CloseSettings)
+            }
           }
         },
         onToggleLock = {
@@ -202,6 +283,7 @@ fun SettingsScreen(
               activity = activity,
               isKeyActionLocked = isKeyActionLocked,
               requestBiometricUnlock = requestBiometricUnlock,
+              requestSecretRevealAuth = requestSecretRevealAuth,
               onEvent = onEvent,
             )
           }
@@ -223,6 +305,7 @@ fun SettingsScreen(
               activity = activity,
               isKeyActionLocked = isKeyActionLocked,
               requestBiometricUnlock = requestBiometricUnlock,
+              requestSecretRevealAuth = requestSecretRevealAuth,
               onEvent = onEvent,
             )
           }
@@ -235,6 +318,7 @@ fun SettingsScreen(
 @Composable
 private fun SettingsTopBar(
   activeSection: SettingsSection?,
+  titleOverride: String? = null,
   isBiometricLockEnabled: Boolean,
   isVaultUnlocked: Boolean,
   onBack: () -> Unit,
@@ -271,11 +355,12 @@ private fun SettingsTopBar(
         }
         Spacer(modifier = Modifier.width(4.dp))
         Text(
-          text = activeSection?.title ?: stringResource(R.string.action_settings),
+          text = titleOverride ?: activeSection?.title ?: stringResource(R.string.action_settings),
           style = MaterialTheme.typography.titleMedium,
           color = MaterialTheme.colorScheme.onSurface,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.testTag("settings_top_bar_title"),
         )
       }
 
@@ -443,6 +528,7 @@ private fun SettingsSectionContent(
   activity: FragmentActivity?,
   isKeyActionLocked: Boolean,
   requestBiometricUnlock: (() -> Unit) -> Unit,
+  requestSecretRevealAuth: (() -> Unit) -> Unit,
   onEvent: (MainUiEvent) -> Unit,
 ) {
   when (section) {
@@ -479,11 +565,18 @@ private fun SettingsSectionContent(
           ProviderConfigSection(
             providers = uiState.providerConfigs,
             selectedProviderId = uiState.selectedProviderIdForConfig,
+            isDetailOpen = uiState.isProviderDetailOpen,
+            viewMode = uiState.providerViewMode,
             isTestingKey = uiState.isTestingProviderKey,
             keyValidationMessage = uiState.keyValidationMessage,
             keyValidationSuccess = uiState.keyValidationSuccess,
             isFetchingModels = uiState.isFetchingModels,
+            isBatchTestingModels = uiState.isBatchTestingModels,
             testingModelIds = uiState.testingModelIds,
+            testingKeyAliases = uiState.testingKeyAliases,
+            revealedKeySecretsByAlias = uiState.revealedKeySecretsByAlias,
+            onChangeViewMode = { mode -> onEvent(MainUiEvent.SetProviderViewMode(mode)) },
+            onOpenProviderDetail = { id -> onEvent(MainUiEvent.OpenProviderDetail(id)) },
             onSelectProvider = { id -> onEvent(MainUiEvent.SelectConfigProvider(id)) },
             onTestProviderKey = { protocol, baseUrl, keyInput, existingAlias, fallbackModel ->
               onEvent(
@@ -499,6 +592,24 @@ private fun SettingsSectionContent(
             onSavePreconfiguredKey = { providerId, apiKey ->
               onEvent(MainUiEvent.SaveProviderKey(providerId, apiKey))
             },
+            onAddProviderApiKey = { providerId, label, apiKey ->
+              onEvent(MainUiEvent.AddProviderApiKey(providerId, label, apiKey))
+            },
+            onRevokeProviderApiKey = { providerId, alias ->
+              onEvent(MainUiEvent.RevokeProviderApiKey(providerId, alias))
+            },
+            onTestSavedProviderKey = { providerId, alias ->
+              onEvent(MainUiEvent.TestSavedProviderKey(providerId, alias))
+            },
+            onTestAllProviderKeys = { providerId ->
+              onEvent(MainUiEvent.TestAllProviderKeys(providerId))
+            },
+            onSetKeyRoutingMode = { providerId, mode ->
+              onEvent(MainUiEvent.SetProviderKeyRoutingMode(providerId, mode))
+            },
+            onRequestSecretRevealAuth = requestSecretRevealAuth,
+            onRevealProviderKey = { alias -> onEvent(MainUiEvent.RevealProviderKey(alias)) },
+            onHideProviderKey = { alias -> onEvent(MainUiEvent.HideProviderKey(alias)) },
             onSaveCustomProvider = { providerId, name, baseUrl, protocol, apiKey ->
               onEvent(
                 MainUiEvent.SaveCustomProvider(
@@ -518,9 +629,14 @@ private fun SettingsSectionContent(
             onTestSingleModel = { providerId, modelId ->
               onEvent(MainUiEvent.TestSingleModel(providerId, modelId))
             },
+            onTestAllModels = { providerId, modelIds ->
+              onEvent(MainUiEvent.TestAllProviderModels(providerId, modelIds))
+            },
+            onStopBatchModelTesting = { onEvent(MainUiEvent.StopBatchModelTesting) },
             onSaveEnabledModels = { providerId, enabledModelIds ->
               onEvent(MainUiEvent.SaveProviderEnabledModels(providerId, enabledModelIds))
             },
+            onStatusMessage = { msg -> onEvent(MainUiEvent.SetVaultStatusMessage(msg)) },
             isKeyActionLocked = isKeyActionLocked,
             onRequestBiometricUnlock = requestBiometricUnlock,
           )

@@ -1,7 +1,9 @@
 package com.shellpilot.app.data.llm
 
 import com.shellpilot.app.domain.diff.UnifiedDiffGenerator
+import com.shellpilot.app.domain.model.AgentEffort
 import com.shellpilot.app.domain.model.AgentMessage
+import com.shellpilot.app.domain.model.AgentMode
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.ChatModelSelection
@@ -141,32 +143,52 @@ class LiveAgentLlmClient(
   ): Result<List<ProviderModelInfo>> =
     withContext(ioDispatcher) {
       runCatching {
-        val apiKey =
-          keyVault.readSecret(provider.keystoreAlias)
-            ?: throw IllegalStateException("Save an API key for ${provider.displayName} first.")
+        val keys = ProviderModelRouter.resolveOrderedKeys(provider, keyVault)
+        if (keys.isEmpty()) {
+          throw IllegalStateException("Save an API key for ${provider.displayName} first.")
+        }
         val effectiveBase =
           ProviderModelRouter.resolveValidatedUrl(
             baseUrlOverride?.takeIf { it.isNotBlank() } ?: provider.baseUrl
           )
-        val request = buildModelsListRequest(provider.protocol, effectiveBase, apiKey)
 
-        executeCancellable(request) { response ->
-          val body = response.body?.string().orEmpty()
-          if (!response.isSuccessful) {
-            if (
-              (response.code == 404 || response.code == 405) &&
-                (provider.providerId == "perplexity" || effectiveBase.contains("perplexity.ai"))
-            ) {
-              return@executeCancellable ProviderModelRouter.perplexityFallbackModels()
+        var lastError: Throwable? = null
+        for ((_, apiKey) in keys) {
+          val request = buildModelsListRequest(provider.protocol, effectiveBase, apiKey)
+          val result =
+            runCatching {
+              executeCancellable(request) { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                  if (
+                    (response.code == 404 || response.code == 405) &&
+                      (provider.providerId == "perplexity" || effectiveBase.contains("perplexity.ai"))
+                  ) {
+                    return@executeCancellable ProviderModelRouter.perplexityFallbackModels()
+                  }
+                  throw IllegalStateException("HTTP ${response.code}: ${body.take(220)}")
+                }
+                val parsed =
+                  ProviderModelRouter.parseModelsResponse(
+                    protocol = provider.protocol,
+                    body = body,
+                    providerId = provider.providerId,
+                  )
+                if (parsed.isEmpty()) {
+                  throw IllegalStateException("No models returned by ${provider.displayName} /models.")
+                }
+                parsed
+              }
             }
-            throw IllegalStateException("HTTP ${response.code}: ${body.take(220)}")
+          if (result.isSuccess) {
+            return@runCatching result.getOrThrow()
+          } else {
+            val err = result.exceptionOrNull()
+            if (err is CancellationException) throw err
+            lastError = err
           }
-          val parsed = ProviderModelRouter.parseModelsResponse(provider.protocol, body)
-          if (parsed.isEmpty()) {
-            throw IllegalStateException("No models returned by ${provider.displayName} /models.")
-          }
-          parsed
         }
+        throw (lastError ?: IllegalStateException("Failed to fetch models for ${provider.displayName}."))
       }
     }
 
@@ -178,22 +200,37 @@ class LiveAgentLlmClient(
       runCatching {
         val cleanModel = modelId.trim()
         require(cleanModel.isNotEmpty()) { "Model ID cannot be blank." }
-        val apiKey =
-          keyVault.readSecret(provider.keystoreAlias)
-            ?: throw IllegalStateException("Save an API key for ${provider.displayName} first.")
+        val keys = ProviderModelRouter.resolveOrderedKeys(provider, keyVault)
+        if (keys.isEmpty()) {
+          throw IllegalStateException("Save an API key for ${provider.displayName} first.")
+        }
         val effectiveBase =
           ProviderModelRouter.resolveValidatedUrl(
             baseUrlOverride?.takeIf { it.isNotBlank() } ?: provider.baseUrl
           )
-        val request = buildModelPingRequest(provider.protocol, effectiveBase, apiKey, cleanModel)
 
-        executeCancellable(request) { response ->
-          if (!response.isSuccessful) {
-            val err = response.body?.string().orEmpty().take(220)
-            throw IllegalStateException("HTTP ${response.code}: $err")
+        var lastError: Throwable? = null
+        for ((_, apiKey) in keys) {
+          val request = buildModelPingRequest(provider.protocol, effectiveBase, apiKey, cleanModel)
+          val result =
+            runCatching {
+              executeCancellable(request) { response ->
+                if (!response.isSuccessful) {
+                  val err = response.body?.string().orEmpty().take(220)
+                  throw IllegalStateException("HTTP ${response.code}: $err")
+                }
+                "Verified $cleanModel · HTTP ${response.code}"
+              }
+            }
+          if (result.isSuccess) {
+            return@runCatching result.getOrThrow()
+          } else {
+            val err = result.exceptionOrNull()
+            if (err is CancellationException) throw err
+            lastError = err
           }
-          "Verified $cleanModel · HTTP ${response.code}"
         }
+        throw (lastError ?: IllegalStateException("Model ping failed for $cleanModel."))
       }
     }
 
@@ -201,6 +238,8 @@ class LiveAgentLlmClient(
     project: ProjectContext,
     conversation: List<AgentMessage>,
     workspaceFiles: List<String>,
+    mode: AgentMode,
+    effort: AgentEffort,
     onTokenDelta: (String) -> Unit,
   ): Result<LlmTurnResponse> =
     withContext(ioDispatcher) {
@@ -218,7 +257,7 @@ class LiveAgentLlmClient(
           )
         }
 
-        val systemPrompt = buildSystemPrompt(project, workspaceFiles)
+        val systemPrompt = buildSystemPrompt(project, workspaceFiles, mode, effort)
         val turns = buildNormalizedTurns(conversation)
 
         var lastError: Throwable? = null
@@ -239,6 +278,7 @@ class LiveAgentLlmClient(
                       apiKey = candidate.apiKey,
                       systemPrompt = systemPrompt,
                       turns = turns,
+                      mode = mode,
                       onTokenDelta = { delta ->
                         streamedInAttempt.append(delta)
                         onTokenDelta(delta)
@@ -252,6 +292,7 @@ class LiveAgentLlmClient(
                       apiKey = candidate.apiKey,
                       systemPrompt = systemPrompt,
                       turns = turns,
+                      mode = mode,
                       onTokenDelta = { delta ->
                         streamedInAttempt.append(delta)
                         onTokenDelta(delta)
@@ -265,6 +306,7 @@ class LiveAgentLlmClient(
                       apiKey = candidate.apiKey,
                       systemPrompt = systemPrompt,
                       turns = turns,
+                      mode = mode,
                       onTokenDelta = { delta ->
                         streamedInAttempt.append(delta)
                         onTokenDelta(delta)
@@ -398,6 +440,7 @@ class LiveAgentLlmClient(
     apiKey: String,
     systemPrompt: String,
     turns: List<NormalizedTurn>,
+    mode: AgentMode,
     onTokenDelta: (String) -> Unit,
   ): RawLlmResult {
     val contents = JSONArray()
@@ -420,7 +463,7 @@ class LiveAgentLlmClient(
         put("contents", contents)
         put(
           "tools",
-          JSONArray().put(JSONObject().put("functionDeclarations", buildGeminiFunctionDeclarations())),
+          JSONArray().put(JSONObject().put("functionDeclarations", buildGeminiFunctionDeclarations(mode))),
         )
       }
 
@@ -472,6 +515,7 @@ class LiveAgentLlmClient(
     apiKey: String,
     systemPrompt: String,
     turns: List<NormalizedTurn>,
+    mode: AgentMode,
     onTokenDelta: (String) -> Unit,
   ): RawLlmResult {
     val messages = JSONArray()
@@ -487,7 +531,7 @@ class LiveAgentLlmClient(
         put("stream", true)
         put("system", systemPrompt)
         put("messages", messages)
-        put("tools", buildAnthropicTools())
+        put("tools", buildAnthropicTools(mode))
       }
 
     val request =
@@ -569,6 +613,7 @@ class LiveAgentLlmClient(
     apiKey: String,
     systemPrompt: String,
     turns: List<NormalizedTurn>,
+    mode: AgentMode,
     onTokenDelta: (String) -> Unit,
   ): RawLlmResult {
     val messages = JSONArray()
@@ -583,7 +628,7 @@ class LiveAgentLlmClient(
         put("model", modelId)
         put("stream", true)
         put("messages", messages)
-        put("tools", buildOpenAiTools())
+        put("tools", buildOpenAiTools(mode))
       }
 
     val chatUrl =
@@ -868,17 +913,62 @@ class LiveAgentLlmClient(
     }
   }
 
-  private fun buildSystemPrompt(project: ProjectContext, workspaceFiles: List<String>): String {
+  private fun buildSystemPrompt(
+    project: ProjectContext,
+    workspaceFiles: List<String>,
+    mode: AgentMode = AgentMode.BUILD,
+    effort: AgentEffort = AgentEffort.MEDIUM,
+  ): String {
     val fileList = workspaceFiles.take(40).joinToString("\n") { "  - $it" }
     val repoLine =
       if (!project.boundRepoFullName.isNullOrBlank()) "Bound GitHub repo: ${project.boundRepoFullName}"
       else "Bound GitHub repo: none"
+    val skillFiles = workspaceFiles.filter { it.contains("skills/") && it.endsWith("SKILL.md") }
+    val skillsSection =
+      if (skillFiles.isNotEmpty()) {
+        val skillLines =
+          skillFiles.joinToString("\n") { "  - ${it.substringBeforeLast("/").substringAfterLast("/")}: $it" }
+        """
+        Available Project Skills:
+        $skillLines
+        Use read_file on any skill's SKILL.md to load domain-specific instructions when executing relevant tasks.
+        """.trimIndent()
+      } else {
+        "Skills: If .agents/skills/ or skills/ exist in workspace, read relevant SKILL.md files for domain-specific instructions."
+      }
+    val modeDirective =
+      if (mode == AgentMode.PLAN) {
+        """
+        ACTIVE MODE: PLAN (Read-Only & Planning)
+        - Inspect the codebase with read_file / list_dir / git_sync(status).
+        - Do NOT write or modify source code files, do NOT delete files, and do NOT execute shell commands.
+        - You may ONLY edit documentation markdown files (e.g., README.md) if explicitly asked.
+        - Focus on producing a clear, feasible architecture and step-by-step implementation plan.
+        """.trimIndent()
+      } else {
+        """
+        ACTIVE MODE: BUILD (Full Execution)
+        - Inspect files first, then implement changes via write_file, create_dir, delete_file, or run_command (subject to operator permission policy).
+        """.trimIndent()
+      }
+    val effortDirective =
+      when (effort) {
+        AgentEffort.LOW -> "Effort Level: Low — keep analysis concise and direct."
+        AgentEffort.MEDIUM -> "Effort Level: Medium — balance thorough inspection and concise implementation."
+        AgentEffort.HIGH -> "Effort Level: High — analyze edge cases, dependencies, and verification deeply."
+        AgentEffort.EXTRA_HIGH -> "Effort Level: Extra High — perform exhaustive architectural, security, and edge-case reasoning."
+      }
     return """
       You are ShellPilot, an autonomous senior mobile software engineering agent.
       Active project: ${project.name} (id=${project.id}, branch=${project.branch}, remotePath=${project.remotePath}).
       $repoLine
+      $modeDirective
+      $effortDirective
+
       Workspace files:
       $fileList
+
+      $skillsSection
 
       Rules:
       1. Inspect files with read_file or list_dir before proposing edits.
@@ -902,67 +992,91 @@ class LiveAgentLlmClient(
     return raw
   }
 
-  private fun buildToolSchemas(): List<ToolSchemaDef> =
-    listOf(
-      ToolSchemaDef(
-        name = "list_dir",
-        description = "List sanitized files and subdirectories inside the active workspace.",
-        properties = mapOf("path" to "string", "depth" to "integer"),
-        required = listOf("path"),
-      ),
-      ToolSchemaDef(
-        name = "read_file",
-        description = "Read a text file inside the scoped project directory.",
-        properties = mapOf("path" to "string", "start_line" to "integer", "end_line" to "integer"),
-        required = listOf("path"),
-      ),
-      ToolSchemaDef(
-        name = "write_file",
-        description = "Propose writing or updating a file (requires HITL approval).",
-        properties = mapOf("path" to "string", "content" to "string", "summary" to "string"),
-        required = listOf("path", "content", "summary"),
-      ),
-      ToolSchemaDef(
-        name = "delete_file",
-        description = "Propose deleting a file inside the workspace (requires HITL approval).",
-        properties = mapOf("path" to "string", "reason" to "string"),
-        required = listOf("path", "reason"),
-      ),
-      ToolSchemaDef(
-        name = "create_dir",
-        description = "Propose creating a subdirectory inside the workspace (requires HITL approval).",
-        properties = mapOf("path" to "string", "reason" to "string"),
-        required = listOf("path", "reason"),
-      ),
-      ToolSchemaDef(
-        name = "run_command",
-        description = "Execute a shell command in the isolated sandbox container (requires HITL approval).",
-        properties = mapOf("command" to "string", "working_dir" to "string"),
-        required = listOf("command"),
-      ),
-      ToolSchemaDef(
-        name = "query_market_snapshot",
-        description = "Query conflated low-latency market telemetry quotes.",
-        properties = mapOf("symbols_csv" to "string"),
-        required = emptyList(),
-      ),
-      ToolSchemaDef(
-        name = "git_sync",
-        description = "Inspect git status or pull/commit/push changes via GitHub REST API (pull/commit/push require HITL).",
-        properties =
-          mapOf(
-            "action" to "string",
-            "repo" to "string",
-            "branch" to "string",
-            "commit_message" to "string",
-          ),
-        required = listOf("action"),
-      ),
-    )
+  private fun buildToolSchemas(mode: AgentMode = AgentMode.BUILD): List<ToolSchemaDef> {
+    val readOnlyTools =
+      listOf(
+        ToolSchemaDef(
+          name = "list_dir",
+          description = "List sanitized files and subdirectories inside the active workspace.",
+          properties = mapOf("path" to "string", "depth" to "integer"),
+          required = listOf("path"),
+        ),
+        ToolSchemaDef(
+          name = "read_file",
+          description = "Read a text file inside the scoped project directory.",
+          properties = mapOf("path" to "string", "start_line" to "integer", "end_line" to "integer"),
+          required = listOf("path"),
+        ),
+        ToolSchemaDef(
+          name = "query_market_snapshot",
+          description = "Query conflated low-latency market telemetry quotes.",
+          properties = mapOf("symbols_csv" to "string"),
+          required = emptyList(),
+        ),
+      )
 
-  private fun buildGeminiFunctionDeclarations(): JSONArray =
+    if (mode == AgentMode.PLAN) {
+      return readOnlyTools +
+        listOf(
+          ToolSchemaDef(
+            name = "write_file",
+            description = "Update README.md or Markdown documentation files ONLY (source code writes are blocked in Plan mode).",
+            properties = mapOf("path" to "string", "content" to "string", "summary" to "string"),
+            required = listOf("path", "content", "summary"),
+          ),
+          ToolSchemaDef(
+            name = "git_sync",
+            description = "Inspect git status only (pull/commit/push are disabled in Plan mode).",
+            properties = mapOf("action" to "string", "repo" to "string", "branch" to "string"),
+            required = listOf("action"),
+          ),
+        )
+    }
+
+    return readOnlyTools +
+      listOf(
+        ToolSchemaDef(
+          name = "write_file",
+          description = "Propose writing or updating a file (requires HITL approval).",
+          properties = mapOf("path" to "string", "content" to "string", "summary" to "string"),
+          required = listOf("path", "content", "summary"),
+        ),
+        ToolSchemaDef(
+          name = "delete_file",
+          description = "Propose deleting a file inside the workspace (requires HITL approval).",
+          properties = mapOf("path" to "string", "reason" to "string"),
+          required = listOf("path", "reason"),
+        ),
+        ToolSchemaDef(
+          name = "create_dir",
+          description = "Propose creating a subdirectory inside the workspace (requires HITL approval).",
+          properties = mapOf("path" to "string", "reason" to "string"),
+          required = listOf("path", "reason"),
+        ),
+        ToolSchemaDef(
+          name = "run_command",
+          description = "Execute a shell command in the isolated sandbox container (requires HITL approval).",
+          properties = mapOf("command" to "string", "working_dir" to "string"),
+          required = listOf("command"),
+        ),
+        ToolSchemaDef(
+          name = "git_sync",
+          description = "Inspect git status or pull/commit/push changes via GitHub REST API (pull/commit/push require HITL).",
+          properties =
+            mapOf(
+              "action" to "string",
+              "repo" to "string",
+              "branch" to "string",
+              "commit_message" to "string",
+            ),
+          required = listOf("action"),
+        ),
+      )
+  }
+
+  private fun buildGeminiFunctionDeclarations(mode: AgentMode = AgentMode.BUILD): JSONArray =
     JSONArray().apply {
-      buildToolSchemas().forEach { schema ->
+      buildToolSchemas(mode).forEach { schema ->
         put(
           JSONObject().apply {
             put("name", schema.name)
@@ -973,9 +1087,9 @@ class LiveAgentLlmClient(
       }
     }
 
-  private fun buildAnthropicTools(): JSONArray =
+  private fun buildAnthropicTools(mode: AgentMode = AgentMode.BUILD): JSONArray =
     JSONArray().apply {
-      buildToolSchemas().forEach { schema ->
+      buildToolSchemas(mode).forEach { schema ->
         put(
           JSONObject().apply {
             put("name", schema.name)
@@ -986,9 +1100,9 @@ class LiveAgentLlmClient(
       }
     }
 
-  private fun buildOpenAiTools(): JSONArray =
+  private fun buildOpenAiTools(mode: AgentMode = AgentMode.BUILD): JSONArray =
     JSONArray().apply {
-      buildToolSchemas().forEach { schema ->
+      buildToolSchemas(mode).forEach { schema ->
         put(
           JSONObject().apply {
             put("type", "function")

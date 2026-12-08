@@ -166,11 +166,14 @@ class ThemesAndChatRedesignTest {
       }
     }
 
-    // Top bar has dynamic chat title, not project/branch pill
+    // Top bar shows active project name with switcher affordance and no top-bar sandbox selector
     composeRule.onNodeWithTag("top_bar_chat_title").assertIsDisplayed()
-    composeRule.onNodeWithTag("top_bar_chat_title").assertTextEquals("Audit auth token refresh")
-    composeRule.onNodeWithTag("project_switcher_button").assertDoesNotExist()
-    composeRule.onNodeWithTag("quick_prompt_0").assertDoesNotExist()
+    composeRule.onNodeWithTag("top_bar_chat_title").assertTextEquals("edge-gateway-ts")
+    composeRule.onNodeWithTag("top_bar_project_switcher_button").assertIsDisplayed().performClick()
+    assertTrue(captured.any { it is MainUiEvent.SetProjectSwitcherOpen && it.open })
+    composeRule.onNodeWithTag("chat_sandbox_selector_button").assertDoesNotExist()
+    composeRule.onNodeWithTag("auto_allow_active_banner").assertDoesNotExist()
+    composeRule.onNodeWithTag("agent_missing_key_banner").assertDoesNotExist()
 
     // Seeded welcome box is hidden; timestamp divider, user bubble, assistant prose, thinking, stats & actions render
     composeRule.onNodeWithText("Workspace 'chat-2' loaded...").assertDoesNotExist()
@@ -193,16 +196,22 @@ class ThemesAndChatRedesignTest {
     composeRule.onNodeWithTag("regenerate_reply_a-1").performClick()
     assertTrue(captured.any { it is MainUiEvent.RegenerateAgentReply && it.messageId == "a-1" })
 
-    // Mode strip chips
+    // Mode strip & composer controls (effort lives inside model selector)
     composeRule.onNodeWithTag("composer_mode_strip").assertIsDisplayed()
+    composeRule.onNodeWithTag("chip_thinking_toggle").assertDoesNotExist()
+    composeRule.onNodeWithTag("chip_approval_mode").assertDoesNotExist()
+    composeRule.onNodeWithTag("chip_effort").assertDoesNotExist()
     composeRule.onNodeWithTag("chip_agent_mode").performClick()
-    composeRule.onNodeWithTag("chip_approval_mode").performClick()
-    composeRule.onNodeWithTag("chip_effort").performClick()
-    composeRule.onNodeWithTag("chip_thinking_toggle").performClick()
     assertTrue(captured.any { it is MainUiEvent.SetAgentMode && it.mode == AgentMode.PLAN })
+
+    composeRule.onNodeWithTag("chat_model_selector_button").performClick()
+    composeRule.onNodeWithTag("model_effort_trigger").performClick()
+    composeRule.onNodeWithTag("effort_option_extra_high").performClick()
+    assertTrue(captured.any { it is MainUiEvent.SetAgentEffort && it.effort == AgentEffort.EXTRA_HIGH })
+
+    composeRule.onNodeWithTag("composer_permission_selector").performClick()
+    composeRule.onNodeWithTag("permission_option_allow_session").performClick()
     assertTrue(captured.any { it is MainUiEvent.SetSessionAutoAllow && it.enabled })
-    assertTrue(captured.any { it is MainUiEvent.SetAgentEffort && it.effort == AgentEffort.HIGH })
-    assertTrue(captured.any { it is MainUiEvent.SetThinkingEnabled && !it.enabled })
   }
 
   @Test

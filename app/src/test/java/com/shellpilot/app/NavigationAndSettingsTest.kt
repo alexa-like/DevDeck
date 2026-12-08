@@ -166,9 +166,12 @@ class NavigationAndSettingsTest {
     composeRule.onNodeWithTag("shell_bottom_bar").assertDoesNotExist()
     composeRule.onNodeWithTag("theme_toggle_button").assertDoesNotExist()
 
+    composeRule.waitForIdle()
+
     // Streamlined top bar + centered empty welcome + floating composer controls
-    composeRule.onNodeWithTag("top_bar_chat_title").assertIsDisplayed()
-    composeRule.onNodeWithText("New Chat").assertIsDisplayed()
+    composeRule.onNodeWithTag("top_bar_project_switcher_button").assertIsDisplayed()
+    composeRule.onNodeWithText("edge-gateway-ts").assertIsDisplayed()
+    composeRule.onNodeWithTag("chat_sandbox_selector_button").assertDoesNotExist()
     composeRule.onNodeWithTag("top_bar_new_chat_button").assertIsDisplayed().performClick()
     assertTrue(captured.any { it is MainUiEvent.StartNewChat })
 
@@ -184,9 +187,12 @@ class NavigationAndSettingsTest {
     composeRule.onNodeWithTag("page_card_terminal").assertIsDisplayed()
     composeRule.onNodeWithTag("page_card_files").assertIsDisplayed()
     composeRule.onNodeWithTag("page_card_ide").assertIsDisplayed()
+    composeRule.onNodeWithTag("page_card_browser").assertIsDisplayed()
+    composeRule.onNodeWithTag("page_card_notes").assertIsDisplayed()
+    composeRule.onNodeWithTag("page_card_private_space").assertIsDisplayed()
 
     // Tapping an upcoming page shows toast/snackbar and keeps overlay open
-    composeRule.onNodeWithTag("page_card_ide").performClick()
+    composeRule.onNodeWithTag("page_card_private_space").performClick()
     composeRule.onNodeWithText("Under development — coming soon").assertIsDisplayed()
     composeRule.onNodeWithTag("pages_switcher_overlay").assertIsDisplayed()
 

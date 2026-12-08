@@ -81,9 +81,9 @@ enum class SwitcherPageId(
   CHAT("agent", "Chat", WorkspaceTab.AGENT),
   TERMINAL("terminal", "Terminal", WorkspaceTab.TERMINAL),
   FILES("files", "Files", WorkspaceTab.FILES),
-  IDE("ide", "IDE", null),
-  BROWSER("browser", "Browser", null),
-  NOTES("notes", "Notes", null),
+  IDE("ide", "IDE", WorkspaceTab.IDE),
+  BROWSER("browser", "Browser", WorkspaceTab.BROWSER),
+  NOTES("notes", "Notes", WorkspaceTab.NOTES),
   PRIVATE_SPACE("private_space", "Private Space", null),
   TEAMS("teams", "Teams", null),
 }
@@ -534,22 +534,102 @@ private fun PageCardPreviewBody(
       }
     }
 
-    SwitcherPageId.IDE,
-    SwitcherPageId.BROWSER,
-    SwitcherPageId.NOTES,
+    SwitcherPageId.IDE -> {
+      val latest = uiState.recentIdeFiles.firstOrNull()
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+          text =
+            if (uiState.recentIdeFiles.isNotEmpty()) "${uiState.recentIdeFiles.size}/5 recent files"
+            else "Code Editor",
+          style = ShellCodeTextStyles.toolBadge,
+          color =
+            if (latest != null) ShellTheme.colors.diffAddedText
+            else ShellTheme.colors.secondaryText,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = ShellTheme.colors.surfaceSubtle,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text = latest?.path ?: "Open file in syntax editor",
+            style = ShellCodeTextStyles.codeSnippet,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = if (isGridView) 2 else 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+          )
+        }
+      }
+    }
+
+    SwitcherPageId.BROWSER -> {
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+          text = uiState.browserState.pageTitle.ifBlank { "Web Browser" },
+          style = ShellCodeTextStyles.toolBadge,
+          color = MaterialTheme.colorScheme.primary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = ShellTheme.colors.surfaceSubtle,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text = uiState.browserState.currentUrl,
+            style = ShellCodeTextStyles.codeSnippet,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = if (isGridView) 2 else 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+          )
+        }
+      }
+    }
+
+    SwitcherPageId.NOTES -> {
+      val latestNote = uiState.notes.firstOrNull()
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+          text =
+            if (latestNote != null) "${uiState.notes.size} notes · ${latestNote.topic}"
+            else "Workspace Notepad",
+          style = ShellCodeTextStyles.toolBadge,
+          color =
+            if (latestNote != null) MaterialTheme.colorScheme.primary
+            else ShellTheme.colors.secondaryText,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = ShellTheme.colors.surfaceSubtle,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text = latestNote?.title?.ifBlank { "Untitled Note" } ?: "Write formatted notes & topics",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = if (isGridView) 2 else 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+          )
+        }
+      }
+    }
+
     SwitcherPageId.PRIVATE_SPACE,
     SwitcherPageId.TEAMS -> {
       Text(
         text =
           when (page) {
-            SwitcherPageId.IDE -> "Code editor & syntax tree"
-            SwitcherPageId.BROWSER -> "Embedded dev browser"
-            SwitcherPageId.NOTES -> "Workspace scratchpad & specs"
             SwitcherPageId.PRIVATE_SPACE -> "Encrypted isolated vault"
             SwitcherPageId.TEAMS -> "Shared sessions & review"
-            SwitcherPageId.CHAT,
-            SwitcherPageId.TERMINAL,
-            SwitcherPageId.FILES -> ""
+            else -> ""
           },
         style = MaterialTheme.typography.bodySmall,
         color = ShellTheme.colors.secondaryText,

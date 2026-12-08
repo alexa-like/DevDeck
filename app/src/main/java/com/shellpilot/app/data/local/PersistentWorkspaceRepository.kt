@@ -4,9 +4,14 @@ import com.shellpilot.app.data.local.db.GitBaselineEntity
 import com.shellpilot.app.data.local.db.MessageSerialization
 import com.shellpilot.app.data.local.db.MessageSerialization.toDomain
 import com.shellpilot.app.data.local.db.ProjectEntity
+import com.shellpilot.app.data.local.db.RecentEditorFileEntity
 import com.shellpilot.app.data.local.db.WorkspaceDao
+import com.shellpilot.app.data.local.db.WorkspaceNoteEntity
 import com.shellpilot.app.domain.model.AgentMessage
+import com.shellpilot.app.domain.model.NoteStylePreset
 import com.shellpilot.app.domain.model.ProjectContext
+import com.shellpilot.app.domain.model.RecentEditorFile
+import com.shellpilot.app.domain.model.WorkspaceNote
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
 import com.shellpilot.app.domain.repository.WorkspaceShellRepository
 import java.util.UUID
@@ -118,11 +123,110 @@ class PersistentWorkspaceRepository(
         require(projects.size > 1) { "Cannot delete the last remaining workspace." }
         workspaceDao.deleteMessagesForProject(projectId)
         workspaceDao.deleteBaselinesForProject(projectId)
+        workspaceDao.deleteRecentEditorFilesForProject(projectId)
         workspaceDao.deleteProjectById(projectId)
         (fileRepository as? LocalWorkspaceFileRepository)?.deleteWorkspace(projectId)
         Unit
       }
     }
+
+  fun observeRecentEditorFiles(projectId: String): Flow<List<RecentEditorFile>> =
+    workspaceDao.observeRecentEditorFiles(projectId).map { list ->
+      list.take(5).map { entity ->
+        RecentEditorFile(
+          projectId = entity.projectId,
+          path = entity.path,
+          openedAtMs = entity.openedAtMs,
+        )
+      }
+    }
+
+  suspend fun getRecentEditorFilesOnce(projectId: String): List<RecentEditorFile> =
+    withContext(ioDispatcher) {
+      workspaceDao.getRecentEditorFilesOnce(projectId).take(5).map { entity ->
+        RecentEditorFile(
+          projectId = entity.projectId,
+          path = entity.path,
+          openedAtMs = entity.openedAtMs,
+        )
+      }
+    }
+
+  suspend fun recordRecentEditorFile(
+    projectId: String,
+    path: String,
+    openedAtMs: Long = System.currentTimeMillis(),
+  ) =
+    withContext(ioDispatcher) {
+      val cleanPath = path.trim().replace('\\', '/').trim('/')
+      if (cleanPath.isEmpty()) return@withContext
+      workspaceDao.recordRecentEditorFile(
+        RecentEditorFileEntity(
+          projectId = projectId,
+          path = cleanPath,
+          openedAtMs = openedAtMs,
+        )
+      )
+    }
+
+  suspend fun renameRecentEditorFile(projectId: String, oldPath: String, newPath: String) =
+    withContext(ioDispatcher) {
+      val existing = workspaceDao.getRecentEditorFilesOnce(projectId).firstOrNull { it.path == oldPath }
+      if (existing != null) {
+        workspaceDao.deleteRecentEditorFile(projectId, oldPath)
+        workspaceDao.recordRecentEditorFile(
+          existing.copy(path = newPath)
+        )
+      }
+    }
+
+  suspend fun removeRecentEditorFile(projectId: String, path: String) =
+    withContext(ioDispatcher) {
+      workspaceDao.deleteRecentEditorFile(projectId, path)
+    }
+
+  fun observeNotes(): Flow<List<WorkspaceNote>> =
+    workspaceDao.observeNotes().map { entities ->
+      entities.map { entity -> entity.toNoteDomain() }
+    }
+
+  suspend fun upsertNote(note: WorkspaceNote) =
+    withContext(ioDispatcher) {
+      workspaceDao.upsertNote(
+        WorkspaceNoteEntity(
+          id = note.id,
+          projectId = note.projectId,
+          title = note.title,
+          topic = note.topic.ifBlank { "General" },
+          content = note.content,
+          isReadOnly = note.isReadOnly,
+          isPinned = note.isPinned,
+          stylePresetName = note.stylePreset.name,
+          createdAtMs = note.createdAtMs,
+          updatedAtMs = note.updatedAtMs,
+        )
+      )
+    }
+
+  suspend fun deleteNote(noteId: String) =
+    withContext(ioDispatcher) {
+      workspaceDao.deleteNoteById(noteId)
+    }
+
+  private fun WorkspaceNoteEntity.toNoteDomain(): WorkspaceNote =
+    WorkspaceNote(
+      id = id,
+      projectId = projectId,
+      title = title,
+      topic = topic,
+      content = content,
+      isReadOnly = isReadOnly,
+      isPinned = isPinned,
+      stylePreset = NoteStylePreset.entries.firstOrNull { it.name == stylePresetName }
+        ?: NoteStylePreset.STANDARD,
+      createdAtMs = createdAtMs,
+      updatedAtMs = updatedAtMs,
+    )
 
   suspend fun loadMessages(projectId: String, projectName: String): List<AgentMessage> =
     withContext(ioDispatcher) {

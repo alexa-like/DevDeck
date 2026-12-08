@@ -565,6 +565,10 @@ class ProotLinuxManager(
         val shellBin =
           if (File(rootfs, "bin/bash").exists()) "/bin/bash" else "/bin/sh"
 
+        val shellArgs =
+          if (shellBin == "/bin/bash") listOf(shellBin, "--noprofile", "--norc", "-i")
+          else listOf(shellBin, "-i")
+
         val guestLaunchArgs =
           when {
             hasPython && ptyHelperExists ->
@@ -572,13 +576,10 @@ class ProotLinuxManager(
                 if (File(rootfs, "usr/bin/python3").exists()) "/usr/bin/python3" else "/bin/python3",
                 "-u",
                 UbuntuProvisioner.PTY_BRIDGE_SCRIPT_GUEST_PATH,
-                shellBin,
-                "--login",
-                "-i",
-              )
+              ) + shellArgs
             hasScript ->
-              listOf("/usr/bin/script", "-qfc", "$shellBin --login -i", "/dev/null")
-            else -> listOf(shellBin, "-i")
+              listOf("/usr/bin/script", "-qfc", shellArgs.joinToString(" "), "/dev/null")
+            else -> shellArgs
           }
 
         ProcessBuilder(
@@ -607,7 +608,7 @@ class ProotLinuxManager(
             add("LANG=C.UTF-8")
             add("COLUMNS=${cols.coerceIn(20, 300)}")
             add("LINES=${rows.coerceIn(8, 120)}")
-            add("PS1=user@localhost:~/\\W\\$ ")
+            add("PS1=\u001B[1;36m\\W\u001B[0m> ")
             add("PATH=$guestPath")
             add("NODE_PATH=$guestNodePath")
             addAll(guestLaunchArgs)

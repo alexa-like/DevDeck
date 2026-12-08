@@ -3,6 +3,7 @@ package com.shellpilot.app.presentation.shell.components
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -14,16 +15,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -33,7 +39,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
@@ -102,6 +111,7 @@ import com.shellpilot.app.domain.model.AgentEffort
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
 import com.shellpilot.app.domain.model.AgentMode
+import com.shellpilot.app.domain.model.AgentPermissionPolicy
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.ChatBubbleStyle
@@ -117,6 +127,8 @@ import com.shellpilot.app.ui.theme.AppThemeSpec
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
 import com.shellpilot.app.ui.theme.ThemeBackdrop
+import com.shellpilot.app.ui.syntax.CodeLanguage
+import com.shellpilot.app.ui.syntax.SyntaxHighlighter
 import kotlin.math.sin
 
 @Composable
@@ -156,9 +168,13 @@ fun AgentWorkspacePane(
   isThinkingEnabled: Boolean = true,
   onToggleThinking: (Boolean) -> Unit = {},
   onToggleApprovalMode: (Boolean) -> Unit = {},
+  onSelectPermissionPolicy: ((AgentPermissionPolicy) -> Unit)? = null,
   pendingExternalPreviewUrl: String? = null,
   onClearPendingExternalPreview: () -> Unit = {},
   onRegenerateReply: (String) -> Unit = {},
+  projectName: String = "Project",
+  projectBranch: String = "main",
+  userName: String = "Alex",
   modifier: Modifier = Modifier,
 ) {
   val listState = rememberLazyListState()
@@ -208,98 +224,14 @@ fun AgentWorkspacePane(
 
     Column(modifier = Modifier.fillMaxSize()) {
 
-    if (isAlwaysAllowEnabled || isSessionAutoAllowEnabled) {
-      Surface(
-        color = ShellTheme.colors.surfaceSubtle,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth().testTag("auto_allow_active_banner"),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 3.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text =
-              if (isAlwaysAllowEnabled) "Auto-allow active: Always allow"
-              else "Auto-allow active: This session",
-            style = ShellCodeTextStyles.toolBadge,
-            color = ShellTheme.colors.diffAddedText,
-            modifier = Modifier.weight(1f),
-          )
-          TextButton(
-            onClick = onDisableAutoAllow,
-            modifier = Modifier.minimumInteractiveComponentSize().testTag("disable_auto_allow_button"),
-          ) {
-            Text(
-              text = "Turn Off",
-              style = MaterialTheme.typography.labelSmall,
-              color = ShellTheme.colors.dangerAccent,
-            )
-          }
-        }
-      }
-      HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-    }
-
-    if (!isActiveLlmConfigured) {
-      Surface(
-        color = ShellTheme.colors.surfaceSubtle,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth().testTag("agent_missing_key_banner"),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f),
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.Key,
-              contentDescription = null,
-              tint = ShellTheme.colors.dangerAccent,
-              modifier = Modifier.size(15.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            val missingKeyText =
-              when (chatModelSelection) {
-                is ChatModelSelection.GlobalAuto ->
-                  "No BYOK API key bound. Add a provider key in Settings."
-                is ChatModelSelection.ProviderAuto ->
-                  "No BYOK key bound for ${chatModelSelection.providerName}."
-                is ChatModelSelection.SpecificModel ->
-                  "No BYOK key bound for ${chatModelSelection.providerName}."
-              }
-            Text(
-              text = missingKeyText,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-          }
-          Spacer(modifier = Modifier.width(6.dp))
-          OutlinedButton(
-            onClick = onOpenKeysVault,
-            shape = MaterialTheme.shapes.extraSmall,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            modifier = Modifier.heightIn(min = 40.dp).testTag("open_keys_from_agent_button"),
-          ) {
-            Text("Bind Key", style = MaterialTheme.typography.labelSmall)
-          }
-        }
-      }
-      HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-    }
-
     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
       if (isEmptyChat && !livePreviewState.isTriggerVisible) {
         EmptyWelcomeState(
           isDark = isDark,
+          userName = userName,
+          projectName = projectName,
+          projectBranch = projectBranch,
+          onSelectPrompt = onSubmitPrompt,
           modifier = Modifier.fillMaxSize(),
         )
       } else {
@@ -358,18 +290,16 @@ fun AgentWorkspacePane(
       }
     }
 
+    val currentPermissionPolicy =
+      when {
+        isAlwaysAllowEnabled -> AgentPermissionPolicy.ALWAYS_ALLOW
+        isSessionAutoAllowEnabled -> AgentPermissionPolicy.ALLOW_SESSION
+        else -> AgentPermissionPolicy.ALWAYS_ASK
+      }
+
     ComposerModeStrip(
       agentMode = agentMode,
       onSelectAgentMode = onSelectAgentMode,
-      isAutoAllowEnabled = isAlwaysAllowEnabled || isSessionAutoAllowEnabled,
-      onToggleApprovalMode = { allowAll ->
-        if (!allowAll) onDisableAutoAllow()
-        onToggleApprovalMode(allowAll)
-      },
-      agentEffort = agentEffort,
-      onSelectAgentEffort = onSelectAgentEffort,
-      isThinkingEnabled = isThinkingEnabled,
-      onToggleThinking = onToggleThinking,
       theme = activeTheme,
     )
 
@@ -377,6 +307,21 @@ fun AgentWorkspacePane(
       providerConfigs = providerConfigs,
       chatModelSelection = chatModelSelection,
       onSelectChatModel = onSelectChatModel,
+      agentMode = agentMode,
+      agentEffort = agentEffort,
+      onSelectAgentEffort = onSelectAgentEffort,
+      permissionPolicy = currentPermissionPolicy,
+      onSelectPermissionPolicy = { policy ->
+        if (onSelectPermissionPolicy != null) {
+          onSelectPermissionPolicy(policy)
+        } else {
+          when (policy) {
+            AgentPermissionPolicy.ALWAYS_ASK -> onDisableAutoAllow()
+            AgentPermissionPolicy.ALLOW_SESSION,
+            AgentPermissionPolicy.ALWAYS_ALLOW -> onToggleApprovalMode(true)
+          }
+        }
+      },
       isAgentRunning = isAgentRunning,
       onAbortAgent = onAbortAgent,
       onOpenSandboxSettings = onOpenSandboxSettings,
@@ -390,6 +335,10 @@ fun AgentWorkspacePane(
 @Composable
 private fun EmptyWelcomeState(
   isDark: Boolean,
+  userName: String = "Alex",
+  projectName: String = "Project",
+  projectBranch: String = "main",
+  onSelectPrompt: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val glowBrush =
@@ -412,28 +361,77 @@ private fun EmptyWelcomeState(
       )
     }
 
+  val quickPrompts = remember(projectName) {
+    listOf(
+      "Audit workspace & security",
+      "Inspect project architecture",
+      "Draft implementation plan",
+      "Check git status & changes",
+    )
+  }
+
   Box(
-    modifier = modifier.background(glowBrush).padding(horizontal = 28.dp),
+    modifier =
+      modifier
+        .background(glowBrush)
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = 24.dp, vertical = 16.dp),
     contentAlignment = Alignment.Center,
   ) {
     Column(
       horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(10.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+      modifier = Modifier.fillMaxWidth().widthIn(max = 440.dp),
     ) {
       Text(
-        text = stringResource(R.string.welcome_headline),
-        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+        text = "Welcome back, $userName!",
+        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
         color = MaterialTheme.colorScheme.onBackground,
         textAlign = TextAlign.Center,
         modifier = Modifier.testTag("empty_welcome_headline"),
       )
       Text(
-        text = stringResource(R.string.welcome_subtitle),
+        text = "Active in $projectName ($projectBranch) · Ready to build",
         style = MaterialTheme.typography.bodyMedium,
         color = ShellTheme.colors.secondaryText,
         textAlign = TextAlign.Center,
         modifier = Modifier.testTag("empty_welcome_subtitle"),
       )
+
+      Spacer(modifier = Modifier.height(4.dp))
+
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        quickPrompts.forEach { prompt ->
+          Surface(
+            onClick = { onSelectPrompt(prompt) },
+            shape = RoundedCornerShape(12.dp),
+            color = ShellTheme.appTheme.surface.copy(alpha = 0.75f),
+            border = BorderStroke(1.dp, ShellTheme.appTheme.border),
+            modifier = Modifier.fillMaxWidth().testTag("welcome_prompt_chip_${prompt.take(8).replace(" ", "_").lowercase()}"),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = prompt,
+                style = MaterialTheme.typography.bodySmall,
+                color = ShellTheme.appTheme.textPrimary,
+              )
+              Icon(
+                imageVector = Icons.AutoMirrored.Outlined.Send,
+                contentDescription = null,
+                tint = ShellTheme.appTheme.accent,
+                modifier = Modifier.size(14.dp),
+              )
+            }
+          }
+        }
+      }
     }
   }
 }
@@ -442,12 +440,6 @@ private fun EmptyWelcomeState(
 private fun ComposerModeStrip(
   agentMode: AgentMode,
   onSelectAgentMode: (AgentMode) -> Unit,
-  isAutoAllowEnabled: Boolean,
-  onToggleApprovalMode: (Boolean) -> Unit,
-  agentEffort: AgentEffort,
-  onSelectAgentEffort: (AgentEffort) -> Unit,
-  isThinkingEnabled: Boolean,
-  onToggleThinking: (Boolean) -> Unit,
   theme: AppThemeSpec,
 ) {
   Row(
@@ -459,76 +451,144 @@ private fun ComposerModeStrip(
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    ModeStripChip(
-      label = agentMode.label,
-      isHighlighted = agentMode == AgentMode.PLAN,
-      theme = theme,
-      testTag = "chip_agent_mode",
+    val isPlanMode = agentMode == AgentMode.PLAN
+    Surface(
       onClick = {
-        val next = if (agentMode == AgentMode.BUILD) AgentMode.PLAN else AgentMode.BUILD
-        onSelectAgentMode(next)
+        onSelectAgentMode(if (isPlanMode) AgentMode.BUILD else AgentMode.PLAN)
       },
-    )
-    ModeStripChip(
-      label = if (isAutoAllowEnabled) "Allow all" else "Ask",
-      isHighlighted = isAutoAllowEnabled,
-      theme = theme,
-      testTag = "chip_approval_mode",
-      onClick = { onToggleApprovalMode(!isAutoAllowEnabled) },
-    )
-    ModeStripChip(
-      label = "Effort: ${agentEffort.label}",
-      isHighlighted = agentEffort == AgentEffort.HIGH,
-      theme = theme,
-      testTag = "chip_effort",
-      onClick = {
-        val next =
-          when (agentEffort) {
-            AgentEffort.LOW -> AgentEffort.MEDIUM
-            AgentEffort.MEDIUM -> AgentEffort.HIGH
-            AgentEffort.HIGH -> AgentEffort.LOW
-          }
-        onSelectAgentEffort(next)
-      },
-    )
-    ModeStripChip(
-      label = "Thinking",
-      isHighlighted = isThinkingEnabled,
-      theme = theme,
-      testTag = "chip_thinking_toggle",
-      onClick = { onToggleThinking(!isThinkingEnabled) },
-    )
+      shape = CircleShape,
+      color = if (isPlanMode) theme.accent.copy(alpha = 0.16f) else theme.surface,
+      border =
+        BorderStroke(
+          width = 1.dp,
+          color = if (isPlanMode) theme.accent.copy(alpha = 0.6f) else theme.border,
+        ),
+      tonalElevation = 0.dp,
+      shadowElevation = 0.dp,
+      modifier = Modifier.width(86.dp).height(32.dp).testTag("chip_agent_mode"),
+    ) {
+      Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center,
+      ) {
+        Text(
+          text = agentMode.label,
+          style = MaterialTheme.typography.labelSmall,
+          color = if (isPlanMode) theme.accent else theme.textPrimary,
+          fontWeight = FontWeight.SemiBold,
+          maxLines = 1,
+        )
+      }
+    }
   }
 }
 
 @Composable
-private fun ModeStripChip(
-  label: String,
-  isHighlighted: Boolean,
+private fun PermissionPolicySelector(
+  currentPolicy: AgentPermissionPolicy,
+  onSelectPolicy: (AgentPermissionPolicy) -> Unit,
   theme: AppThemeSpec,
-  testTag: String,
-  onClick: () -> Unit,
 ) {
-  Surface(
-    onClick = onClick,
-    shape = CircleShape,
-    color = if (isHighlighted) theme.accent.copy(alpha = 0.16f) else theme.surface,
-    border =
-      BorderStroke(
-        width = 1.dp,
-        color = if (isHighlighted) theme.accent.copy(alpha = 0.6f) else theme.border,
-      ),
-    tonalElevation = 0.dp,
-    shadowElevation = 0.dp,
-    modifier = Modifier.testTag(testTag),
-  ) {
-    Text(
-      text = label,
-      style = MaterialTheme.typography.labelSmall,
-      color = if (isHighlighted) theme.accent else theme.textSecondary,
-      fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Medium,
-      modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-    )
+  var expanded by remember { mutableStateOf(false) }
+  val isAuto = currentPolicy != AgentPermissionPolicy.ALWAYS_ASK
+
+  Box {
+    Surface(
+      onClick = { expanded = true },
+      shape = CircleShape,
+      color = if (isAuto) theme.accent.copy(alpha = 0.14f) else ShellTheme.colors.surfaceSubtle,
+      border =
+        BorderStroke(
+          width = 1.dp,
+          color = if (isAuto) theme.accent.copy(alpha = 0.55f) else ShellTheme.colors.border,
+        ),
+      tonalElevation = 0.dp,
+      shadowElevation = 0.dp,
+      modifier = Modifier.heightIn(min = 34.dp).testTag("composer_permission_selector"),
+    ) {
+      Row(
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.Shield,
+          contentDescription = null,
+          tint = if (isAuto) theme.accent else MaterialTheme.colorScheme.onSurface,
+          modifier = Modifier.size(14.dp),
+        )
+        Text(
+          text = currentPolicy.label,
+          style = ShellCodeTextStyles.toolBadge,
+          color = if (isAuto) theme.accent else MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Icon(
+          imageVector = Icons.Outlined.KeyboardArrowDown,
+          contentDescription = "Select permission policy",
+          tint = if (isAuto) theme.accent else MaterialTheme.colorScheme.onSurface,
+          modifier = Modifier.size(16.dp),
+        )
+      }
+    }
+
+    DropdownMenu(
+      expanded = expanded,
+      onDismissRequest = { expanded = false },
+      modifier = Modifier.testTag("permission_policy_dropdown"),
+    ) {
+      val items =
+        listOf(
+          Triple(
+            AgentPermissionPolicy.ALWAYS_ASK,
+            "Always ask (Default)",
+            "Confirm before writing files or running commands",
+          ),
+          Triple(
+            AgentPermissionPolicy.ALLOW_SESSION,
+            "Allow this session",
+            "Auto-approve edits and commands until app closes",
+          ),
+          Triple(
+            AgentPermissionPolicy.ALWAYS_ALLOW,
+            "Always allow",
+            "Auto-approve all agent actions globally",
+          ),
+        )
+      items.forEach { (policy, title, subtitle) ->
+        DropdownMenuItem(
+          text = {
+            Column {
+              Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = ShellTheme.colors.secondaryText,
+              )
+            }
+          },
+          trailingIcon = {
+            if (policy == currentPolicy) {
+              Icon(
+                imageVector = Icons.Outlined.Check,
+                contentDescription = "Selected",
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          },
+          onClick = {
+            onSelectPolicy(policy)
+            expanded = false
+          },
+          modifier = Modifier.testTag("permission_option_${policy.name.lowercase()}"),
+        )
+      }
+    }
   }
 }
 
@@ -537,6 +597,11 @@ private fun AgentComposerBar(
   providerConfigs: List<SavedProviderConfig>,
   chatModelSelection: ChatModelSelection,
   onSelectChatModel: (ChatModelSelection) -> Unit,
+  agentMode: AgentMode,
+  agentEffort: AgentEffort,
+  onSelectAgentEffort: (AgentEffort) -> Unit,
+  permissionPolicy: AgentPermissionPolicy,
+  onSelectPermissionPolicy: (AgentPermissionPolicy) -> Unit,
   isAgentRunning: Boolean,
   onAbortAgent: () -> Unit,
   onOpenSandboxSettings: () -> Unit,
@@ -550,8 +615,9 @@ private fun AgentComposerBar(
   Box(
     modifier =
       Modifier.fillMaxWidth()
-        .navigationBarsPadding()
-        .imePadding()
+        .windowInsetsPadding(
+          WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
+        )
         .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp),
   ) {
     Surface(
@@ -571,7 +637,9 @@ private fun AgentComposerBar(
           onValueChange = { promptText = it },
           placeholder = {
             Text(
-              text = stringResource(R.string.prompt_hint),
+              text =
+                if (agentMode == AgentMode.PLAN) "Plan architecture or audit codebase..."
+                else stringResource(R.string.prompt_hint),
               style = MaterialTheme.typography.bodyMedium,
               color = ShellTheme.colors.secondaryText,
               maxLines = 1,
@@ -665,13 +733,36 @@ private fun AgentComposerBar(
                     onOpenSandboxSettings()
                   },
                 )
+                DropdownMenuItem(
+                  text = { Text("Agent Skills (7 installed)") },
+                  leadingIcon = {
+                    Icon(
+                      imageVector = Icons.Outlined.AutoAwesome,
+                      contentDescription = null,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  },
+                  onClick = {
+                    attachMenuExpanded = false
+                    promptText = if (promptText.isBlank()) "Apply skills to: " else "$promptText (using project skills)"
+                  },
+                )
               }
             }
+
+            PermissionPolicySelector(
+              currentPolicy = permissionPolicy,
+              onSelectPolicy = onSelectPermissionPolicy,
+              theme = activeTheme,
+            )
 
             ChatInputModelSelector(
               providerConfigs = providerConfigs,
               currentSelection = chatModelSelection,
               onSelectModel = onSelectChatModel,
+              agentEffort = agentEffort,
+              onSelectAgentEffort = onSelectAgentEffort,
+              theme = activeTheme,
             )
           }
 
@@ -871,11 +962,20 @@ private fun ChatInputModelSelector(
   providerConfigs: List<SavedProviderConfig>,
   currentSelection: ChatModelSelection,
   onSelectModel: (ChatModelSelection) -> Unit,
+  agentEffort: AgentEffort = AgentEffort.MEDIUM,
+  onSelectAgentEffort: (AgentEffort) -> Unit = {},
+  theme: AppThemeSpec = ShellTheme.appTheme,
 ) {
   var expanded by remember { mutableStateOf(false) }
+  var showEffortSubmenu by remember { mutableStateOf(false) }
   val groupedProviders =
     remember(providerConfigs) {
-      providerConfigs.filter { it.isKeyConfigured && it.enabledModelIds.isNotEmpty() }
+      providerConfigs
+        .filter { it.isKeyConfigured && it.enabledModelIds.isNotEmpty() }
+        .sortedWith(
+          compareByDescending<SavedProviderConfig> { it.providerId == "openrouter" || it.slug == "openrouter" }
+            .thenBy { it.displayName }
+        )
     }
 
   Box {
@@ -889,12 +989,15 @@ private fun ChatInputModelSelector(
         Modifier.heightIn(min = 34.dp)
           .clip(CircleShape)
           .testTag("chat_model_selector_button")
-          .clickable { expanded = true },
+          .clickable {
+            showEffortSubmenu = false
+            expanded = true
+          },
     ) {
       Row(
         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
       ) {
         Icon(
           imageVector = Icons.Outlined.AutoAwesome,
@@ -903,7 +1006,7 @@ private fun ChatInputModelSelector(
           modifier = Modifier.size(14.dp),
         )
         Text(
-          text = currentSelection.displayLabel(),
+          text = "${currentSelection.displayLabel()} · ${agentEffort.label}",
           style = ShellCodeTextStyles.toolBadge,
           color = MaterialTheme.colorScheme.onSurface,
           maxLines = 1,
@@ -911,7 +1014,7 @@ private fun ChatInputModelSelector(
         )
         Icon(
           imageVector = Icons.Outlined.KeyboardArrowDown,
-          contentDescription = "Select chat model",
+          contentDescription = "Select chat model and thinking effort",
           tint = MaterialTheme.colorScheme.onSurface,
           modifier = Modifier.size(16.dp),
         )
@@ -920,147 +1023,285 @@ private fun ChatInputModelSelector(
 
     DropdownMenu(
       expanded = expanded,
-      onDismissRequest = { expanded = false },
-      modifier = Modifier.testTag("chat_model_dropdown"),
+      onDismissRequest = {
+        showEffortSubmenu = false
+        expanded = false
+      },
+      modifier = Modifier.widthIn(min = 250.dp).testTag("chat_model_dropdown"),
     ) {
-      // Top-level Global Auto-Routing option
-      DropdownMenuItem(
-        text = {
-          Column {
-            Text(
-              text = stringResource(R.string.label_model_auto),
-              style = MaterialTheme.typography.titleSmall,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-              text = "Route across all active providers by availability & task",
-              style = MaterialTheme.typography.labelSmall,
-              color = ShellTheme.colors.secondaryText,
-            )
-          }
-        },
-        leadingIcon = {
+      if (showEffortSubmenu) {
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .clickable { showEffortSubmenu = false }
+              .padding(horizontal = 12.dp, vertical = 8.dp)
+              .testTag("effort_submenu_back"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
           Icon(
-            imageVector = Icons.Outlined.AutoAwesome,
-            contentDescription = null,
+            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+            contentDescription = "Back to models",
+            tint = theme.textSecondary,
             modifier = Modifier.size(18.dp),
           )
-        },
-        trailingIcon = {
-          if (currentSelection is ChatModelSelection.GlobalAuto) {
-            Icon(
-              imageVector = Icons.Outlined.Check,
-              contentDescription = "Selected",
-              modifier = Modifier.size(18.dp),
-            )
-          }
-        },
-        onClick = {
-          onSelectModel(ChatModelSelection.GlobalAuto)
-          expanded = false
-        },
-        modifier = Modifier.testTag("model_option_global_auto"),
-      )
-
-      if (groupedProviders.isEmpty()) {
+          Text(
+            text = "Thinking effort",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = theme.textPrimary,
+          )
+        }
         HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+        AgentEffort.entries.forEach { effort ->
+          val isEffortSelected = effort == agentEffort
+          DropdownMenuItem(
+            text = {
+              Text(
+                text = effort.label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (isEffortSelected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (isEffortSelected) theme.accent else MaterialTheme.colorScheme.onSurface,
+              )
+            },
+            trailingIcon = {
+              if (isEffortSelected) {
+                Icon(
+                  imageVector = Icons.Outlined.Check,
+                  contentDescription = "Selected",
+                  tint = theme.accent,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            },
+            onClick = {
+              onSelectAgentEffort(effort)
+              showEffortSubmenu = false
+              expanded = false
+            },
+            modifier = Modifier.testTag("effort_option_${effort.name.lowercase()}"),
+          )
+        }
+      } else {
+        var renderedEffortTrigger = false
+        val isGlobalAutoSelected = currentSelection is ChatModelSelection.GlobalAuto
+
+        Text(
+          text = "Model",
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.SemiBold,
+          color = theme.textSecondary,
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+        )
+
         DropdownMenuItem(
           text = {
-            Text(
-              text = "Save models in Keys tab to pin specific models",
-              style = MaterialTheme.typography.bodySmall,
-              color = ShellTheme.colors.secondaryText,
+            Column {
+              Text(
+                text = stringResource(R.string.label_model_auto),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = "Route across all active providers",
+                style = MaterialTheme.typography.labelSmall,
+                color = ShellTheme.colors.secondaryText,
+              )
+            }
+          },
+          leadingIcon = {
+            Icon(
+              imageVector = Icons.Outlined.AutoAwesome,
+              contentDescription = null,
+              tint = if (isGlobalAutoSelected) theme.accent else MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.size(18.dp),
             )
           },
-          enabled = false,
-          onClick = {},
+          trailingIcon = {
+            if (isGlobalAutoSelected) {
+              renderedEffortTrigger = true
+              ModelEffortInlineTrigger(
+                effortLabel = agentEffort.label,
+                theme = theme,
+                onClick = { showEffortSubmenu = true },
+              )
+            }
+          },
+          onClick = {
+            if (isGlobalAutoSelected) {
+              showEffortSubmenu = true
+            } else {
+              onSelectModel(ChatModelSelection.GlobalAuto)
+              expanded = false
+            }
+          },
+          modifier = Modifier.testTag("model_option_global_auto"),
         )
-      } else {
-        groupedProviders.forEach { provider ->
+
+        if (groupedProviders.isEmpty()) {
           HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-          Text(
-            text = provider.displayName.uppercase(),
-            style = ShellCodeTextStyles.toolBadge,
-            color = ShellTheme.colors.secondaryText,
-            modifier =
-              Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                .testTag("model_group_header_${provider.providerId}"),
+          DropdownMenuItem(
+            text = {
+              Text(
+                text = "Save models in Keys tab to pin specific models",
+                style = MaterialTheme.typography.bodySmall,
+                color = ShellTheme.colors.secondaryText,
+              )
+            },
+            enabled = false,
+            onClick = {},
           )
-
-          if (provider.supportsProviderAuto) {
-            val isProviderAutoSelected =
-              currentSelection is ChatModelSelection.ProviderAuto &&
-                currentSelection.providerId == provider.providerId
-            DropdownMenuItem(
-              text = {
-                Text(
-                  text = provider.autoRouteLabel,
-                  style = MaterialTheme.typography.titleSmall,
-                  color = MaterialTheme.colorScheme.onSurface,
-                )
-              },
-              trailingIcon = {
-                if (isProviderAutoSelected) {
-                  Icon(
-                    imageVector = Icons.Outlined.Check,
-                    contentDescription = "Selected",
-                    modifier = Modifier.size(18.dp),
-                  )
-                }
-              },
-              onClick = {
-                onSelectModel(
-                  ChatModelSelection.ProviderAuto(
-                    providerId = provider.providerId,
-                    providerSlug = provider.slug,
-                    providerName = provider.displayName,
-                  )
-                )
-                expanded = false
-              },
-              modifier = Modifier.testTag("model_option_provider_auto_${provider.providerId}"),
+        } else {
+          groupedProviders.forEach { provider ->
+            HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+            Text(
+              text = provider.displayName.uppercase(),
+              style = ShellCodeTextStyles.toolBadge,
+              color = ShellTheme.colors.secondaryText,
+              modifier =
+                Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                  .testTag("model_group_header_${provider.providerId}"),
             )
-          }
 
-          provider.enabledModelIds.forEach { modelId ->
-            val isModelSelected =
-              currentSelection is ChatModelSelection.SpecificModel &&
-                currentSelection.providerId == provider.providerId &&
-                currentSelection.modelId == modelId
-            DropdownMenuItem(
-              text = {
-                Text(
-                  text = modelId,
-                  style = ShellCodeTextStyles.codeSnippet,
-                  color = MaterialTheme.colorScheme.onSurface,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              },
-              trailingIcon = {
-                if (isModelSelected) {
-                  Icon(
-                    imageVector = Icons.Outlined.Check,
-                    contentDescription = "Selected",
-                    modifier = Modifier.size(18.dp),
+            if (provider.supportsProviderAuto) {
+              val isProviderAutoSelected =
+                currentSelection is ChatModelSelection.ProviderAuto &&
+                  currentSelection.providerId == provider.providerId
+              DropdownMenuItem(
+                text = {
+                  Text(
+                    text = provider.autoRouteLabel,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
                   )
-                }
-              },
-              onClick = {
-                onSelectModel(
-                  ChatModelSelection.SpecificModel(
-                    providerId = provider.providerId,
-                    providerName = provider.displayName,
-                    modelId = modelId,
+                },
+                trailingIcon = {
+                  if (isProviderAutoSelected) {
+                    renderedEffortTrigger = true
+                    ModelEffortInlineTrigger(
+                      effortLabel = agentEffort.label,
+                      theme = theme,
+                      onClick = { showEffortSubmenu = true },
+                    )
+                  }
+                },
+                onClick = {
+                  if (isProviderAutoSelected) {
+                    showEffortSubmenu = true
+                  } else {
+                    onSelectModel(
+                      ChatModelSelection.ProviderAuto(
+                        providerId = provider.providerId,
+                        providerSlug = provider.slug,
+                        providerName = provider.displayName,
+                      )
+                    )
+                    expanded = false
+                  }
+                },
+                modifier = Modifier.testTag("model_option_provider_auto_${provider.providerId}"),
+              )
+            }
+
+            provider.enabledModelIds.forEach { modelId ->
+              val isModelSelected =
+                currentSelection is ChatModelSelection.SpecificModel &&
+                  currentSelection.providerId == provider.providerId &&
+                  currentSelection.modelId == modelId
+              DropdownMenuItem(
+                text = {
+                  Text(
+                    text = modelId.substringAfterLast('/'),
+                    style = ShellCodeTextStyles.codeSnippet,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                   )
-                )
-                expanded = false
-              },
-              modifier = Modifier.testTag("model_option_${provider.providerId}_$modelId"),
-            )
+                },
+                trailingIcon = {
+                  if (isModelSelected) {
+                    renderedEffortTrigger = true
+                    ModelEffortInlineTrigger(
+                      effortLabel = agentEffort.label,
+                      theme = theme,
+                      onClick = { showEffortSubmenu = true },
+                    )
+                  }
+                },
+                onClick = {
+                  if (isModelSelected) {
+                    showEffortSubmenu = true
+                  } else {
+                    onSelectModel(
+                      ChatModelSelection.SpecificModel(
+                        providerId = provider.providerId,
+                        providerName = provider.displayName,
+                        modelId = modelId,
+                      )
+                    )
+                    expanded = false
+                  }
+                },
+                modifier = Modifier.testTag("model_option_${provider.providerId}_$modelId"),
+              )
+            }
           }
         }
+
+        if (!renderedEffortTrigger) {
+          HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+          DropdownMenuItem(
+            text = {
+              Text(
+                text = "Thinking effort",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            },
+            trailingIcon = {
+              ModelEffortInlineTrigger(
+                effortLabel = agentEffort.label,
+                theme = theme,
+                onClick = { showEffortSubmenu = true },
+              )
+            },
+            onClick = { showEffortSubmenu = true },
+          )
+        }
       }
+    }
+  }
+}
+
+@Composable
+private fun ModelEffortInlineTrigger(
+  effortLabel: String,
+  theme: AppThemeSpec,
+  onClick: () -> Unit,
+) {
+  Surface(
+    onClick = onClick,
+    shape = RoundedCornerShape(8.dp),
+    color = theme.accent.copy(alpha = 0.14f),
+    modifier = Modifier.testTag("model_effort_trigger"),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+      Text(
+        text = effortLabel,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = theme.accent,
+      )
+      Icon(
+        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+        contentDescription = "Select thinking effort",
+        tint = theme.accent,
+        modifier = Modifier.size(14.dp),
+      )
     }
   }
 }
@@ -1460,6 +1701,164 @@ private fun launchExternalBrowser(
     true
   }.getOrDefault(false)
 
+private sealed interface MessageSegment {
+  data class Text(val content: String) : MessageSegment
+  data class CodeBlock(val language: String, val code: String) : MessageSegment
+}
+
+private fun parseMessageSegments(rawText: String): List<MessageSegment> {
+  val segments = mutableListOf<MessageSegment>()
+  val pattern = Regex("```([a-zA-Z0-9_-]*)[\\r\\n]([\\s\\S]*?)(?:```|\$)")
+  var lastIndex = 0
+
+  for (match in pattern.findAll(rawText)) {
+    val start = match.range.first
+    if (start > lastIndex) {
+      val textBefore = rawText.substring(lastIndex, start)
+      if (textBefore.isNotBlank()) {
+        segments.add(MessageSegment.Text(textBefore))
+      }
+    }
+    val lang = match.groupValues.getOrNull(1)?.trim().orEmpty()
+    val code = match.groupValues.getOrNull(2)?.trimEnd('\r', '\n').orEmpty()
+    segments.add(MessageSegment.CodeBlock(lang, code))
+    lastIndex = match.range.last + 1
+  }
+
+  if (lastIndex < rawText.length) {
+    val remaining = rawText.substring(lastIndex)
+    if (remaining.isNotBlank()) {
+      segments.add(MessageSegment.Text(remaining))
+    }
+  }
+
+  return if (segments.isEmpty()) listOf(MessageSegment.Text(rawText)) else segments
+}
+
+@Composable
+private fun CodeBlockCard(
+  language: String,
+  code: String,
+  theme: AppThemeSpec,
+  modifier: Modifier = Modifier,
+) {
+  val clipboardManager = LocalClipboardManager.current
+  var isCopied by remember { mutableStateOf(false) }
+  val lineCount = remember(code) { code.lines().size }
+  var isExpanded by remember(code) { mutableStateOf(lineCount <= 10) }
+  val isDark = theme.mode == "dark"
+
+  val codeLang = remember(language) {
+    when (language.lowercase()) {
+      "kt", "kotlin" -> CodeLanguage.KOTLIN
+      "py", "python" -> CodeLanguage.PYTHON
+      "ts", "tsx", "js", "jsx", "typescript", "javascript" -> CodeLanguage.TYPESCRIPT
+      "rs", "rust" -> CodeLanguage.RUST
+      "json" -> CodeLanguage.JSON
+      "sh", "bash", "shell", "zsh" -> CodeLanguage.BASH
+      else -> CodeLanguage.PLAIN
+    }
+  }
+
+  val highlighted = remember(code, codeLang, isDark, theme) {
+    SyntaxHighlighter.highlight(
+      code = code,
+      language = codeLang,
+      isDarkTheme = isDark,
+      syntaxColors = theme.syntax,
+      textPrimary = theme.textPrimary,
+      textMuted = theme.textMuted,
+    )
+  }
+
+  Surface(
+    shape = RoundedCornerShape(10.dp),
+    color = theme.surfaceSolid.copy(alpha = 0.88f),
+    border = BorderStroke(1.dp, theme.border),
+    tonalElevation = 0.dp,
+    shadowElevation = 0.dp,
+    modifier = modifier.fillMaxWidth(),
+  ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+      Row(
+        modifier =
+          Modifier.fillMaxWidth()
+            .background(ShellTheme.colors.surfaceSubtle)
+            .clickable { isExpanded = !isExpanded }
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text(
+            text = if (language.isNotBlank()) language.uppercase() else "CODE",
+            style = ShellCodeTextStyles.toolBadge,
+            color = theme.textSecondary,
+          )
+          Text(
+            text = if (isExpanded) "$lineCount lines" else "$lineCount lines · Tap to expand",
+            style = MaterialTheme.typography.labelSmall,
+            color = theme.textMuted,
+          )
+        }
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier =
+              Modifier.clickable {
+                clipboardManager.setText(AnnotatedString(code))
+                isCopied = true
+              }.padding(4.dp),
+          ) {
+            Icon(
+              imageVector = if (isCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+              contentDescription = "Copy code",
+              tint = if (isCopied) theme.accent else theme.textSecondary,
+              modifier = Modifier.size(14.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+              text = if (isCopied) "Copied" else "Copy",
+              style = MaterialTheme.typography.labelSmall,
+              color = if (isCopied) theme.accent else theme.textSecondary,
+            )
+          }
+          Icon(
+            imageVector = if (isExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            contentDescription = if (isExpanded) "Collapse code" else "Expand code",
+            tint = theme.textMuted,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+      }
+      AnimatedVisibility(visible = isExpanded) {
+        Column {
+          HorizontalDivider(thickness = 1.dp, color = theme.border)
+          Box(
+            modifier =
+              Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+          ) {
+            SelectionContainer {
+              Text(
+                text = highlighted,
+                style = ShellCodeTextStyles.codeSnippet,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 @Composable
 private fun AgentMessageBlock(
   message: AgentMessage,
@@ -1559,12 +1958,31 @@ private fun AgentMessageBlock(
     }
 
     if (message.body.isNotBlank()) {
-      SelectionContainer {
-        Text(
-          text = message.body,
-          style = MaterialTheme.typography.bodyMedium,
-          color = if (isErrorMsg) theme.danger else theme.textPrimary,
-        )
+      val segments = remember(message.body) { parseMessageSegments(message.body) }
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        segments.forEach { segment ->
+          when (segment) {
+            is MessageSegment.Text -> {
+              SelectionContainer {
+                Text(
+                  text = segment.content,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = if (isErrorMsg) theme.danger else theme.textPrimary,
+                )
+              }
+            }
+            is MessageSegment.CodeBlock -> {
+              CodeBlockCard(
+                language = segment.language,
+                code = segment.code,
+                theme = theme,
+              )
+            }
+          }
+        }
       }
     }
 
@@ -1666,8 +2084,10 @@ private fun AgentMessageBlock(
 
 @Composable
 private fun ToolResultObservationRow(result: ToolExecutionResult) {
+  var expanded by remember(result.toolCallId) { mutableStateOf(false) }
+
   Surface(
-    shape = MaterialTheme.shapes.extraSmall,
+    shape = RoundedCornerShape(10.dp),
     color = MaterialTheme.colorScheme.surface,
     border =
       BorderStroke(
@@ -1676,41 +2096,94 @@ private fun ToolResultObservationRow(result: ToolExecutionResult) {
       ),
     tonalElevation = 0.dp,
     shadowElevation = 0.dp,
-    modifier = Modifier.fillMaxWidth(),
+    modifier =
+      Modifier.fillMaxWidth()
+        .testTag("tool_result_card_${result.toolCallId}")
+        .clickable { expanded = !expanded },
   ) {
-    SelectionContainer {
-      Column(
-        modifier = Modifier.padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+    Column(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Text(
-          text = "OBSERVATION · ${result.toolName}",
-          style = ShellCodeTextStyles.toolBadge,
-          color =
+        Icon(
+          imageVector = if (result.success) Icons.Outlined.CheckCircle else Icons.Outlined.Close,
+          contentDescription = null,
+          tint =
             if (result.success) ShellTheme.colors.diffAddedText else ShellTheme.colors.dangerAccent,
+          modifier = Modifier.size(15.dp),
+        )
+        Text(
+          text = result.toolName,
+          style = ShellCodeTextStyles.toolBadge,
+          color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
           text = result.summary,
           style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-          text = result.jsonPayload,
-          style = ShellCodeTextStyles.codeSnippet,
           color = ShellTheme.colors.secondaryText,
-          maxLines = 3,
+          maxLines = 1,
           overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
         )
+        Icon(
+          imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+          contentDescription = if (expanded) "Collapse output" else "Expand output",
+          tint = ShellTheme.colors.secondaryText,
+          modifier = Modifier.size(16.dp),
+        )
+      }
+
+      AnimatedVisibility(visible = expanded) {
+        SelectionContainer {
+          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+            Text(
+              text = result.summary,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (result.jsonPayload.isNotBlank()) {
+              Text(
+                text = result.jsonPayload,
+                style = ShellCodeTextStyles.codeSnippet,
+                color = ShellTheme.colors.secondaryText,
+                modifier = Modifier.testTag("tool_result_payload_${result.toolCallId}"),
+              )
+            }
+          }
+        }
       }
     }
   }
 }
+
+private fun formatToolTargetSummary(toolCall: AgentToolCall): String =
+  when (toolCall) {
+    is AgentToolCall.ReadFile -> toolCall.path
+    is AgentToolCall.WriteFile -> "${toolCall.path} (${toolCall.proposedContent.lines().size} lines)"
+    is AgentToolCall.DeleteFile -> toolCall.path
+    is AgentToolCall.CreateDir -> toolCall.path
+    is AgentToolCall.ListDir -> toolCall.path
+    is AgentToolCall.QueryMarketSnapshot -> toolCall.symbols.joinToString(", ")
+    is AgentToolCall.RunCommand -> toolCall.command
+    is AgentToolCall.GitSync ->
+      listOfNotNull(
+        toolCall.action.name.lowercase(),
+        toolCall.repoFullName.takeIf { it.isNotBlank() },
+      ).joinToString(" · ")
+  }
 
 @Composable
 private fun ToolCallSchemaRow(
   toolCall: AgentToolCall,
   onClick: () -> Unit,
 ) {
+  var expanded by remember(toolCall.id) { mutableStateOf(false) }
   val isPending =
     toolCall.requiresHitlApproval && toolCall.approvalStatus == ApprovalStatus.PENDING_APPROVAL
   val borderColor =
@@ -1723,7 +2196,7 @@ private fun ToolCallSchemaRow(
     }
 
   Surface(
-    shape = MaterialTheme.shapes.extraSmall,
+    shape = RoundedCornerShape(10.dp),
     color = ShellTheme.colors.surfaceSubtle,
     border = BorderStroke(1.dp, borderColor),
     tonalElevation = 0.dp,
@@ -1731,56 +2204,66 @@ private fun ToolCallSchemaRow(
     modifier =
       Modifier.fillMaxWidth()
         .testTag("tool_call_card_${toolCall.id}")
-        .clickable(onClick = onClick),
+        .clickable {
+          if (isPending) {
+            onClick()
+          } else {
+            expanded = !expanded
+          }
+        },
   ) {
     Column(
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
       verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Icon(
-            imageVector =
-              when (toolCall.approvalStatus) {
-                ApprovalStatus.APPROVED,
-                ApprovalStatus.AUTO_PERMITTED -> Icons.Outlined.CheckCircle
-                ApprovalStatus.REJECTED -> Icons.Outlined.Close
-                ApprovalStatus.PENDING_APPROVAL -> Icons.Outlined.Terminal
-              },
-            contentDescription = null,
-            tint =
-              if (isPending && toolCall.riskLevel == ToolRiskLevel.DESTRUCTIVE) {
-                ShellTheme.colors.dangerAccent
-              } else {
-                MaterialTheme.colorScheme.onSurface
-              },
-            modifier = Modifier.size(15.dp),
-          )
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = toolCall.toolName,
-            style = ShellCodeTextStyles.toolBadge,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-        }
-
+        Icon(
+          imageVector =
+            when (toolCall.approvalStatus) {
+              ApprovalStatus.APPROVED,
+              ApprovalStatus.AUTO_PERMITTED -> Icons.Outlined.CheckCircle
+              ApprovalStatus.REJECTED -> Icons.Outlined.Close
+              ApprovalStatus.PENDING_APPROVAL -> Icons.Outlined.Terminal
+            },
+          contentDescription = null,
+          tint =
+            if (isPending && toolCall.riskLevel == ToolRiskLevel.DESTRUCTIVE) {
+              ShellTheme.colors.dangerAccent
+            } else {
+              MaterialTheme.colorScheme.onSurface
+            },
+          modifier = Modifier.size(15.dp),
+        )
+        Text(
+          text = toolCall.toolName,
+          style = ShellCodeTextStyles.toolBadge,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+          text = formatToolTargetSummary(toolCall),
+          style = MaterialTheme.typography.bodySmall,
+          color = ShellTheme.colors.secondaryText,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
         ApprovalPill(
           status = toolCall.approvalStatus,
           isDestructive = toolCall.riskLevel == ToolRiskLevel.DESTRUCTIVE,
         )
+        if (!isPending) {
+          Icon(
+            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            contentDescription = if (expanded) "Collapse details" else "Expand details",
+            tint = ShellTheme.colors.secondaryText,
+            modifier = Modifier.size(16.dp),
+          )
+        }
       }
-
-      Text(
-        text = toolCall.schemaPayloadJson,
-        style = ShellCodeTextStyles.codeSnippet,
-        color = ShellTheme.colors.secondaryText,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-      )
 
       if (isPending) {
         Row(
@@ -1794,10 +2277,30 @@ private fun ToolCallSchemaRow(
             modifier = Modifier.size(14.dp),
           )
           Text(
-            text = "Tap to review summary & accept or decline",
+            text = "Tap to review diff & accept or decline",
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
             color = MaterialTheme.colorScheme.onSurface,
           )
+        }
+      }
+
+      AnimatedVisibility(visible = expanded) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+          Text(
+            text = toolCall.schemaPayloadJson,
+            style = ShellCodeTextStyles.codeSnippet,
+            color = ShellTheme.colors.secondaryText,
+            modifier = Modifier.testTag("tool_call_details_${toolCall.id}"),
+          )
+          if (toolCall.requiresHitlApproval) {
+            Text(
+              text = "Open full review sheet",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.clickable(onClick = onClick).padding(vertical = 2.dp),
+            )
+          }
         }
       }
     }

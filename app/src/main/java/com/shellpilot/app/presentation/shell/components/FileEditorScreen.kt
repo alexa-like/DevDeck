@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.shellpilot.app.domain.model.RecentEditorFile
 import com.shellpilot.app.domain.model.WorkspaceFilePreview
 import com.shellpilot.app.ui.syntax.CodeLanguage
 import com.shellpilot.app.ui.syntax.SyntaxHighlighter
@@ -90,6 +91,9 @@ fun FileEditorScreen(
   onSaveFile: (relativePath: String, content: String) -> Unit,
   onRenameFile: (oldRelativePath: String, newRelativePath: String) -> Unit,
   onDeleteFile: (relativePath: String) -> Unit,
+  recentFiles: List<RecentEditorFile> = emptyList(),
+  onSelectRecentFile: (String) -> Unit = {},
+  applyWindowInsets: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
   var editorValue by remember(preview.path) {
@@ -190,9 +194,13 @@ fun FileEditorScreen(
     modifier =
       modifier
         .fillMaxSize()
-        .statusBarsPadding()
-        .navigationBarsPadding()
-        .imePadding()
+        .then(
+          if (applyWindowInsets) {
+            Modifier.statusBarsPadding().navigationBarsPadding().imePadding()
+          } else {
+            Modifier.imePadding()
+          }
+        )
         .testTag("file_editor_screen"),
   ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -372,6 +380,52 @@ fun FileEditorScreen(
         }
       }
       HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+
+      if (recentFiles.isNotEmpty()) {
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .background(activeTheme.surfaceSolid.copy(alpha = 0.72f))
+              .horizontalScroll(rememberScrollState())
+              .padding(horizontal = 10.dp, vertical = 6.dp)
+              .testTag("ide_recent_files_bar"),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          recentFiles.take(5).forEach { recent ->
+            val isSelected = recent.path == preview.path
+            Surface(
+              onClick = {
+                if (!isSelected) {
+                  onSelectRecentFile(recent.path)
+                }
+              },
+              shape = RoundedCornerShape(8.dp),
+              color =
+                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                else ShellTheme.colors.surfaceSubtle,
+              border =
+                BorderStroke(
+                  1.dp,
+                  if (isSelected) MaterialTheme.colorScheme.primary else ShellTheme.colors.border,
+                ),
+              modifier = Modifier.heightIn(min = 32.dp).testTag("ide_recent_file_${recent.path}"),
+            ) {
+              Text(
+                text = recent.fileName,
+                style = ShellCodeTextStyles.toolBadge,
+                color =
+                  if (isSelected) MaterialTheme.colorScheme.primary
+                  else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              )
+            }
+          }
+        }
+        HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+      }
 
       // Code Editor Area with Line Numbers & Syntax Highlighting
       val lines = remember(editorValue.text) { editorValue.text.split('\n') }

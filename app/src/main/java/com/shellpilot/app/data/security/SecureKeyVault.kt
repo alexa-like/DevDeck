@@ -9,8 +9,12 @@ import com.shellpilot.app.domain.model.KeyCategory
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
 import com.shellpilot.app.domain.model.ModelTestStatus
+import com.shellpilot.app.domain.model.ModelTier
+import com.shellpilot.app.domain.model.ModelTierClassifier
 import com.shellpilot.app.domain.model.PRECONFIGURED_PROVIDERS
 import com.shellpilot.app.domain.model.PRECONFIGURED_SANDBOX_PROVIDERS
+import com.shellpilot.app.domain.model.ProviderApiKeyEntry
+import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.ProviderKeySlot
 import com.shellpilot.app.domain.model.ProviderModelInfo
 import com.shellpilot.app.domain.model.SandboxAdapterKind
@@ -118,35 +122,175 @@ class SecureKeyVault(
     mutex.withLock {
       withContext(ioDispatcher) {
         runCatching {
-          prefs.edit().remove(secretPrefKey(alias)).commit()
-          refreshStateLocked()
-          val affectedProvider =
-            _providerConfigs.value.firstOrNull { it.keystoreAlias == alias }
-          if (affectedProvider != null) {
-            val currentSel = _chatModelSelection.value
-            val pointsToRevoked =
-              (currentSel is ChatModelSelection.ProviderAuto &&
-                currentSel.providerId == affectedProvider.providerId) ||
-                (currentSel is ChatModelSelection.SpecificModel &&
-                  currentSel.providerId == affectedProvider.providerId)
-            if (pointsToRevoked) {
-              persistChatSelectionLocked(ChatModelSelection.GlobalAuto)
-            }
-          }
-          val affectedSandbox =
-            _sandboxProviders.value.firstOrNull {
-              it.keystoreAlias == alias || it.secondaryKeystoreAlias == alias
-            }
-          if (
-            affectedSandbox != null &&
-              affectedSandbox.providerId == _activeSandboxProviderId.value &&
-              !affectedSandbox.isReadyToActivate
-          ) {
-            persistActiveSandboxProviderLocked(DEFAULT_SANDBOX_PROVIDER_ID)
-          }
+          revokeAliasLocked(alias = alias, providerIdHint = null)
         }
       }
     }
+
+  override suspend fun addProviderApiKey(
+    providerId: String,
+    label: String,
+    secretChars: CharArray,
+  ): Result<ProviderApiKeyEntry> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        try {
+          val trimmed = String(secretChars).trim()
+          require(trimmed.isNotEmpty()) { "API key cannot be blank." }
+          val targetProvider =
+            _providerConfigs.value.firstOrNull { it.providerId == providerId }
+              ?: throw IllegalArgumentException("Unknown provider '$providerId'.")
+
+          val primaryAlias =
+            PRECONFIGURED_PROVIDERS.firstOrNull { it.id == providerId }?.keystoreAlias
+              ?: loadCustomProviderDefsLocked().firstOrNull { it.providerId == providerId }?.keystoreAlias
+              ?: targetProvider.keystoreAlias
+
+          val metadataMap = loadProviderMetadataLocked().toMutableMap()
+          val existingMeta = metadataMap[providerId] ?: ProviderModelMetadata()
+          val activeSlots = resolveActiveKeySlotsLocked(primaryAlias, existingMeta).toMutableList()
+
+          val primaryInUse =
+            activeSlots.any { it.alias == primaryAlias } ||
+              !prefs.getString(secretPrefKey(primaryAlias), null).isNullOrBlank()
+          val chosenAlias =
+            if (!primaryInUse) {
+              primaryAlias
+            } else {
+              generateUniqueMultiKeyAlias(providerId, activeSlots.map { it.alias }.toSet())
+            }
+          require(isAllowedAlias(chosenAlias)) { "Invalid BYOK alias generated: $chosenAlias" }
+
+          val nextIndex = activeSlots.size + 1
+          val cleanLabel = label.trim().ifEmpty { "Key #$nextIndex" }
+          val keyId =
+            if (chosenAlias == primaryAlias && activeSlots.isEmpty()) "primary"
+            else "key_${System.currentTimeMillis()}_$nextIndex"
+
+          prefs.edit().putString(secretPrefKey(chosenAlias), trimmed).commit()
+          activeSlots.add(
+            StoredKeySlotMeta(
+              keyId = keyId,
+              alias = chosenAlias,
+              label = cleanLabel,
+            )
+          )
+          metadataMap[providerId] = existingMeta.copy(keySlots = activeSlots)
+          saveProviderMetadataLocked(metadataMap)
+          refreshStateLocked()
+
+          val refreshed = _providerConfigs.value.first { it.providerId == providerId }
+          Result.success(refreshed.apiKeys.first { it.alias == chosenAlias })
+        } catch (t: Throwable) {
+          Result.failure(t)
+        } finally {
+          secretChars.fill('\u0000')
+        }
+      }
+    }
+
+  override suspend fun revokeProviderApiKey(providerId: String, alias: String): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          revokeAliasLocked(alias = alias, providerIdHint = providerId)
+        }
+      }
+    }
+
+  override suspend fun setProviderKeyRoutingMode(
+    providerId: String,
+    mode: ProviderKeyRoutingMode,
+  ): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val map = loadProviderMetadataLocked().toMutableMap()
+          val existing = map[providerId] ?: ProviderModelMetadata()
+          map[providerId] = existing.copy(keyRoutingMode = mode)
+          saveProviderMetadataLocked(map)
+          refreshStateLocked()
+        }
+      }
+    }
+
+  override suspend fun updateKeyTestStatus(
+    providerId: String,
+    alias: String,
+    success: Boolean,
+    message: String?,
+  ): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val primaryAlias =
+            PRECONFIGURED_PROVIDERS.firstOrNull { it.id == providerId }?.keystoreAlias
+              ?: loadCustomProviderDefsLocked().firstOrNull { it.providerId == providerId }?.keystoreAlias
+              ?: return@runCatching
+          val map = loadProviderMetadataLocked().toMutableMap()
+          val existing = map[providerId] ?: ProviderModelMetadata()
+          val slots = resolveActiveKeySlotsLocked(primaryAlias, existing).map { slot ->
+            if (slot.alias == alias) {
+              slot.copy(lastTestSuccess = success, lastTestMessage = message)
+            } else {
+              slot
+            }
+          }
+          map[providerId] = existing.copy(keySlots = slots)
+          saveProviderMetadataLocked(map)
+          refreshStateLocked()
+        }
+      }
+    }
+
+  private fun revokeAliasLocked(alias: String, providerIdHint: String?) {
+    prefs.edit().remove(secretPrefKey(alias)).commit()
+
+    val metadataMap = loadProviderMetadataLocked().toMutableMap()
+    var mutatedMetadata = false
+    val keysToScan =
+      if (providerIdHint != null) listOf(providerIdHint) else metadataMap.keys.toList()
+    for (pid in keysToScan) {
+      val meta = metadataMap[pid] ?: continue
+      val filtered = meta.keySlots.filterNot { it.alias == alias }
+      if (filtered.size != meta.keySlots.size) {
+        metadataMap[pid] = meta.copy(keySlots = filtered)
+        mutatedMetadata = true
+      }
+    }
+    if (mutatedMetadata) {
+      saveProviderMetadataLocked(metadataMap)
+    }
+
+    refreshStateLocked()
+
+    val currentSel = _chatModelSelection.value
+    val selectedProviderId =
+      when (currentSel) {
+        is ChatModelSelection.ProviderAuto -> currentSel.providerId
+        is ChatModelSelection.SpecificModel -> currentSel.providerId
+        is ChatModelSelection.GlobalAuto -> null
+      }
+    if (selectedProviderId != null) {
+      val affectedProvider =
+        _providerConfigs.value.firstOrNull { it.providerId == selectedProviderId }
+      if (affectedProvider != null && !affectedProvider.isKeyConfigured) {
+        persistChatSelectionLocked(ChatModelSelection.GlobalAuto)
+      }
+    }
+
+    val affectedSandbox =
+      _sandboxProviders.value.firstOrNull {
+        it.keystoreAlias == alias || it.secondaryKeystoreAlias == alias
+      }
+    if (
+      affectedSandbox != null &&
+        affectedSandbox.providerId == _activeSandboxProviderId.value &&
+        !affectedSandbox.isReadyToActivate
+    ) {
+      persistActiveSandboxProviderLocked(DEFAULT_SANDBOX_PROVIDER_ID)
+    }
+  }
 
   override suspend fun readSecret(alias: String): String? =
     mutex.withLock {
@@ -257,10 +401,14 @@ class SecureKeyVault(
           saveCustomProviderDefsLocked(existingList)
 
           val metadataMap = loadProviderMetadataLocked().toMutableMap()
-          metadataMap.remove(providerId)
+          val removedMeta = metadataMap.remove(providerId)
           saveProviderMetadataLocked(metadataMap)
 
-          prefs.edit().remove(secretPrefKey(target.keystoreAlias)).commit()
+          val editor = prefs.edit().remove(secretPrefKey(target.keystoreAlias))
+          removedMeta?.keySlots?.forEach { slot ->
+            editor.remove(secretPrefKey(slot.alias))
+          }
+          editor.commit()
           refreshStateLocked()
 
           val currentSel = _chatModelSelection.value
@@ -348,8 +496,14 @@ class SecureKeyVault(
         runCatching {
           val map = loadProviderMetadataLocked().toMutableMap()
           val existing = map[providerId] ?: ProviderModelMetadata()
+          val baseModels =
+            if (existing.fetchedModels.isNotEmpty()) {
+              existing.fetchedModels
+            } else {
+              PRECONFIGURED_PROVIDERS.firstOrNull { it.id == providerId }?.defaultModels.orEmpty()
+            }
           val updatedModels =
-            existing.fetchedModels.map { item ->
+            baseModels.map { item ->
               if (item.id == modelId) item.copy(testStatus = status, testMessage = message)
               else item
             }
@@ -566,7 +720,7 @@ class SecureKeyVault(
       val masked =
         when {
           !configured -> null
-          unlocked -> maskSecret(stored!!)
+          unlocked -> maskSecret(stored)
           else -> "LOCKED"
         }
       ProviderKeySlot(
@@ -588,59 +742,107 @@ class SecureKeyVault(
 
     val defaults =
       PRECONFIGURED_PROVIDERS.map { entry ->
-        val stored = prefs.getString(secretPrefKey(entry.keystoreAlias), null)
-        val configured = !stored.isNullOrBlank()
-        val masked =
-          when {
-            !configured -> null
-            unlocked -> maskSecret(stored!!)
-            else -> "LOCKED"
-          }
         val meta = metadataMap[entry.id] ?: ProviderModelMetadata()
+        val keyEntries = buildApiKeyEntriesLocked(entry.keystoreAlias, meta, unlocked)
+        val configured = keyEntries.isNotEmpty()
+        val resolvedModels =
+          if (meta.fetchedModels.isNotEmpty()) {
+            meta.fetchedModels.map { model ->
+              if (model.tier == ModelTier.UNKNOWN) {
+                val (tier, label) = ModelTierClassifier.classify(entry.id, model.id)
+                model.copy(tier = tier, pricingLabel = model.pricingLabel ?: label)
+              } else {
+                model
+              }
+            }
+          } else {
+            entry.defaultModels
+          }
         SavedProviderConfig(
           providerId = entry.id,
           displayName = entry.displayName,
           slug = entry.slug,
           protocol = entry.protocol,
           baseUrl = entry.defaultBaseUrl,
-          keystoreAlias = entry.keystoreAlias,
+          keystoreAlias = keyEntries.firstOrNull()?.alias ?: entry.keystoreAlias,
           defaultModel = entry.defaultModel,
           isCustom = false,
           isKeyConfigured = configured,
-          maskedKeyPreview = masked,
-          fetchedModels = meta.fetchedModels,
+          maskedKeyPreview = keyEntries.firstOrNull()?.maskedPreview,
+          fetchedModels = resolvedModels,
           enabledModelIds = meta.enabledModelIds,
+          apiKeys = keyEntries,
+          keyRoutingMode = meta.keyRoutingMode,
         )
       }
 
     val customs =
       customDefs.map { def ->
-        val stored = prefs.getString(secretPrefKey(def.keystoreAlias), null)
-        val configured = !stored.isNullOrBlank()
-        val masked =
-          when {
-            !configured -> null
-            unlocked -> maskSecret(stored!!)
-            else -> "LOCKED"
-          }
         val meta = metadataMap[def.providerId] ?: ProviderModelMetadata()
+        val keyEntries = buildApiKeyEntriesLocked(def.keystoreAlias, meta, unlocked)
+        val configured = keyEntries.isNotEmpty()
         SavedProviderConfig(
           providerId = def.providerId,
           displayName = def.displayName,
           slug = def.slug,
           protocol = def.protocol,
           baseUrl = def.baseUrl,
-          keystoreAlias = def.keystoreAlias,
+          keystoreAlias = keyEntries.firstOrNull()?.alias ?: def.keystoreAlias,
           defaultModel = def.defaultModel,
           isCustom = true,
           isKeyConfigured = configured,
-          maskedKeyPreview = masked,
+          maskedKeyPreview = keyEntries.firstOrNull()?.maskedPreview,
           fetchedModels = meta.fetchedModels,
           enabledModelIds = meta.enabledModelIds,
+          apiKeys = keyEntries,
+          keyRoutingMode = meta.keyRoutingMode,
         )
       }
 
     return defaults + customs
+  }
+
+  private fun buildApiKeyEntriesLocked(
+    primaryAlias: String,
+    meta: ProviderModelMetadata,
+    unlocked: Boolean,
+  ): List<ProviderApiKeyEntry> {
+    val activeSlots = resolveActiveKeySlotsLocked(primaryAlias, meta)
+    return activeSlots.mapIndexed { idx, slot ->
+      val secret = prefs.getString(secretPrefKey(slot.alias), null).orEmpty()
+      val masked = if (unlocked) maskSecret(secret) else "LOCKED"
+      ProviderApiKeyEntry(
+        keyId = slot.keyId,
+        alias = slot.alias,
+        label = slot.label,
+        maskedPreview = masked,
+        isPrimary = idx == 0,
+        lastTestSuccess = slot.lastTestSuccess,
+        lastTestMessage = slot.lastTestMessage,
+      )
+    }
+  }
+
+  private fun resolveActiveKeySlotsLocked(
+    primaryAlias: String,
+    meta: ProviderModelMetadata,
+  ): List<StoredKeySlotMeta> {
+    val activeExisting =
+      meta.keySlots.filter { slot ->
+        !prefs.getString(secretPrefKey(slot.alias), null).isNullOrBlank()
+      }
+    val hasPrimarySecret = !prefs.getString(secretPrefKey(primaryAlias), null).isNullOrBlank()
+    return if (hasPrimarySecret && activeExisting.none { it.alias == primaryAlias }) {
+      listOf(
+        StoredKeySlotMeta(
+          keyId = "primary",
+          alias = primaryAlias,
+          label = "Key #1",
+        )
+      ) + activeExisting
+    } else {
+      activeExisting
+    }
   }
 
   private fun loadCustomProviderDefsLocked(): List<CustomProviderDef> {
@@ -722,12 +924,23 @@ class SecureKeyVault(
                   } else {
                     null
                   }
+                val tierName = mObj.optString("tier", ModelTier.UNKNOWN.name)
+                val tier =
+                  ModelTier.entries.firstOrNull { it.name == tierName } ?: ModelTier.UNKNOWN
+                val pricingLabel =
+                  if (mObj.has("pricingLabel") && !mObj.isNull("pricingLabel")) {
+                    mObj.optString("pricingLabel")
+                  } else {
+                    null
+                  }
                 add(
                   ProviderModelInfo(
                     id = id,
                     displayName = mObj.optString("displayName", id).ifBlank { id },
                     testStatus = status,
                     testMessage = testMessage,
+                    tier = tier,
+                    pricingLabel = pricingLabel,
                   )
                 )
               }
@@ -741,7 +954,46 @@ class SecureKeyVault(
               if (id.isNotBlank()) add(id)
             }
           }
-        result[providerId] = ProviderModelMetadata(fetchedModels = fetched, enabledModelIds = enabled)
+        val routingName = obj.optString("keyRoutingMode", ProviderKeyRoutingMode.FAILOVER.name)
+        val routingMode =
+          ProviderKeyRoutingMode.entries.firstOrNull { it.name == routingName }
+            ?: ProviderKeyRoutingMode.FAILOVER
+        val slotsArr = obj.optJSONArray("keySlots") ?: JSONArray()
+        val keySlots =
+          buildList {
+            for (i in 0 until slotsArr.length()) {
+              val sObj = slotsArr.optJSONObject(i) ?: continue
+              val keyId = sObj.optString("keyId")
+              val alias = sObj.optString("alias")
+              val label = sObj.optString("label")
+              val hasSuccess = sObj.has("lastTestSuccess") && !sObj.isNull("lastTestSuccess")
+              val lastSuccess = if (hasSuccess) sObj.optBoolean("lastTestSuccess") else null
+              val lastMsg =
+                if (sObj.has("lastTestMessage") && !sObj.isNull("lastTestMessage")) {
+                  sObj.optString("lastTestMessage")
+                } else {
+                  null
+                }
+              if (keyId.isNotBlank() && alias.isNotBlank()) {
+                add(
+                  StoredKeySlotMeta(
+                    keyId = keyId,
+                    alias = alias,
+                    label = label.ifBlank { "Key #${size + 1}" },
+                    lastTestSuccess = lastSuccess,
+                    lastTestMessage = lastMsg,
+                  )
+                )
+              }
+            }
+          }
+        result[providerId] =
+          ProviderModelMetadata(
+            fetchedModels = fetched,
+            enabledModelIds = enabled,
+            keySlots = keySlots,
+            keyRoutingMode = routingMode,
+          )
       }
       result
     }.getOrDefault(emptyMap())
@@ -760,15 +1012,37 @@ class SecureKeyVault(
             if (model.testMessage != null) {
               put("testMessage", model.testMessage)
             }
+            put("tier", model.tier.name)
+            if (model.pricingLabel != null) {
+              put("pricingLabel", model.pricingLabel)
+            }
           }
         )
       }
       val enabledArr = JSONArray(meta.enabledModelIds)
+      val slotsArr = JSONArray()
+      meta.keySlots.forEach { slot ->
+        slotsArr.put(
+          JSONObject().apply {
+            put("keyId", slot.keyId)
+            put("alias", slot.alias)
+            put("label", slot.label)
+            if (slot.lastTestSuccess != null) {
+              put("lastTestSuccess", slot.lastTestSuccess)
+            }
+            if (slot.lastTestMessage != null) {
+              put("lastTestMessage", slot.lastTestMessage)
+            }
+          }
+        )
+      }
       root.put(
         providerId,
         JSONObject().apply {
           put("fetchedModels", fetchedArr)
           put("enabledModelIds", enabledArr)
+          put("keyRoutingMode", meta.keyRoutingMode.name)
+          put("keySlots", slotsArr)
         },
       )
     }
@@ -801,7 +1075,7 @@ class SecureKeyVault(
         val maskedPrimary =
           when {
             !hasPrimary -> null
-            unlocked -> maskSecret(primary!!)
+            unlocked -> maskSecret(primary)
             else -> "LOCKED"
           }
         val maskedSecondary =
@@ -840,7 +1114,7 @@ class SecureKeyVault(
         val masked =
           when {
             !configured -> null
-            unlocked -> maskSecret(stored!!)
+            unlocked -> maskSecret(stored)
             else -> "LOCKED"
           }
         SavedSandboxProviderConfig(
@@ -920,7 +1194,24 @@ class SecureKeyVault(
 
   private fun isAllowedAlias(alias: String): Boolean {
     if (alias in KNOWN_ALIASES) return true
-    return CUSTOM_ALIAS_REGEX.matches(alias) || CUSTOM_SANDBOX_ALIAS_REGEX.matches(alias)
+    return CUSTOM_ALIAS_REGEX.matches(alias) ||
+      CUSTOM_SANDBOX_ALIAS_REGEX.matches(alias) ||
+      PROVIDER_MULTI_KEY_ALIAS_REGEX.matches(alias)
+  }
+
+  private fun generateUniqueMultiKeyAlias(providerId: String, existingAliases: Set<String>): String {
+    val cleanId = providerId.lowercase(Locale.US).replace(Regex("[^a-z0-9_]"), "_").take(28)
+      .ifEmpty { "provider" }
+    var idx = 2
+    var candidate = "byok_pkey_${cleanId}_$idx"
+    while (
+      candidate in existingAliases ||
+        !prefs.getString(secretPrefKey(candidate), null).isNullOrBlank()
+    ) {
+      idx++
+      candidate = "byok_pkey_${cleanId}_$idx"
+    }
+    return candidate
   }
 
   private fun generateUniqueCustomProviderId(slug: String, existingIds: Set<String>): String {
@@ -959,9 +1250,19 @@ class SecureKeyVault(
     val keystoreAlias: String,
   )
 
+  private data class StoredKeySlotMeta(
+    val keyId: String,
+    val alias: String,
+    val label: String,
+    val lastTestSuccess: Boolean? = null,
+    val lastTestMessage: String? = null,
+  )
+
   private data class ProviderModelMetadata(
     val fetchedModels: List<ProviderModelInfo> = emptyList(),
     val enabledModelIds: List<String> = emptyList(),
+    val keySlots: List<StoredKeySlotMeta> = emptyList(),
+    val keyRoutingMode: ProviderKeyRoutingMode = ProviderKeyRoutingMode.FAILOVER,
   )
 
   private data class SlotDefinition(
@@ -994,6 +1295,7 @@ class SecureKeyVault(
 
     private val CUSTOM_ALIAS_REGEX = Regex("^byok_custom_[a-z0-9_]{2,48}$")
     private val CUSTOM_SANDBOX_ALIAS_REGEX = Regex("^byok_custom_sbx_[a-z0-9_]{2,48}$")
+    private val PROVIDER_MULTI_KEY_ALIAS_REGEX = Regex("^byok_pkey_[a-z0-9_]{2,64}$")
 
     private val KNOWN_ALIASES =
       (PRECONFIGURED_PROVIDERS.map { it.keystoreAlias } +

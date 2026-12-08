@@ -1384,6 +1384,9 @@ class ProotRuntimeAndProvisionerTest {
     }
 
     composeRule.onNodeWithTag("terminal_viewport").assertIsDisplayed()
+    composeRule.onNodeWithTag("terminal_welcome_title").assertIsDisplayed()
+    composeRule.onNodeWithTag("terminal_welcome_subtitle").assertIsDisplayed()
+    composeRule.onNodeWithTag("terminal_extra_keys_container").assertIsDisplayed()
     composeRule.onNodeWithTag("terminal_extra_keys_row").assertIsDisplayed()
     composeRule.onAllNodesWithTag("sandbox_status_button").assertCountEquals(0)
     composeRule.onAllNodesWithTag("terminal_runtime_diagnostic_button").assertCountEquals(0)
@@ -1433,6 +1436,9 @@ class ProotRuntimeAndProvisionerTest {
       }
     }
 
+    composeRule.onNodeWithTag("terminal_welcome_title").assertIsDisplayed()
+    composeRule.onNodeWithTag("terminal_welcome_subtitle").assertIsDisplayed()
+    composeRule.onNodeWithTag("terminal_blinking_cursor").assertIsDisplayed()
     composeRule.onNodeWithTag("terminal_inline_input").performTextInput("pwd")
     composeRule.onNodeWithTag("terminal_inline_input").performImeAction()
     assertEquals(listOf("pwd"), commands)

@@ -66,26 +66,7 @@ class SandboxTerminalClient(
         SandboxConnectionState.DISCONNECTED
       }
     )
-  private val _terminalLines =
-    MutableStateFlow(
-      listOf(
-        TerminalLine(
-          id = nextLineId(),
-          kind = TerminalStreamKind.SYSTEM,
-          text =
-            if (_connectionState.value == SandboxConnectionState.LOCAL_PROOT) {
-              "\u001B[32m[proot] Ubuntu is ready for local command execution.\u001B[0m"
-            } else {
-              "\u001B[33m[proot] Ubuntu is not ready. Open Runtime to install or repair it before running commands.\u001B[0m"
-            },
-        ),
-        TerminalLine(
-          id = nextLineId(),
-          kind = TerminalStreamKind.SYSTEM,
-          text = "\u001B[2m[hint] Commands run in on-device Ubuntu unless a cloud sandbox is explicitly selected.\u001B[0m",
-        ),
-      )
-    )
+  private val _terminalLines = MutableStateFlow<List<TerminalLine>>(emptyList())
   private val _lastExitCode = MutableStateFlow<Int?>(null)
   private val _commandHistory = MutableStateFlow<List<String>>(emptyList())
   private val _isCommandRunning = MutableStateFlow(false)
@@ -158,10 +139,12 @@ class SandboxTerminalClient(
             SandboxConnectionState.DISCONNECTED
           }
       }
-      appendLine(
-        TerminalStreamKind.SYSTEM,
-        "\u001B[36m[sandbox] active provider switched to $modeLabel\u001B[0m",
-      )
+      if (previousId != null && !provider.isLocalFallback) {
+        appendLine(
+          TerminalStreamKind.SYSTEM,
+          "\u001B[36m[sandbox] active provider switched to $modeLabel\u001B[0m",
+        )
+      }
     }
   }
 
@@ -362,10 +345,6 @@ class SandboxTerminalClient(
     }
 
     _connectionState.value = SandboxConnectionState.LOCAL_PROOT
-    appendLine(
-      TerminalStreamKind.SYSTEM,
-      "\u001B[36m[pty] starting interactive Ubuntu shell in /root/projects/$projectId...\u001B[0m",
-    )
 
     val sessionResult =
       runner.startInteractiveSession(
@@ -797,9 +776,6 @@ class SandboxTerminalClient(
     _isPtyActive.value = false
     existing?.close()
     flushPtyPartialLine()
-    if (emitNotice && existing != null) {
-      appendLine(TerminalStreamKind.SYSTEM, "\u001B[2m[pty] interactive shell closed\u001B[0m")
-    }
     if (prevProject != null) {
       scope.launch { fileRepository.refreshFileTree(prevProject) }
     }
@@ -816,9 +792,23 @@ class SandboxTerminalClient(
 
   internal fun consumePtyOutputChunk(rawChunk: String, projectId: String) {
     if (rawChunk.isEmpty()) return
+    val hasScreenClear =
+      rawChunk.contains("\u001B[2J") || rawChunk.contains("\u001B[3J")
+    val effectiveChunk =
+      if (hasScreenClear) {
+        synchronized(ptyLock) {
+          ptyPartialLineBuffer.setLength(0)
+          ptyPartialLineId = null
+        }
+        _terminalLines.value = emptyList()
+        rawChunk.substringAfterLast("\u001B[2J").substringAfterLast("\u001B[3J")
+      } else {
+        rawChunk
+      }
+    if (effectiveChunk.isEmpty()) return
     // Strip OSC sequences and non-SGR CSI cursor/mode sequences while keeping \u001B[...m SGR colors
     val sanitized =
-      rawChunk
+      effectiveChunk
         .replace("\r\n", "\n")
         .replace(OSC_REGEX, "")
         .replace(NON_SGR_CSI_REGEX, "")

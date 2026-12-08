@@ -2,109 +2,38 @@ package com.shellpilot.app.domain.model
 
 import java.util.Locale
 
-data class ProviderCatalogEntry(
-  val id: String,
-  val slug: String,
-  val displayName: String,
-  val protocol: LlmProviderType,
-  val defaultBaseUrl: String,
-  val defaultModel: String,
-  val keystoreAlias: String,
-)
+enum class ModelTier(val badge: String) {
+  FREE("FREE"),
+  PAID("PAID"),
+  UNKNOWN("STD"),
+}
 
-val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
-  listOf(
-    ProviderCatalogEntry(
-      id = "openai",
-      slug = "openai",
-      displayName = "OpenAI",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.openai.com/v1",
-      defaultModel = "gpt-4o-mini",
-      keystoreAlias = "byok_openai_api_key",
-    ),
-    ProviderCatalogEntry(
-      id = "anthropic",
-      slug = "anthropic",
-      displayName = "Anthropic",
-      protocol = LlmProviderType.ANTHROPIC,
-      defaultBaseUrl = "https://api.anthropic.com",
-      defaultModel = "claude-sonnet-4-20250514",
-      keystoreAlias = "byok_anthropic_api_key",
-    ),
-    ProviderCatalogEntry(
-      id = "google",
-      slug = "google",
-      displayName = "Google Gemini",
-      protocol = LlmProviderType.GEMINI,
-      defaultBaseUrl = "https://generativelanguage.googleapis.com",
-      defaultModel = "gemini-2.5-flash",
-      keystoreAlias = "byok_gemini_api_key",
-    ),
-    ProviderCatalogEntry(
-      id = "groq",
-      slug = "groq",
-      displayName = "Groq",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.groq.com/openai/v1",
-      defaultModel = "llama-3.3-70b-versatile",
-      keystoreAlias = "byok_groq_api_key",
-    ),
-    ProviderCatalogEntry(
-      id = "openrouter",
-      slug = "openrouter",
-      displayName = "OpenRouter",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://openrouter.ai/api/v1",
-      defaultModel = "openai/gpt-4o-mini",
-      keystoreAlias = "byok_openrouter_api_key",
-    ),
-    ProviderCatalogEntry(
-      id = "mistral",
-      slug = "mistral",
-      displayName = "Mistral",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.mistral.ai/v1",
-      defaultModel = "mistral-large-latest",
-      keystoreAlias = "byok_mistral_api_key",
-    ),
-    ProviderCatalogEntry(
-      id = "deepseek",
-      slug = "deepseek",
-      displayName = "DeepSeek",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.deepseek.com/v1",
-      defaultModel = "deepseek-chat",
-      keystoreAlias = "byok_deepseek_api_key",
-    ),
-    ProviderCatalogEntry(
-      id = "cohere",
-      slug = "cohere",
-      displayName = "Cohere",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.cohere.ai/compatibility/v1",
-      defaultModel = "command-a-03-2025",
-      keystoreAlias = "byok_cohere_api_key",
-    ),
-    ProviderCatalogEntry(
-      id = "perplexity",
-      slug = "perplexity",
-      displayName = "Perplexity",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.perplexity.ai",
-      defaultModel = "sonar",
-      keystoreAlias = "byok_perplexity_api_key",
-    ),
-    ProviderCatalogEntry(
-      id = "together",
-      slug = "together",
-      displayName = "Together AI",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.together.xyz/v1",
-      defaultModel = "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-      keystoreAlias = "byok_together_api_key",
-    ),
-  )
+enum class ModelPricingFilter(val label: String) {
+  ALL("All"),
+  FREE("Free"),
+  PAID("Paid"),
+}
+
+enum class ProviderKeyRoutingMode(val label: String, val description: String) {
+  FAILOVER(
+    label = "Failover on Error",
+    description = "Use primary key first; switch automatically on rate limit or error",
+  ),
+  ROUND_ROBIN(
+    label = "Round-Robin",
+    description = "Rotate evenly across all saved keys for each request",
+  ),
+}
+
+data class ProviderApiKeyEntry(
+  val keyId: String,
+  val alias: String,
+  val label: String,
+  val maskedPreview: String? = null,
+  val isPrimary: Boolean = false,
+  val lastTestSuccess: Boolean? = null,
+  val lastTestMessage: String? = null,
+)
 
 enum class ModelTestStatus {
   UNTESTED,
@@ -118,7 +47,237 @@ data class ProviderModelInfo(
   val displayName: String = id,
   val testStatus: ModelTestStatus = ModelTestStatus.UNTESTED,
   val testMessage: String? = null,
+  val tier: ModelTier = ModelTier.UNKNOWN,
+  val pricingLabel: String? = null,
 )
+
+data class ProviderCatalogEntry(
+  val id: String,
+  val slug: String,
+  val displayName: String,
+  val protocol: LlmProviderType,
+  val defaultBaseUrl: String,
+  val defaultModel: String,
+  val keystoreAlias: String,
+  val defaultModels: List<ProviderModelInfo> = emptyList(),
+)
+
+val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
+  listOf(
+    ProviderCatalogEntry(
+      id = "openai",
+      slug = "openai",
+      displayName = "OpenAI",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://api.openai.com/v1",
+      defaultModel = "gpt-4o-mini",
+      keystoreAlias = "byok_openai_api_key",
+      defaultModels =
+        listOf(
+          ProviderModelInfo("gpt-4o-mini", "GPT-4o mini", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("gpt-4o", "GPT-4o", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("gpt-4.1-mini", "GPT-4.1 mini", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("gpt-4.1", "GPT-4.1", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("o3-mini", "o3-mini", tier = ModelTier.PAID, pricingLabel = "Paid"),
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "anthropic",
+      slug = "anthropic",
+      displayName = "Anthropic",
+      protocol = LlmProviderType.ANTHROPIC,
+      defaultBaseUrl = "https://api.anthropic.com",
+      defaultModel = "claude-sonnet-4-20250514",
+      keystoreAlias = "byok_anthropic_api_key",
+      defaultModels =
+        listOf(
+          ProviderModelInfo("claude-sonnet-4-20250514", "Claude Sonnet 4", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("claude-3-5-haiku-latest", "Claude 3.5 Haiku", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("claude-opus-4-20250514", "Claude Opus 4", tier = ModelTier.PAID, pricingLabel = "Paid"),
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "google",
+      slug = "google",
+      displayName = "Google Gemini",
+      protocol = LlmProviderType.GEMINI,
+      defaultBaseUrl = "https://generativelanguage.googleapis.com",
+      defaultModel = "gemini-2.5-flash",
+      keystoreAlias = "byok_gemini_api_key",
+      defaultModels =
+        listOf(
+          ProviderModelInfo("gemini-2.5-flash", "Gemini 2.5 Flash", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
+          ProviderModelInfo("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
+          ProviderModelInfo("gemini-2.0-flash", "Gemini 2.0 Flash", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
+          ProviderModelInfo("gemini-2.5-pro", "Gemini 2.5 Pro", tier = ModelTier.PAID, pricingLabel = "Paid"),
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "groq",
+      slug = "groq",
+      displayName = "Groq",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://api.groq.com/openai/v1",
+      defaultModel = "llama-3.3-70b-versatile",
+      keystoreAlias = "byok_groq_api_key",
+      defaultModels =
+        listOf(
+          ProviderModelInfo("llama-3.3-70b-versatile", "Llama 3.3 70B Versatile", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
+          ProviderModelInfo("llama-3.1-8b-instant", "Llama 3.1 8B Instant", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
+          ProviderModelInfo("deepseek-r1-distill-llama-70b", "DeepSeek R1 Distill 70B", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
+          ProviderModelInfo("qwen-qwq-32b", "Qwen QwQ 32B", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
+          ProviderModelInfo("mixtral-8x7b-32768", "Mixtral 8x7B", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "openrouter",
+      slug = "openrouter",
+      displayName = "OpenRouter",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://openrouter.ai/api/v1",
+      defaultModel = "openai/gpt-4o-mini",
+      keystoreAlias = "byok_openrouter_api_key",
+      defaultModels =
+        listOf(
+          ProviderModelInfo("deepseek/deepseek-chat-v3-0324:free", "DeepSeek V3 (free)", tier = ModelTier.FREE, pricingLabel = "Free"),
+          ProviderModelInfo("deepseek/deepseek-r1:free", "DeepSeek R1 (free)", tier = ModelTier.FREE, pricingLabel = "Free"),
+          ProviderModelInfo("google/gemini-2.0-flash-exp:free", "Gemini 2.0 Flash (free)", tier = ModelTier.FREE, pricingLabel = "Free"),
+          ProviderModelInfo("meta-llama/llama-3.3-70b-instruct:free", "Llama 3.3 70B (free)", tier = ModelTier.FREE, pricingLabel = "Free"),
+          ProviderModelInfo("qwen/qwen-2.5-coder-32b-instruct:free", "Qwen 2.5 Coder 32B (free)", tier = ModelTier.FREE, pricingLabel = "Free"),
+          ProviderModelInfo("openai/gpt-4o-mini", "GPT-4o mini", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("anthropic/claude-sonnet-4", "Claude Sonnet 4", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("google/gemini-2.5-pro", "Gemini 2.5 Pro", tier = ModelTier.PAID, pricingLabel = "Paid"),
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "mistral",
+      slug = "mistral",
+      displayName = "Mistral",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://api.mistral.ai/v1",
+      defaultModel = "mistral-large-latest",
+      keystoreAlias = "byok_mistral_api_key",
+      defaultModels =
+        listOf(
+          ProviderModelInfo("mistral-small-latest", "Mistral Small", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
+          ProviderModelInfo("codestral-latest", "Codestral", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
+          ProviderModelInfo("open-mistral-nemo", "Mistral Nemo", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
+          ProviderModelInfo("mistral-large-latest", "Mistral Large", tier = ModelTier.PAID, pricingLabel = "Paid"),
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "deepseek",
+      slug = "deepseek",
+      displayName = "DeepSeek",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://api.deepseek.com/v1",
+      defaultModel = "deepseek-chat",
+      keystoreAlias = "byok_deepseek_api_key",
+      defaultModels =
+        listOf(
+          ProviderModelInfo("deepseek-chat", "DeepSeek Chat V3", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("deepseek-reasoner", "DeepSeek Reasoner R1", tier = ModelTier.PAID, pricingLabel = "Paid"),
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "cohere",
+      slug = "cohere",
+      displayName = "Cohere",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://api.cohere.ai/compatibility/v1",
+      defaultModel = "command-a-03-2025",
+      keystoreAlias = "byok_cohere_api_key",
+      defaultModels =
+        listOf(
+          ProviderModelInfo("command-r-08-2024", "Command R", tier = ModelTier.FREE, pricingLabel = "Free Trial"),
+          ProviderModelInfo("command-a-03-2025", "Command A", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("command-r-plus-08-2024", "Command R+", tier = ModelTier.PAID, pricingLabel = "Paid"),
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "perplexity",
+      slug = "perplexity",
+      displayName = "Perplexity",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://api.perplexity.ai",
+      defaultModel = "sonar",
+      keystoreAlias = "byok_perplexity_api_key",
+      defaultModels =
+        listOf(
+          ProviderModelInfo("sonar", "Sonar", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("sonar-pro", "Sonar Pro", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("sonar-reasoning", "Sonar Reasoning", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("sonar-reasoning-pro", "Sonar Reasoning Pro", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("sonar-deep-research", "Sonar Deep Research", tier = ModelTier.PAID, pricingLabel = "Paid"),
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "together",
+      slug = "together",
+      displayName = "Together AI",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://api.together.xyz/v1",
+      defaultModel = "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+      keystoreAlias = "byok_together_api_key",
+      defaultModels =
+        listOf(
+          ProviderModelInfo("meta-llama/Llama-3.3-70B-Instruct-Turbo-Free", "Llama 3.3 70B Free", tier = ModelTier.FREE, pricingLabel = "Free"),
+          ProviderModelInfo("deepseek-ai/DeepSeek-R1-Distill-Llama-70B-free", "DeepSeek R1 70B Free", tier = ModelTier.FREE, pricingLabel = "Free"),
+          ProviderModelInfo("meta-llama/Llama-3.3-70B-Instruct-Turbo", "Llama 3.3 70B Turbo", tier = ModelTier.PAID, pricingLabel = "Paid"),
+          ProviderModelInfo("Qwen/Qwen2.5-Coder-32B-Instruct", "Qwen 2.5 Coder 32B", tier = ModelTier.PAID, pricingLabel = "Paid"),
+        ),
+    ),
+  )
+
+object ModelTierClassifier {
+  fun classify(
+    providerId: String,
+    modelId: String,
+    promptPrice: Double? = null,
+    completionPrice: Double? = null,
+  ): Pair<ModelTier, String?> {
+    if (promptPrice != null && completionPrice != null) {
+      return if (promptPrice == 0.0 && completionPrice == 0.0) {
+        ModelTier.FREE to "Free"
+      } else {
+        ModelTier.PAID to "Paid"
+      }
+    }
+
+    val lowerId = modelId.lowercase(Locale.US)
+    if (lowerId.endsWith(":free") || lowerId.endsWith("-free") || lowerId.contains(":free")) {
+      return ModelTier.FREE to "Free"
+    }
+
+    val catalogDefault =
+      PRECONFIGURED_PROVIDERS
+        .firstOrNull { it.id == providerId }
+        ?.defaultModels
+        ?.firstOrNull { it.id.equals(modelId, ignoreCase = true) }
+    if (catalogDefault != null && catalogDefault.tier != ModelTier.UNKNOWN) {
+      return catalogDefault.tier to catalogDefault.pricingLabel
+    }
+
+    return when (providerId) {
+      "groq" -> ModelTier.FREE to "Free Tier"
+      "google" ->
+        if (lowerId.contains("flash") || lowerId.contains("gemma")) {
+          ModelTier.FREE to "Free Tier"
+        } else {
+          ModelTier.PAID to "Paid"
+        }
+      "mistral" ->
+        if (lowerId.contains("small") || lowerId.contains("nemo") || lowerId.contains("codestral")) {
+          ModelTier.FREE to "Free Tier"
+        } else {
+          ModelTier.PAID to "Paid"
+        }
+      "openai", "anthropic", "deepseek", "perplexity" -> ModelTier.PAID to "Paid"
+      else -> ModelTier.UNKNOWN to null
+    }
+  }
+}
 
 data class SavedProviderConfig(
   val providerId: String,
@@ -133,7 +292,18 @@ data class SavedProviderConfig(
   val maskedKeyPreview: String? = null,
   val fetchedModels: List<ProviderModelInfo> = emptyList(),
   val enabledModelIds: List<String> = emptyList(),
+  val apiKeys: List<ProviderApiKeyEntry> = emptyList(),
+  val keyRoutingMode: ProviderKeyRoutingMode = ProviderKeyRoutingMode.FAILOVER,
 ) {
+  val keyCount: Int
+    get() = apiKeys.size
+
+  val effectiveKeyAliases: List<String>
+    get() =
+      if (apiKeys.isNotEmpty()) apiKeys.map { it.alias }
+      else if (isKeyConfigured) listOf(keystoreAlias)
+      else emptyList()
+
   val supportsProviderAuto: Boolean
     get() = enabledModelIds.size > 1
 
@@ -159,15 +329,15 @@ sealed interface ChatModelSelection {
   fun displayLabel(): String =
     when (this) {
       is GlobalAuto -> "Auto"
-      is ProviderAuto -> "$providerSlug/auto"
-      is SpecificModel -> "$providerName · $modelId"
+      is ProviderAuto -> "Auto"
+      is SpecificModel -> modelId.substringAfterLast('/')
     }
 
   fun compactLabel(): String =
     when (this) {
       is GlobalAuto -> "Auto"
-      is ProviderAuto -> "$providerSlug/auto"
-      is SpecificModel -> modelId
+      is ProviderAuto -> "Auto"
+      is SpecificModel -> modelId.substringAfterLast('/')
     }
 
   fun serialize(): String =

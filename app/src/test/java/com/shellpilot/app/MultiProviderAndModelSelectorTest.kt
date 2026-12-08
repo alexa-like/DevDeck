@@ -317,11 +317,12 @@ class MultiProviderAndModelSelectorTest {
     }
 
   @Test
-  fun `providerConfigSection renders 10 providers custom inputs test key fetch models and save flow`() {
+  fun `providerConfigSection renders directory list grid and dedicated detail controls`() {
     var testedUnsavedKey: String? = null
     var savedModels: List<String>? = null
     var fetchedFor: String? = null
     var pingedModel: String? = null
+    var batchTestedModels: List<String>? = null
 
     val providers =
       PRECONFIGURED_PROVIDERS.map { entry ->
@@ -335,10 +336,28 @@ class MultiProviderAndModelSelectorTest {
             keystoreAlias = entry.keystoreAlias,
             isKeyConfigured = true,
             maskedKeyPreview = "sk-••••9999",
+            apiKeys =
+              listOf(
+                com.shellpilot.app.domain.model.ProviderApiKeyEntry(
+                  keyId = "primary",
+                  alias = entry.keystoreAlias,
+                  label = "Key #1",
+                  maskedPreview = "sk-••••9999",
+                  isPrimary = true,
+                )
+              ),
             fetchedModels =
               listOf(
-                ProviderModelInfo("gpt-4o-mini", testStatus = ModelTestStatus.PASSED, testMessage = "HTTP 200"),
-                ProviderModelInfo("gpt-4o"),
+                ProviderModelInfo(
+                  "gpt-4o-mini",
+                  testStatus = ModelTestStatus.PASSED,
+                  testMessage = "HTTP 200",
+                  tier = com.shellpilot.app.domain.model.ModelTier.PAID,
+                ),
+                ProviderModelInfo(
+                  "gpt-4o",
+                  tier = com.shellpilot.app.domain.model.ModelTier.PAID,
+                ),
               ),
             enabledModelIds = listOf("gpt-4o-mini"),
           )
@@ -350,6 +369,7 @@ class MultiProviderAndModelSelectorTest {
             protocol = entry.protocol,
             baseUrl = entry.defaultBaseUrl,
             keystoreAlias = entry.keystoreAlias,
+            fetchedModels = entry.defaultModels,
           )
         }
       }
@@ -358,15 +378,30 @@ class MultiProviderAndModelSelectorTest {
       val selectedState = androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf("openai")
       }
+      val detailOpenState = androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(false)
+      }
+      val viewModeState = androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(
+          com.shellpilot.app.presentation.shell.ProviderViewMode.LIST
+        )
+      }
       ShellPilotTheme(darkTheme = true) {
         ProviderConfigSection(
           providers = providers,
           selectedProviderId = selectedState.value,
+          isDetailOpen = detailOpenState.value,
+          viewMode = viewModeState.value,
           isTestingKey = false,
           keyValidationMessage = null,
           keyValidationSuccess = null,
           isFetchingModels = false,
           testingModelIds = emptySet(),
+          onChangeViewMode = { viewModeState.value = it },
+          onOpenProviderDetail = {
+            selectedState.value = it
+            detailOpenState.value = true
+          },
           onSelectProvider = { selectedState.value = it },
           onTestProviderKey = { _, _, key, _, _ -> testedUnsavedKey = key },
           onSavePreconfiguredKey = { _, _ -> },
@@ -375,23 +410,33 @@ class MultiProviderAndModelSelectorTest {
           onDeleteCustomProvider = {},
           onFetchModels = { fetchedFor = it },
           onTestSingleModel = { _, m -> pingedModel = m },
+          onTestAllModels = { _, ids -> batchTestedModels = ids },
           onSaveEnabledModels = { _, ids -> savedModels = ids },
         )
       }
     }
 
-    // Pre-configured + Custom chips exist
-    composeRule.onNodeWithTag("provider_chip_openai").assertIsDisplayed()
-    composeRule.onNodeWithTag("provider_chip_custom").performScrollTo().assertIsDisplayed()
+    // Directory displays List view and allows switching to Grid view
+    composeRule.onNodeWithTag("provider_directory_list").assertIsDisplayed()
+    composeRule.onNodeWithTag("provider_card_openai").assertIsDisplayed()
+    composeRule.onNodeWithTag("provider_view_mode_grid").performClick()
+    composeRule.onNodeWithTag("provider_directory_grid").assertIsDisplayed()
+
+    // Open OpenAI detail view
+    composeRule.onNodeWithTag("provider_card_openai").performClick()
+    composeRule.onNodeWithTag("provider_locked_endpoint_card").assertIsDisplayed()
 
     // Enter unsaved key and click Test Key next to input
     composeRule.onNodeWithTag("provider_api_key_input").performTextInput("sk-test-unsaved")
     composeRule.onNodeWithTag("provider_test_key_button").performClick()
     assertEquals("sk-test-unsaved", testedUnsavedKey)
 
-    // Fetch Models, ping a model, check second model, and Save
+    // Fetch Models, Test All, Select Working, ping single model, check second model, and Save
     composeRule.onNodeWithTag("provider_fetch_models_button").performClick()
     assertEquals("openai", fetchedFor)
+
+    composeRule.onNodeWithTag("provider_test_all_models_button").performClick()
+    assertEquals(listOf("gpt-4o-mini", "gpt-4o"), batchTestedModels)
 
     composeRule.onNodeWithTag("test_model_button_gpt-4o").performClick()
     assertEquals("gpt-4o", pingedModel)
@@ -399,11 +444,6 @@ class MultiProviderAndModelSelectorTest {
     composeRule.onNodeWithTag("model_checkbox_gpt-4o").performClick()
     composeRule.onNodeWithTag("save_selected_models_button").performClick()
     assertEquals(listOf("gpt-4o-mini", "gpt-4o"), savedModels)
-
-    // Clicking Custom Provider exposes Provider Name + Base Endpoint URL fields
-    composeRule.onNodeWithTag("provider_chip_custom").performScrollTo().performClick()
-    composeRule.onNodeWithTag("custom_provider_name_input").assertIsDisplayed()
-    composeRule.onNodeWithTag("custom_provider_url_input").assertIsDisplayed()
   }
 
   @Test
