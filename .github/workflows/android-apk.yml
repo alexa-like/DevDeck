@@ -48,7 +48,8 @@ jobs:
           printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
           test -s debug.keystore
           keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey
-          CERT_SHA256="$(keytool -exportcert -alias androiddebugkey -keystore debug.keystore -storepass android | sha256sum | cut -d' ' -f1)"
+          keytool -exportcert -alias androiddebugkey -keystore debug.keystore -storepass android -file shellpilot-cert.der
+          CERT_SHA256="$(sha256sum shellpilot-cert.der | cut -d' ' -f1)"
           if [[ "$CERT_SHA256" != "05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e" ]]; then
             echo "::error::The configured Android signing key does not match the established ShellPilot certificate."
             exit 1
@@ -83,7 +84,7 @@ jobs:
           EXPECTED_CERT_SHA256: 05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e
         run: |
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          APK_CERT_SHA256="$(apksigner verify --print-certs "$APK_PATH" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]')"
+          APK_CERT_SHA256="$($ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner verify --print-certs "$APK_PATH" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]')"
           if [[ "$APK_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
             echo "::error::The built APK is not signed with the established ShellPilot certificate."
             exit 1
