@@ -52,6 +52,19 @@ class MainViewModelTest {
   }
 
   @Test
+  fun `startup marks saved theme resolved before rendering the main screen`() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val vm = MainViewModel(app)
+    val deadline = System.currentTimeMillis() + 3000L
+    while (!vm.uiState.value.isThemeLoaded && System.currentTimeMillis() < deadline) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      Thread.sleep(25)
+    }
+
+    assertTrue(vm.uiState.value.isThemeLoaded)
+  }
+
+  @Test
   fun `createWorkspaceFile blocks traversal path and surfaces error`() {
     val app = ApplicationProvider.getApplicationContext<Application>()
     val vm = MainViewModel(app)

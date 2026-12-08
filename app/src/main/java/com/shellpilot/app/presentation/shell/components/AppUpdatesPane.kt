@@ -74,7 +74,11 @@ fun AppUpdatesPane(
             Text(
               text =
                 if (state.isUpdateAvailable) {
-                  "New version ${release.versionName} is available."
+                  if (release.versionName == state.currentVersionName) {
+                    "A newer build of version ${release.versionName} is available."
+                  } else {
+                    "Version ${release.versionName} is available."
+                  }
                 } else {
                   "You are up to date (latest release: ${release.versionName})."
                 },
@@ -134,7 +138,7 @@ fun AppUpdatesPane(
           }
           Text(
             text =
-              "ShellPilot checks for updates on startup, at most once every 6 hours. Android will ask you to confirm installation. " +
+              "ShellPilot checks for updates on startup (up to every 6 hours) and whenever you check manually. Android will ask you to confirm installation. " +
                 "If prompted, allow ShellPilot to install apps from this source.",
             style = MaterialTheme.typography.bodySmall,
             color = ShellTheme.colors.secondaryText,

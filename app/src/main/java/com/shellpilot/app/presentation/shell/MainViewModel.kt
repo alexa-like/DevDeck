@@ -1,6 +1,7 @@
 package com.shellpilot.app.presentation.shell
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.shellpilot.app.data.auth.GitHubAuthManager
@@ -11,6 +12,7 @@ import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
 import com.shellpilot.app.data.local.PersistentWorkspaceRepository
 import com.shellpilot.app.data.local.db.ShellPilotDatabase
 import com.shellpilot.app.data.local.prefs.UserPreferencesRepository
+import com.shellpilot.app.data.local.prefs.UserPreferences
 import com.shellpilot.app.data.market.MarketStreamEngine
 import com.shellpilot.app.data.sandbox.SandboxProviderClient
 import com.shellpilot.app.data.sandbox.SandboxTerminalClient
@@ -181,6 +183,8 @@ class MainViewModel(
   @Volatile private var hasUserMovedFloatingSwitcher: Boolean = false
   private val startupReady = CompletableDeferred<Unit>()
   private val persistMessagesMutex = Mutex()
+  private var persistedMessagesProjectId: String? = null
+  private var persistedMessagesSnapshot: List<AgentMessage> = emptyList()
 
   private val _uiState =
     MutableStateFlow(
@@ -201,8 +205,29 @@ class MainViewModel(
     checkForAppUpdates(automatic = true)
     viewModelScope.launch {
       try {
+        val prefs =
+          try {
+            userPreferencesRepository.preferencesFlow.first()
+          } catch (error: CancellationException) {
+            throw error
+          } catch (error: Exception) {
+            Log.e("MainViewModel", "Could not read saved preferences; using defaults.", error)
+            _uiState.update { it.copy(isThemeLoaded = true) }
+            UserPreferences()
+          }
+        _uiState.update { current ->
+          current.copy(
+            themeMode = if (hasUserModifiedTheme) current.themeMode else prefs.themeMode,
+            themeId = if (hasUserModifiedTheme) current.themeId else prefs.themeId,
+            accentPreset =
+              if (hasUserModifiedAppearance) current.accentPreset else prefs.accentPreset,
+            fontScale = if (hasUserModifiedAppearance) current.fontScale else prefs.fontScale,
+            chatBubbleStyle =
+              if (hasUserModifiedAppearance) current.chatBubbleStyle else prefs.chatBubbleStyle,
+            isThemeLoaded = true,
+          )
+        }
         val seededProjects = workspaceRepository.ensureSeeded()
-        val prefs = userPreferencesRepository.preferencesFlow.first()
         val targetProject =
           seededProjects.firstOrNull { it.id == prefs.activeProjectId } ?: seededProjects.first()
 
@@ -211,9 +236,11 @@ class MainViewModel(
           val savedMessages = workspaceRepository.loadMessages(targetProject.id, targetProject.name)
 
           loadedMessagesProjectId = null
+          persistedMessagesProjectId = targetProject.id
+          persistedMessagesSnapshot = savedMessages
+          activeProjectIdFlow.value = targetProject.id
           orchestrator.replaceMessages(savedMessages)
           loadedMessagesProjectId = targetProject.id
-          activeProjectIdFlow.value = targetProject.id
 
           _uiState.update { current ->
             current.copy(
@@ -374,12 +401,7 @@ class MainViewModel(
         _uiState.update { it.copy(messages = msgs) }
         val targetProjectId = loadedMessagesProjectId
         if (targetProjectId != null && targetProjectId == activeProjectIdFlow.value) {
-          viewModelScope.launch {
-            persistMessagesMutex.withLock {
-              workspaceRepository.saveMessages(targetProjectId, msgs)
-            }
-            refreshRecentChatsInternal(_uiState.value.projects)
-          }
+          persistMessagesSnapshot(targetProjectId, msgs)
         }
       }
       .launchIn(viewModelScope)
@@ -608,17 +630,22 @@ class MainViewModel(
       is MainUiEvent.ClearConversation -> {
         orchestrator.resetSessionAutoAllow()
         livePreviewManager.stopPreviewAsync("Cleared chat conversation")
+        loadedMessagesProjectId = null
         _uiState.update { it.copy(selectedToolForApproval = null, isPreviewViewerOpen = false) }
         viewModelScope.launch {
           startupReady.await()
           val project = _uiState.value.activeProject
           val fresh =
             persistMessagesMutex.withLock {
-              workspaceRepository.clearMessages(project.id, project.name)
+              workspaceRepository.clearMessages(project.id, project.name).also {
+                persistedMessagesProjectId = project.id
+                persistedMessagesSnapshot = it
+              }
             }
-          loadedMessagesProjectId = null
+          activeProjectIdFlow.value = project.id
           orchestrator.replaceMessages(fresh)
           loadedMessagesProjectId = project.id
+          refreshRecentChatsInternal(_uiState.value.projects)
         }
       }
 
@@ -2404,7 +2431,11 @@ class MainViewModel(
                 downloadedApkPath = null,
                 downloadProgress = 0f,
                 message =
-                  if (isAvailable) "Version ${release.versionName} is ready to download."
+                  if (isAvailable && release.versionName == it.appUpdateState.currentVersionName) {
+                    "A newer build of version ${release.versionName} is ready to download."
+                  } else if (isAvailable) {
+                    "Version ${release.versionName} is ready to download."
+                  }
                   else "You’re using the latest version.",
               ),
           )
@@ -2500,6 +2531,7 @@ class MainViewModel(
   private fun switchToProject(project: ProjectContext) {
     orchestrator.resetSessionAutoAllow()
     livePreviewManager.stopPreviewAsync("Switched project to ${project.name}")
+    loadedMessagesProjectId = null
     _uiState.update {
       it.copy(
         activeProject = project,
@@ -2521,11 +2553,15 @@ class MainViewModel(
       userPreferencesRepository.setActiveProjectId(project.id)
       fileRepository.ensureProjectInitialized(project.id)
       val msgs = workspaceRepository.loadMessages(project.id, project.name)
-      loadedMessagesProjectId = null
+      persistMessagesMutex.withLock {
+        persistedMessagesProjectId = project.id
+        persistedMessagesSnapshot = msgs
+      }
+      activeProjectIdFlow.value = project.id
       orchestrator.replaceMessages(msgs)
       loadedMessagesProjectId = project.id
-      activeProjectIdFlow.value = project.id
       refreshGitStatusInternal(project.id)
+      refreshRecentChatsInternal(_uiState.value.projects)
     }
   }
 
@@ -2763,6 +2799,37 @@ class MainViewModel(
     if (projects.isEmpty()) return
     val summaries = workspaceRepository.loadRecentChatSummaries(projects)
     _uiState.update { it.copy(recentChats = summaries) }
+  }
+
+  private suspend fun persistMessagesSnapshot(projectId: String, messages: List<AgentMessage>) {
+    if (messages.lastOrNull()?.timestamp == "STREAMING") return
+
+    try {
+      val changed =
+        persistMessagesMutex.withLock {
+          if (loadedMessagesProjectId != projectId || activeProjectIdFlow.value != projectId) {
+            return@withLock false
+          }
+          if (persistedMessagesProjectId != projectId) {
+            Log.w("MainViewModel", "No message baseline for active workspace; persisting a full snapshot.")
+            persistedMessagesProjectId = projectId
+            persistedMessagesSnapshot = emptyList()
+          }
+          val saved =
+            workspaceRepository.saveMessageChanges(
+              projectId = projectId,
+              previousMessages = persistedMessagesSnapshot,
+              messages = messages,
+            )
+          if (saved) persistedMessagesSnapshot = messages
+          saved
+        }
+      if (changed) refreshRecentChatsInternal(_uiState.value.projects)
+    } catch (error: CancellationException) {
+      throw error
+    } catch (error: Exception) {
+      Log.e("MainViewModel", "Could not persist chat messages for workspace $projectId.", error)
+    }
   }
 
   private suspend fun refreshSandboxUsageInternal(fetchRemote: Boolean) {

@@ -17,10 +17,15 @@ jobs:
     name: Build and publish APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    concurrency:
+      group: shellpilot-android-update-channel
+      cancel-in-progress: false
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -36,12 +41,27 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests
-        run: >-
-          ./gradlew --no-daemon :app:testDebugUnitTest
-          --tests "com.shellpilot.app.ProotRuntimeAndProvisionerTest"
-          --tests "com.shellpilot.app.AppUpdateClientTest"
-          --tests "com.shellpilot.app.PathSanitizerTest"
+      - name: Determine app build identity
+        id: build_identity
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+            echo "::error::Release tags must be vMAJOR.MINOR or vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          IFS=. read -r MAJOR MINOR PATCH <<< "$VERSION"
+          PATCH="${PATCH:-0}"
+          if [[ "$VERSION" == "1.0.6" ]]; then
+            APP_BUILD_CODE=$((MAJOR * 1000000 + MINOR * 1000 + PATCH))
+          else
+            APP_BUILD_CODE=$((2001000000 + GITHUB_RUN_ID))
+          fi
+          if (( APP_BUILD_CODE < 1 || APP_BUILD_CODE > 2100000000 )); then
+            echo "::error::Generated Android build code is outside the supported range."
+            exit 1
+          fi
+          echo "app_version_name=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "app_build_code=$APP_BUILD_CODE" >> "$GITHUB_OUTPUT"
 
       - name: Restore stable Android signing keystore
         env:
@@ -61,10 +81,24 @@ jobs:
             exit 1
           fi
 
+      - name: Run unit tests
+        run: >-
+          ./gradlew --no-daemon :app:testDebugUnitTest
+          -PappBuildCode=${{ steps.build_identity.outputs.app_build_code }}
+          --tests "com.shellpilot.app.ProotRuntimeAndProvisionerTest"
+          --tests "com.shellpilot.app.AppUpdateClientTest"
+          --tests "com.shellpilot.app.PathSanitizerTest"
+          --tests "com.shellpilot.app.Phase4PersistenceAndWorkspaceTest"
+          --tests "com.shellpilot.app.ThemesAndChatRedesignTest"
+          --tests "com.shellpilot.app.MainViewModelTest"
+
       - name: Build APK
-        run: ./gradlew --no-daemon :app:assembleDebug
+        run: >-
+          ./gradlew --no-daemon :app:assembleDebug
+          -PappBuildCode=${{ steps.build_identity.outputs.app_build_code }}
 
       - name: Verify APK signing certificate
+        id: verify_certificate
         env:
           EXPECTED_CERT_SHA256: 05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e
         run: |
@@ -74,27 +108,144 @@ jobs:
             echo "::error::The built APK is not signed with the established ShellPilot certificate."
             exit 1
           fi
+          echo "apk_signing_cert_sha256=$APK_CERT_SHA256" >> "$GITHUB_OUTPUT"
 
-      - name: Create update manifest
+      - name: Prepare release notes and versioned manifest
+        env:
+          APP_BUILD_CODE: ${{ steps.build_identity.outputs.app_build_code }}
+          APK_SIGNING_CERT_SHA256: ${{ steps.verify_certificate.outputs.apk_signing_cert_sha256 }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
-            echo "::error::Release tags must be vMAJOR.MINOR or vMAJOR.MINOR.PATCH."
-            exit 1
-          fi
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          PREVIOUS_TAG="$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null || true)"
+          if [[ -n "$PREVIOUS_TAG" ]]; then
+            CHANGELOG="$(git log --no-merges --format='- %s (%h)' "$PREVIOUS_TAG..$GITHUB_SHA" | head -n 30)"
+          else
+            CHANGELOG="$(git log --no-merges -n 15 --format='- %s (%h)' "$GITHUB_SHA")"
+          fi
+          if [[ -z "$CHANGELOG" ]]; then
+            CHANGELOG="- Build from commit ${GITHUB_SHA:0:7}"
+          fi
+          RELEASE_NOTES="Changes in this release:
+          $CHANGELOG"
           APK_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/app-debug.apk"
-          printf '{"version_name":"%s","apk_url":"%s","apk_sha256":"%s","release_notes":"ShellPilot Android update."}\n' \
-            "$VERSION" "$APK_URL" "$APK_SHA256" > app-update.json
+          jq -n \
+            --arg version_name "$VERSION" \
+            --argjson version_code "$APP_BUILD_CODE" \
+            --argjson build_number "$GITHUB_RUN_ID" \
+            --arg release_tag "$GITHUB_REF_NAME" \
+            --arg application_id "com.shellpilot.app" \
+            --arg source_commit "$GITHUB_SHA" \
+            --arg signing_cert_sha256 "$APK_SIGNING_CERT_SHA256" \
+            --arg apk_url "$APK_URL" \
+            --arg apk_sha256 "$APK_SHA256" \
+            --arg release_notes "$RELEASE_NOTES" \
+            '{
+              version_name: $version_name,
+              version_code: $version_code,
+              build_number: $build_number,
+              release_tag: $release_tag,
+              application_id: $application_id,
+              source_commit: $source_commit,
+              signing_cert_sha256: $signing_cert_sha256,
+              apk_url: $apk_url,
+              apk_sha256: $apk_sha256,
+              release_notes: $release_notes
+            }' > app-update.json
 
-      - name: Publish GitHub release
+      - name: Publish versioned GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
+          RELEASE_NOTES="$(jq -r '.release_notes' app-update.json)"
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "ShellPilot $GITHUB_REF_NAME · Built by Alex" \
+              --notes "$RELEASE_NOTES"
+            gh release upload "$GITHUB_REF_NAME" \
+              app/build/outputs/apk/debug/app-debug.apk \
+              app-update.json \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              app/build/outputs/apk/debug/app-debug.apk \
+              app-update.json \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "ShellPilot $GITHUB_REF_NAME · Built by Alex" \
+              --notes "$RELEASE_NOTES"
+          fi
+
+      - name: Prepare rolling update manifest
+        env:
+          APP_BUILD_CODE: ${{ steps.build_identity.outputs.app_build_code }}
+          APP_VERSION_NAME: ${{ steps.build_identity.outputs.app_version_name }}
+          APK_SIGNING_CERT_SHA256: ${{ steps.verify_certificate.outputs.apk_signing_cert_sha256 }}
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          RELEASE_NOTES="$(jq -r '.release_notes' app-update.json)"
+          jq -n \
+            --arg version_name "$APP_VERSION_NAME" \
+            --argjson version_code "$APP_BUILD_CODE" \
+            --argjson build_number "$GITHUB_RUN_ID" \
+            --arg release_tag "app-updates" \
+            --arg application_id "com.shellpilot.app" \
+            --arg source_commit "$GITHUB_SHA" \
+            --arg signing_cert_sha256 "$APK_SIGNING_CERT_SHA256" \
+            --arg apk_url "https://github.com/$GITHUB_REPOSITORY/releases/download/app-updates/app-debug.apk" \
+            --arg apk_sha256 "$APK_SHA256" \
+            --arg release_notes "$RELEASE_NOTES" \
+            '{
+              version_name: $version_name,
+              version_code: $version_code,
+              build_number: $build_number,
+              release_tag: $release_tag,
+              application_id: $application_id,
+              source_commit: $source_commit,
+              signing_cert_sha256: $signing_cert_sha256,
+              apk_url: $apk_url,
+              apk_sha256: $apk_sha256,
+              release_notes: $release_notes
+            }' > app-update-channel.json
+
+      - name: Publish rolling update when it is newer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_BUILD_CODE: ${{ steps.build_identity.outputs.app_build_code }}
+        run: |
+          if gh release view app-updates --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            mkdir -p current-channel
+            gh release download app-updates \
+              --repo "$GITHUB_REPOSITORY" \
+              --pattern app-update.json \
+              --dir current-channel
+            CURRENT_BUILD_CODE="$(jq -r '.version_code // 0' current-channel/app-update.json)"
+            if [[ ! "$CURRENT_BUILD_CODE" =~ ^[0-9]+$ ]]; then
+              echo "::error::The published update manifest has an invalid build code."
+              exit 1
+            fi
+            if (( CURRENT_BUILD_CODE >= APP_BUILD_CODE )); then
+              echo "A newer or equal CI build is already published; keeping the channel unchanged."
+              exit 0
+            fi
+            gh release edit app-updates \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "ShellPilot continuous Android updates" \
+              --notes "$(jq -r '.release_notes' app-update-channel.json)"
+          else
+            gh release create app-updates \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "ShellPilot continuous Android updates" \
+              --notes "$(jq -r '.release_notes' app-update-channel.json)" \
+              --prerelease
+          fi
+          cp app-update-channel.json app-update.json
+          gh release upload app-updates \
             app/build/outputs/apk/debug/app-debug.apk \
             app-update.json \
             --repo "$GITHUB_REPOSITORY" \
-            --title "ShellPilot $GITHUB_REF_NAME · Built by Alex" \
-            --notes "ShellPilot Android debug APK for testing. This build is debug-signed and is not intended for Play Store distribution."
+            --clobber

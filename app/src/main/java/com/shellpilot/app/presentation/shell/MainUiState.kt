@@ -42,6 +42,7 @@ import com.shellpilot.app.domain.model.WorkspaceTab
 
 data class MainUiState(
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
+  val isThemeLoaded: Boolean = false,
   val activeTab: WorkspaceTab = WorkspaceTab.AGENT,
   val activeProject: ProjectContext,
   val projects: List<ProjectContext>,

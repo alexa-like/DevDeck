@@ -7,6 +7,9 @@ data class AppUpdateRelease(
   val releaseUrl: String,
   val apkUrl: String,
   val apkSha256: String?,
+  val buildNumber: Long? = null,
+  val sourceCommit: String? = null,
+  val signingCertSha256: String? = null,
 )
 
 data class AppUpdateState(

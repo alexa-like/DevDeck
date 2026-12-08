@@ -3,6 +3,7 @@ package com.shellpilot.app.ui.theme
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import com.shellpilot.app.domain.model.ThemeMode
 
 enum class ThemeScene(val id: String) {
   SOLID("solid"),
@@ -231,5 +232,21 @@ val THEMES: List<AppThemeSpec> =
 
 fun findThemeById(themeId: String?): AppThemeSpec =
   THEMES.firstOrNull { it.id == themeId } ?: THEMES.first { it.id == DEFAULT_THEME_ID }
+
+fun resolveThemeForMode(
+  themeId: String?,
+  themeMode: ThemeMode,
+  systemIsDark: Boolean,
+): AppThemeSpec {
+  val selected = findThemeById(themeId)
+  val shouldBeDark =
+    when (themeMode) {
+      ThemeMode.SYSTEM -> systemIsDark
+      ThemeMode.LIGHT -> false
+      ThemeMode.DARK -> true
+    }
+  if (selected.isDark == shouldBeDark) return selected
+  return findThemeById(if (shouldBeDark) DEFAULT_THEME_ID else DEFAULT_LIGHT_THEME_ID)
+}
 
 val LocalAppTheme = staticCompositionLocalOf { findThemeById(DEFAULT_THEME_ID) }

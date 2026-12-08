@@ -90,8 +90,25 @@ interface WorkspaceDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertMessages(messages: List<ChatMessageEntity>)
 
+  @Query("DELETE FROM chat_messages WHERE projectId = :projectId AND id IN (:messageIds)")
+  suspend fun deleteMessagesByIds(projectId: String, messageIds: List<String>)
+
   @Query("DELETE FROM chat_messages WHERE projectId = :projectId")
   suspend fun deleteMessagesForProject(projectId: String)
+
+  @Transaction
+  suspend fun applyMessageChanges(
+    projectId: String,
+    messages: List<ChatMessageEntity>,
+    deletedMessageIds: List<String>,
+  ) {
+    if (deletedMessageIds.isNotEmpty()) {
+      deleteMessagesByIds(projectId, deletedMessageIds)
+    }
+    if (messages.isNotEmpty()) {
+      insertMessages(messages)
+    }
+  }
 
   @Transaction
   suspend fun replaceMessagesForProject(projectId: String, messages: List<ChatMessageEntity>) {

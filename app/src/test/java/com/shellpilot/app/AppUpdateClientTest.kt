@@ -54,6 +54,34 @@ class AppUpdateClientTest {
   }
 
   @Test
+  fun parsesRollingBuildManifestWithCiVersionCodeAndMetadata() {
+    val release =
+      AppUpdateClient.parseReleaseManifest(
+        """
+        {
+          "version_name": "1.0.6",
+          "version_code": 2001000420,
+          "build_number": 420,
+          "release_tag": "app-updates",
+          "application_id": "com.shellpilot.app",
+          "source_commit": "${"b".repeat(40)}",
+          "signing_cert_sha256": "${"c".repeat(64)}",
+          "apk_url": "https://github.com/alexa-like/ShellPilot/releases/download/app-updates/app-debug.apk",
+          "apk_sha256": "${"a".repeat(64)}",
+          "release_notes": "Fixes and improvements"
+        }
+        """.trimIndent()
+      )
+
+    assertEquals("1.0.6", release.versionName)
+    assertEquals(2_001_000_420L, release.versionCode)
+    assertEquals(420L, release.buildNumber)
+    assertEquals("app-updates", release.releaseUrl.substringAfterLast('/'))
+    assertEquals("b".repeat(40), release.sourceCommit)
+    assertEquals("c".repeat(64), release.signingCertSha256)
+  }
+
+  @Test
   fun rejectsManifestWhoseApkDoesNotMatchItsVersion() {
     val error =
       assertThrows(IllegalArgumentException::class.java) {
@@ -68,6 +96,26 @@ class AppUpdateClientTest {
         )
       }
 
-    assertTrue(error.message.orEmpty().contains("tag does not match"))
+    assertTrue(error.message.orEmpty().contains("release channel"))
+  }
+
+  @Test
+  fun rejectsRollingManifestWithUntrustedAssetQuery() {
+    val error =
+      assertThrows(IllegalArgumentException::class.java) {
+        AppUpdateClient.parseReleaseManifest(
+          """
+          {
+            "version_name": "1.0.6",
+            "version_code": 2001000420,
+            "release_tag": "app-updates",
+            "apk_url": "https://github.com/alexa-like/ShellPilot/releases/download/app-updates/app-debug.apk?redirect=1",
+            "apk_sha256": "${"a".repeat(64)}"
+          }
+          """.trimIndent()
+        )
+      }
+
+    assertTrue(error.message.orEmpty().contains("trusted"))
   }
 }

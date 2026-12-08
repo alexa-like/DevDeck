@@ -142,6 +142,40 @@ class PersistentWorkspaceRepository(
       workspaceDao.replaceMessagesForProject(projectId, entities)
     }
 
+  suspend fun saveMessageChanges(
+    projectId: String,
+    previousMessages: List<AgentMessage>,
+    messages: List<AgentMessage>,
+  ): Boolean =
+    withContext(ioDispatcher) {
+      val previousById =
+        previousMessages
+          .mapIndexed { index, message -> message.id to (index to message) }
+          .toMap()
+      val currentIds = messages.mapTo(mutableSetOf()) { it.id }
+      val changedEntities =
+        messages.mapIndexedNotNull { index, message ->
+          val previous = previousById[message.id]
+          if (previous == null || previous.first != index || previous.second != message) {
+            MessageSerialization.toEntity(projectId, index, message)
+          } else {
+            null
+          }
+        }
+      val deletedIds = previousMessages.mapNotNull { message ->
+        message.id
+          .takeIf { it !in currentIds }
+          ?.let { "${projectId}__$it" }
+      }
+
+      if (changedEntities.isEmpty() && deletedIds.isEmpty()) {
+        return@withContext false
+      }
+
+      workspaceDao.applyMessageChanges(projectId, changedEntities, deletedIds)
+      true
+    }
+
   suspend fun clearMessages(projectId: String, projectName: String): List<AgentMessage> =
     withContext(ioDispatcher) {
       val fresh =

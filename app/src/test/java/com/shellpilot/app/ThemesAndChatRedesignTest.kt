@@ -18,6 +18,7 @@ import com.shellpilot.app.domain.model.AgentMessage
 import com.shellpilot.app.domain.model.AgentMode
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.RecentChatSummary
+import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.presentation.shell.MainScreen
 import com.shellpilot.app.presentation.shell.MainUiEvent
 import com.shellpilot.app.presentation.shell.MainUiState
@@ -26,6 +27,7 @@ import com.shellpilot.app.ui.theme.DEFAULT_THEME_ID
 import com.shellpilot.app.ui.theme.ShellPilotTheme
 import com.shellpilot.app.ui.theme.THEMES
 import com.shellpilot.app.ui.theme.findThemeById
+import com.shellpilot.app.ui.theme.resolveThemeForMode
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -50,6 +52,18 @@ class ThemesAndChatRedesignTest {
       sandboxImage = "ubuntu-proot",
       remotePath = "/workspace/edge-gateway-ts",
     )
+
+  @Test
+  fun `theme mode resolves a compatible saved theme and follows system appearance`() {
+    assertEquals("nebula", resolveThemeForMode("nebula", ThemeMode.SYSTEM, true).id)
+    assertEquals("porcelain", resolveThemeForMode("nebula", ThemeMode.SYSTEM, false).id)
+    assertEquals(
+      "ember-peaks",
+      resolveThemeForMode("ember-peaks", ThemeMode.SYSTEM, true).id,
+    )
+    assertEquals("porcelain", resolveThemeForMode("ember-peaks", ThemeMode.LIGHT, true).id)
+    assertEquals("nebula", resolveThemeForMode("porcelain", ThemeMode.DARK, false).id)
+  }
 
   @Test
   fun `themes schema has 6 themes and ThemesScreen supports search preview cancel and done`() {

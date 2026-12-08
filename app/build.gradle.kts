@@ -12,9 +12,9 @@ val releaseVersion = providers.environmentVariable("GITHUB_REF_NAME")
   .orNull
   ?.removePrefix("v")
   ?.takeIf { Regex("^\\d+\\.\\d+(?:\\.\\d+)?$").matches(it) }
-val defaultAppVersion = "1.0.5"
+val defaultAppVersion = "1.0.6"
 val appVersion = releaseVersion ?: defaultAppVersion
-val appVersionCode = run {
+val semanticAppVersionCode = run {
   val parts = appVersion.split(".").map(String::toLong)
   val major = parts[0]
   val minor = parts[1]
@@ -24,6 +24,16 @@ val appVersionCode = run {
   }
   (major * 1_000_000L + minor * 1_000L + patch).toInt()
 }
+val appVersionCode =
+  providers.gradleProperty("appBuildCode").orNull?.let { value ->
+    val buildCode =
+      value.toLongOrNull()
+        ?: error("Gradle property appBuildCode must be an integer.")
+    require(buildCode in 1..2_100_000_000L) {
+      "Android build code $buildCode is outside the supported versionCode range."
+    }
+    buildCode.toInt()
+  } ?: semanticAppVersionCode
 
 android {
   namespace = "com.shellpilot.app"

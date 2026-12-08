@@ -171,6 +171,42 @@ class Phase4PersistenceAndWorkspaceTest {
   }
 
   @Test
+  fun `message checkpoints update only changed rows and remove deleted messages`() = runTest {
+    val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val db = ShellPilotDatabase.createInMemory(app)
+    try {
+      val fileRepo =
+        LocalWorkspaceFileRepository(tempFolder.newFolder("workspaces_message_delta"), ioDispatcher = dispatcher)
+      val repo = PersistentWorkspaceRepository(db.workspaceDao(), fileRepo, ioDispatcher = dispatcher)
+      repo.ensureSeeded()
+      val original =
+        listOf(
+          AgentMessage(id = "user-1", isAgent = false, timestamp = "10:00", body = "First prompt"),
+          AgentMessage(id = "agent-1", isAgent = true, timestamp = "10:01", body = "First answer"),
+        )
+      repo.saveMessages("proj-api", original)
+
+      val updated =
+        original + AgentMessage(
+          id = "user-2",
+          isAgent = false,
+          timestamp = "10:02",
+          body = "Follow-up prompt",
+        )
+      assertTrue(repo.saveMessageChanges("proj-api", original, updated))
+      assertEquals(listOf("First prompt", "First answer", "Follow-up prompt"), repo.loadMessages("proj-api", "edge-gateway-ts").map { it.body })
+      assertFalse(repo.saveMessageChanges("proj-api", updated, updated))
+
+      val shortened = updated.drop(1)
+      assertTrue(repo.saveMessageChanges("proj-api", updated, shortened))
+      assertEquals(shortened.map { it.body }, repo.loadMessages("proj-api", "edge-gateway-ts").map { it.body })
+    } finally {
+      db.close()
+    }
+  }
+
+  @Test
   fun `gitHubRepositoryClient restores repo binding and file baselines across fresh instances`() =
     runTest {
       val dispatcher = UnconfinedTestDispatcher(testScheduler)
