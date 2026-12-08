@@ -178,6 +178,7 @@ class MainViewModel(
   @Volatile private var hasUserModifiedTelemetry: Boolean = false
   @Volatile private var hasUserModifiedAlwaysAllow: Boolean = false
   @Volatile private var hasUserSelectedProject: Boolean = false
+  @Volatile private var hasUserMovedFloatingSwitcher: Boolean = false
   private val startupReady = CompletableDeferred<Unit>()
   private val persistMessagesMutex = Mutex()
 
@@ -229,6 +230,12 @@ class MainViewModel(
               isMarketTelemetryEnabled =
                 if (hasUserModifiedTelemetry) current.isMarketTelemetryEnabled
                 else prefs.isMarketTelemetryEnabled,
+              floatingSwitcherXFraction =
+                if (hasUserMovedFloatingSwitcher) current.floatingSwitcherXFraction
+                else prefs.floatingSwitcherXFraction,
+              floatingSwitcherYFraction =
+                if (hasUserMovedFloatingSwitcher) current.floatingSwitcherYFraction
+                else prefs.floatingSwitcherYFraction,
               projects = seededProjects,
               activeProject = targetProject,
             )
@@ -251,6 +258,12 @@ class MainViewModel(
               isMarketTelemetryEnabled =
                 if (hasUserModifiedTelemetry) current.isMarketTelemetryEnabled
                 else prefs.isMarketTelemetryEnabled,
+              floatingSwitcherXFraction =
+                if (hasUserMovedFloatingSwitcher) current.floatingSwitcherXFraction
+                else prefs.floatingSwitcherXFraction,
+              floatingSwitcherYFraction =
+                if (hasUserMovedFloatingSwitcher) current.floatingSwitcherYFraction
+                else prefs.floatingSwitcherYFraction,
             )
           }
           refreshRecentChatsInternal(_uiState.value.projects)
@@ -636,6 +649,20 @@ class MainViewModel(
         }
       }
 
+      is MainUiEvent.SetCurrentDirectory -> {
+        val normalized = normalizeRelativeDir(event.path)
+        _uiState.update { it.copy(currentDirectory = normalized, fileActionError = null) }
+      }
+
+      is MainUiEvent.NavigateDirectoryUp -> {
+        _uiState.update { state ->
+          val parent =
+            if ('/' in state.currentDirectory) state.currentDirectory.substringBeforeLast('/')
+            else ""
+          state.copy(currentDirectory = parent, fileActionError = null)
+        }
+      }
+
       is MainUiEvent.OpenFilePreview -> {
         val projectId = _uiState.value.activeProject.id
         viewModelScope.launch {
@@ -674,14 +701,17 @@ class MainViewModel(
 
       is MainUiEvent.CreateWorkspaceDir -> {
         val projectId = _uiState.value.activeProject.id
+        val normalizedDir = normalizeRelativeDir(event.relativePath)
         viewModelScope.launch {
           fileRepository
-            .createDir(projectId, event.relativePath)
+            .createDir(projectId, normalizedDir)
             .onSuccess {
+              val ancestorDirs = collectAncestorDirs(normalizedDir)
               _uiState.update { state ->
                 state.copy(
                   fileActionError = null,
-                  expandedDirectories = state.expandedDirectories + event.relativePath,
+                  expandedDirectories = state.expandedDirectories + ancestorDirs,
+                  explicitFolders = state.explicitFolders + ancestorDirs,
                 )
               }
             }
@@ -691,25 +721,93 @@ class MainViewModel(
         }
       }
 
-      is MainUiEvent.DeleteWorkspaceFile -> {
+      is MainUiEvent.RenameWorkspaceFile -> {
         val projectId = _uiState.value.activeProject.id
+        val oldPath = normalizeRelativeDir(event.oldRelativePath)
+        val newPath = normalizeRelativeDir(event.newRelativePath)
         viewModelScope.launch {
           fileRepository
-            .deleteFile(projectId, event.relativePath)
+            .renameFile(projectId, oldPath, newPath)
             .onSuccess {
               _uiState.update { state ->
-                val clearedPreview =
-                  if (state.selectedFilePreview?.path == event.relativePath) null
-                  else state.selectedFilePreview
+                val updatedPreview =
+                  if (state.selectedFilePreview?.path == oldPath) {
+                    state.selectedFilePreview.copy(path = newPath)
+                  } else {
+                    state.selectedFilePreview
+                  }
+                val updatedExplicit =
+                  state.explicitFolders
+                    .map { folder ->
+                      when {
+                        folder == oldPath -> newPath
+                        folder.startsWith("$oldPath/") ->
+                          "$newPath/${folder.removePrefix("$oldPath/")}"
+                        else -> folder
+                      }
+                    }
+                    .toSet()
+                val updatedCwd =
+                  when {
+                    state.currentDirectory == oldPath -> newPath
+                    state.currentDirectory.startsWith("$oldPath/") ->
+                      "$newPath/${state.currentDirectory.removePrefix("$oldPath/")}"
+                    else -> state.currentDirectory
+                  }
                 state.copy(
-                  selectedFilePreview = clearedPreview,
+                  selectedFilePreview = updatedPreview,
+                  explicitFolders = updatedExplicit,
+                  currentDirectory = updatedCwd,
                   fileActionError = null,
                 )
               }
               refreshGitStatusInternal(projectId)
               livePreviewManager.onWorkspaceFilesChangedAsync(
                 _uiState.value.activeProject,
-                listOf(event.relativePath),
+                listOf(oldPath, newPath),
+              )
+            }
+            .onFailure { error ->
+              _uiState.update { it.copy(fileActionError = error.message) }
+            }
+        }
+      }
+
+      is MainUiEvent.DeleteWorkspaceFile -> {
+        val projectId = _uiState.value.activeProject.id
+        val deletedPath = normalizeRelativeDir(event.relativePath)
+        viewModelScope.launch {
+          fileRepository
+            .deleteFile(projectId, deletedPath)
+            .onSuccess {
+              _uiState.update { state ->
+                val clearedPreview =
+                  if (state.selectedFilePreview?.path == deletedPath) null
+                  else state.selectedFilePreview
+                val updatedExplicit =
+                  state.explicitFolders
+                    .filterNot { it == deletedPath || it.startsWith("$deletedPath/") }
+                    .toSet()
+                val updatedCwd =
+                  if (
+                    state.currentDirectory == deletedPath ||
+                      state.currentDirectory.startsWith("$deletedPath/")
+                  ) {
+                    if ('/' in deletedPath) deletedPath.substringBeforeLast('/') else ""
+                  } else {
+                    state.currentDirectory
+                  }
+                state.copy(
+                  selectedFilePreview = clearedPreview,
+                  explicitFolders = updatedExplicit,
+                  currentDirectory = updatedCwd,
+                  fileActionError = null,
+                )
+              }
+              refreshGitStatusInternal(projectId)
+              livePreviewManager.onWorkspaceFilesChangedAsync(
+                _uiState.value.activeProject,
+                listOf(deletedPath),
               )
             }
             .onFailure { error ->
@@ -2122,6 +2220,21 @@ class MainViewModel(
       is MainUiEvent.CheckForAppUpdates -> checkForAppUpdates(automatic = false)
 
       is MainUiEvent.DownloadAppUpdate -> downloadAppUpdate()
+
+      is MainUiEvent.UpdateFloatingButtonPosition -> {
+        hasUserMovedFloatingSwitcher = true
+        val clampedX = event.xFraction.coerceIn(0f, 1f)
+        val clampedY = event.yFraction.coerceIn(0f, 1f)
+        _uiState.update {
+          it.copy(
+            floatingSwitcherXFraction = clampedX,
+            floatingSwitcherYFraction = clampedY,
+          )
+        }
+        viewModelScope.launch {
+          userPreferencesRepository.setFloatingSwitcherPosition(clampedX, clampedY)
+        }
+      }
     }
   }
 
@@ -2260,6 +2373,8 @@ class MainViewModel(
         isProjectSwitcherOpen = false,
         isPreviewViewerOpen = false,
         expandedDirectories = emptySet(),
+        currentDirectory = "",
+        explicitFolders = emptySet(),
         selectedFilePreview = null,
         selectedToolForApproval = null,
         fileActionError = null,
@@ -2283,16 +2398,21 @@ class MainViewModel(
 
   private fun saveFileInternal(relativePath: String, content: String) {
     val projectId = _uiState.value.activeProject.id
+    val normalizedPath = normalizeRelativeDir(relativePath)
     viewModelScope.launch {
       fileRepository
-        .writeFile(projectId, relativePath, content)
+        .writeFile(projectId, normalizedPath, content)
         .onSuccess {
+          val parentDir =
+            if ('/' in normalizedPath) normalizedPath.substringBeforeLast('/') else ""
+          val ancestorDirs = collectAncestorDirs(parentDir)
           _uiState.update {
             it.copy(
               fileActionError = null,
+              explicitFolders = it.explicitFolders + ancestorDirs,
               selectedFilePreview =
                 WorkspaceFilePreview(
-                  path = relativePath,
+                  path = normalizedPath,
                   content = content,
                   byteCount = content.length,
                 ),
@@ -2301,13 +2421,29 @@ class MainViewModel(
           refreshGitStatusInternal(projectId)
           livePreviewManager.onWorkspaceFilesChangedAsync(
             _uiState.value.activeProject,
-            listOf(relativePath),
+            listOf(normalizedPath),
           )
         }
         .onFailure { error ->
           _uiState.update { it.copy(fileActionError = error.message) }
         }
     }
+  }
+
+  private fun normalizeRelativeDir(raw: String): String =
+    raw.trim().replace('\\', '/').trim('/').let { cleaned ->
+      if (cleaned == ".") "" else cleaned
+    }
+
+  private fun collectAncestorDirs(path: String): Set<String> {
+    val clean = normalizeRelativeDir(path)
+    if (clean.isEmpty()) return emptySet()
+    val parts = clean.split('/').filter { it.isNotBlank() }
+    val out = linkedSetOf<String>()
+    for (i in 1..parts.size) {
+      out.add(parts.take(i).joinToString("/"))
+    }
+    return out
   }
 
   private suspend fun refreshGitHubReposInternal() {

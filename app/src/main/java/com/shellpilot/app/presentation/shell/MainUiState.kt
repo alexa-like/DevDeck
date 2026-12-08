@@ -49,6 +49,8 @@ data class MainUiState(
   val messages: List<AgentMessage> = emptyList(),
   val fileNodes: List<FileNode> = emptyList(),
   val expandedDirectories: Set<String> = emptySet(),
+  val currentDirectory: String = "",
+  val explicitFolders: Set<String> = emptySet(),
   val selectedFilePreview: WorkspaceFilePreview? = null,
   val fileActionError: String? = null,
   val terminalLines: List<TerminalLine> = emptyList(),
@@ -113,6 +115,8 @@ data class MainUiState(
   val prootDiagnosticReport: ProotDiagnosticReport = ProotDiagnosticReport(),
   val isRuntimeDiagnosticOpen: Boolean = false,
   val appUpdateState: AppUpdateState = AppUpdateState(),
+  val floatingSwitcherXFraction: Float = 1.0f,
+  val floatingSwitcherYFraction: Float = 0.5f,
 ) {
   val isAgentRunning: Boolean
     get() =
@@ -160,11 +164,14 @@ sealed interface MainUiEvent {
   data class SetSessionAutoAllow(val enabled: Boolean) : MainUiEvent
   data class SetAlwaysAllow(val enabled: Boolean) : MainUiEvent
   data class ToggleDirectory(val path: String) : MainUiEvent
+  data class SetCurrentDirectory(val path: String) : MainUiEvent
+  data object NavigateDirectoryUp : MainUiEvent
   data class OpenFilePreview(val node: FileNode) : MainUiEvent
   data object CloseFilePreview : MainUiEvent
   data class CreateWorkspaceFile(val relativePath: String, val content: String) : MainUiEvent
   data class SaveWorkspaceFile(val relativePath: String, val content: String) : MainUiEvent
   data class CreateWorkspaceDir(val relativePath: String) : MainUiEvent
+  data class RenameWorkspaceFile(val oldRelativePath: String, val newRelativePath: String) : MainUiEvent
   data class DeleteWorkspaceFile(val relativePath: String) : MainUiEvent
   data object ClearFileActionError : MainUiEvent
   data class RunTerminalCommand(val command: String) : MainUiEvent
@@ -291,4 +298,5 @@ sealed interface MainUiEvent {
   ) : MainUiEvent
   data object CheckForAppUpdates : MainUiEvent
   data object DownloadAppUpdate : MainUiEvent
+  data class UpdateFloatingButtonPosition(val xFraction: Float, val yFraction: Float) : MainUiEvent
 }

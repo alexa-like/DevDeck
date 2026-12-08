@@ -3,6 +3,7 @@ package com.shellpilot.app
 import android.app.Application
 import android.content.Context
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
@@ -319,8 +320,9 @@ class Phase6PolishAndSecurityTest {
   }
 
   @Test
-  fun `fileExplorerPane filters files and confirms before deleting`() {
+  fun `fileExplorerPane drills into folders, ranks search autocomplete, and editor confirms delete`() {
     val deletedPaths = mutableListOf<String>()
+    val navigatedDirs = mutableListOf<String>()
     val nodes =
       listOf(
         FileNode("README.md", "README.md", isDirectory = false, depth = 0),
@@ -330,34 +332,65 @@ class Phase6PolishAndSecurityTest {
 
     composeRule.setContent {
       ShellPilotTheme(darkTheme = false) {
-        FileExplorerPane(
-          project = sampleProject,
-          nodes = nodes,
-          expandedDirectories = emptySet(),
-          selectedPreview = WorkspaceFilePreview("README.md", "# Hello", 7),
-          fileActionError = null,
-          onToggleDirectory = {},
-          onSelectFile = {},
-          onClosePreview = {},
-          onCreateFile = { _, _ -> },
+        Column {
+          FileExplorerPane(
+            project = sampleProject,
+            nodes = nodes,
+            currentDirectory = "",
+            selectedPreview = null,
+            fileActionError = null,
+            onNavigateDirectory = { navigatedDirs.add(it) },
+            onSelectFile = {},
+            onCreateFile = { _, _ -> },
+            onCreateDir = {},
+            onDeleteFile = { deletedPaths.add(it) },
+            onClearError = {},
+            showTopHeaderBar = true,
+            modifier = Modifier.weight(1f),
+          )
+        }
+      }
+    }
+
+    // Drill-down root shows only direct children ('src' and 'README.md', not nested 'Main.kt')
+    composeRule.onNodeWithTag("file_node_src").assertIsDisplayed()
+    composeRule.onNodeWithTag("file_node_README.md").assertIsDisplayed()
+    composeRule.onNodeWithTag("file_node_Main.kt").assertDoesNotExist()
+
+    // Search autocomplete finds nested Main.kt across workspace
+    composeRule.onNodeWithTag("file_search_input").performTextInput("Main")
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("file_search_autocomplete").assertIsDisplayed()
+    composeRule.onNodeWithTag("autocomplete_item_src/Main.kt").assertIsDisplayed()
+
+    // Tapping folder drills down into it
+    composeRule.onNodeWithTag("clear_file_search_button").performClick()
+    composeRule.onNodeWithTag("file_node_src").performClick()
+    assertEquals(listOf("src"), navigatedDirs)
+  }
+
+  @Test
+  fun `fileEditorScreen renders full screen editor and confirms before deleting`() {
+    val deletedPaths = mutableListOf<String>()
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = false) {
+        com.shellpilot.app.presentation.shell.components.FileEditorScreen(
+          preview = WorkspaceFilePreview("README.md", "# Hello", 7),
+          onBack = {},
           onSaveFile = { _, _ -> },
-          onCreateDir = {},
+          onRenameFile = { _, _ -> },
           onDeleteFile = { deletedPaths.add(it) },
-          onClearError = {},
         )
       }
     }
 
-    // Delete icon opens confirmation modal without deleting yet
+    composeRule.onNodeWithTag("file_editor_screen").assertIsDisplayed()
+    composeRule.onNodeWithTag("editor_more_button").performClick()
     composeRule.onNodeWithTag("delete_selected_file_button").performClick()
     assertTrue(deletedPaths.isEmpty())
     composeRule.onNodeWithTag("confirm_delete_file_button").assertIsDisplayed().performClick()
     assertEquals(listOf("README.md"), deletedPaths)
-
-    // Filter shows nested Main.kt even when parent 'src' is collapsed
-    composeRule.onNodeWithTag("file_search_input").performTextInput("Main")
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("file_node_Main.kt").assertIsDisplayed()
   }
 
   @Test

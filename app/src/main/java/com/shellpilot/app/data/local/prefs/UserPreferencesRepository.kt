@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.shellpilot.app.domain.model.AccountProfile
@@ -13,7 +15,6 @@ import com.shellpilot.app.domain.model.ChatBubbleStyle
 import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.domain.model.UiAccentPreset
 import com.shellpilot.app.domain.model.UiFontScale
-import androidx.datastore.preferences.core.intPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -27,6 +28,8 @@ data class UserPreferences(
   val fontScale: UiFontScale = UiFontScale.STANDARD,
   val chatBubbleStyle: ChatBubbleStyle = ChatBubbleStyle.CARD,
   val accountProfile: AccountProfile = AccountProfile(),
+  val floatingSwitcherXFraction: Float = 1.0f,
+  val floatingSwitcherYFraction: Float = 0.5f,
 )
 
 /**
@@ -70,6 +73,8 @@ class UserPreferencesRepository(
         fontScale = fontScale,
         chatBubbleStyle = bubbleStyle,
         accountProfile = account,
+        floatingSwitcherXFraction = (prefs[KEY_FLOATING_SWITCHER_X] ?: 1.0f).coerceIn(0f, 1f),
+        floatingSwitcherYFraction = (prefs[KEY_FLOATING_SWITCHER_Y] ?: 0.5f).coerceIn(0f, 1f),
       )
     }
 
@@ -113,6 +118,13 @@ class UserPreferencesRepository(
     }
   }
 
+  suspend fun setFloatingSwitcherPosition(xFraction: Float, yFraction: Float) {
+    dataStore.edit {
+      it[KEY_FLOATING_SWITCHER_X] = xFraction.coerceIn(0f, 1f)
+      it[KEY_FLOATING_SWITCHER_Y] = yFraction.coerceIn(0f, 1f)
+    }
+  }
+
   companion object {
     private val storesByPath = java.util.concurrent.ConcurrentHashMap<String, DataStore<Preferences>>()
 
@@ -144,5 +156,7 @@ class UserPreferencesRepository(
     private val KEY_ACCOUNT_USERNAME = stringPreferencesKey("account_username")
     private val KEY_ACCOUNT_BIO = stringPreferencesKey("account_bio")
     private val KEY_ACCOUNT_AVATAR_PRESET = intPreferencesKey("account_avatar_preset")
+    private val KEY_FLOATING_SWITCHER_X = floatPreferencesKey("floating_switcher_x")
+    private val KEY_FLOATING_SWITCHER_Y = floatPreferencesKey("floating_switcher_y")
   }
 }

@@ -8,6 +8,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,9 +23,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -60,7 +64,9 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,11 +74,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.shellpilot.app.R
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
@@ -81,7 +97,9 @@ import com.shellpilot.app.domain.model.SettingsSection
 import com.shellpilot.app.domain.model.WorkspaceTab
 import com.shellpilot.app.presentation.shell.components.AgentWorkspacePane
 import com.shellpilot.app.presentation.shell.components.DiffApprovalSheet
+import com.shellpilot.app.presentation.shell.components.FileEditorScreen
 import com.shellpilot.app.presentation.shell.components.FileExplorerPane
+import com.shellpilot.app.presentation.shell.components.FilesBreadcrumbHeader
 import com.shellpilot.app.presentation.shell.components.GitHubBranchPrSheet
 import com.shellpilot.app.presentation.shell.components.GitHubRepoPickerSheet
 import com.shellpilot.app.presentation.shell.components.KeySlotEditorSheet
@@ -112,6 +130,8 @@ fun MainScreen(
   val snackbarHostState = remember { SnackbarHostState() }
   var isPagesSwitcherOpen by remember { mutableStateOf(false) }
   var pageOrder by remember { mutableStateOf<List<SwitcherPageId>>(SwitcherPageId.entries.toList()) }
+  var isCreateFileDialogOpen by remember { mutableStateOf(false) }
+  var isCreateDirDialogOpen by remember { mutableStateOf(false) }
   val comingSoonMessage = stringResource(R.string.pages_coming_soon)
 
   BackHandler(enabled = isPagesSwitcherOpen && !uiState.isSettingsOpen) {
@@ -132,6 +152,21 @@ fun MainScreen(
         !isPagesSwitcherOpen &&
         !uiState.isSettingsOpen &&
         !uiState.isPreviewViewerOpen &&
+        uiState.activeTab == WorkspaceTab.FILES &&
+        uiState.selectedFilePreview == null &&
+        uiState.currentDirectory.isNotEmpty()
+  ) {
+    onEvent(MainUiEvent.NavigateDirectoryUp)
+  }
+
+  BackHandler(
+    enabled =
+      !drawerState.isOpen &&
+        !isPagesSwitcherOpen &&
+        !uiState.isSettingsOpen &&
+        !uiState.isPreviewViewerOpen &&
+        (uiState.activeTab != WorkspaceTab.FILES ||
+          (uiState.selectedFilePreview == null && uiState.currentDirectory.isEmpty())) &&
         uiState.activeTab != WorkspaceTab.AGENT
   ) {
     onEvent(MainUiEvent.SelectTab(WorkspaceTab.AGENT))
@@ -183,11 +218,24 @@ fun MainScreen(
         uiState = uiState,
         onEvent = onEvent,
       )
+    } else if (uiState.activeTab == WorkspaceTab.FILES && uiState.selectedFilePreview != null) {
+      FileEditorScreen(
+        preview = uiState.selectedFilePreview,
+        onBack = { onEvent(MainUiEvent.CloseFilePreview) },
+        onSaveFile = { path, content -> onEvent(MainUiEvent.SaveWorkspaceFile(path, content)) },
+        onRenameFile = { oldPath, newPath ->
+          onEvent(MainUiEvent.RenameWorkspaceFile(oldPath, newPath))
+        },
+        onDeleteFile = { path -> onEvent(MainUiEvent.DeleteWorkspaceFile(path)) },
+      )
     } else {
       BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWideLayout = maxWidth >= 600.dp
         val isSplitPreviewSupported = maxWidth >= 840.dp
         val showSplitPreview = isSplitPreviewSupported && uiState.isPreviewViewerOpen
+        val density = LocalDensity.current
+        val containerWidthPx = with(density) { maxWidth.toPx() }
+        val containerHeightPx = with(density) { maxHeight.toPx() }
 
         Scaffold(
           modifier = Modifier.fillMaxSize(),
@@ -203,6 +251,10 @@ fun MainScreen(
               onOpenMarketSheet = { onEvent(MainUiEvent.SetMarketSheetOpen(true)) },
               onOpenPendingApproval = openFirstPendingApproval,
               onOpenBranchPrSheet = { onEvent(MainUiEvent.SetBranchPrSheetOpen(true)) },
+              onNavigateFilesUp = { onEvent(MainUiEvent.NavigateDirectoryUp) },
+              onNavigateFilesDir = { path -> onEvent(MainUiEvent.SetCurrentDirectory(path)) },
+              onOpenCreateFileDialog = { isCreateFileDialogOpen = true },
+              onOpenCreateDirDialog = { isCreateDirDialogOpen = true },
             )
           },
         ) { innerPadding ->
@@ -290,10 +342,14 @@ fun MainScreen(
                       FileExplorerPane(
                         project = uiState.activeProject,
                         nodes = uiState.fileNodes,
-                        expandedDirectories = uiState.expandedDirectories,
+                        currentDirectory = uiState.currentDirectory,
+                        explicitFolders = uiState.explicitFolders,
                         selectedPreview = uiState.selectedFilePreview,
                         fileActionError = uiState.fileActionError,
-                        onToggleDirectory = { path -> onEvent(MainUiEvent.ToggleDirectory(path)) },
+                        onNavigateDirectory = { path ->
+                          onEvent(MainUiEvent.SetCurrentDirectory(path))
+                        },
+                        onNavigateUp = { onEvent(MainUiEvent.NavigateDirectoryUp) },
                         onSelectFile = { node -> onEvent(MainUiEvent.OpenFilePreview(node)) },
                         onClosePreview = { onEvent(MainUiEvent.CloseFilePreview) },
                         onCreateFile = { path, content ->
@@ -303,8 +359,18 @@ fun MainScreen(
                           onEvent(MainUiEvent.SaveWorkspaceFile(path, content))
                         },
                         onCreateDir = { path -> onEvent(MainUiEvent.CreateWorkspaceDir(path)) },
+                        onRenameFile = { oldPath, newPath ->
+                          onEvent(MainUiEvent.RenameWorkspaceFile(oldPath, newPath))
+                        },
                         onDeleteFile = { path -> onEvent(MainUiEvent.DeleteWorkspaceFile(path)) },
                         onClearError = { onEvent(MainUiEvent.ClearFileActionError) },
+                        showCreateFileDialog = isCreateFileDialogOpen,
+                        onOpenCreateFileDialog = { isCreateFileDialogOpen = true },
+                        onDismissCreateFileDialog = { isCreateFileDialogOpen = false },
+                        showCreateDirDialog = isCreateDirDialogOpen,
+                        onOpenCreateDirDialog = { isCreateDirDialogOpen = true },
+                        onDismissCreateDirDialog = { isCreateDirDialogOpen = false },
+                        showTopHeaderBar = false,
                       )
 
                     WorkspaceTab.TERMINAL ->
@@ -370,11 +436,15 @@ fun MainScreen(
         }
 
         if (!isPagesSwitcherOpen) {
-          FloatingPagesSwitcherButton(
+          DraggableFloatingPagesSwitcherButton(
+            xFraction = uiState.floatingSwitcherXFraction,
+            yFraction = uiState.floatingSwitcherYFraction,
+            containerWidthPx = containerWidthPx,
+            containerHeightPx = containerHeightPx,
+            onPositionCommitted = { xFrac, yFrac ->
+              onEvent(MainUiEvent.UpdateFloatingButtonPosition(xFrac, yFrac))
+            },
             onClick = { isPagesSwitcherOpen = true },
-            modifier =
-              Modifier.align(Alignment.CenterEnd)
-                .padding(end = 12.dp),
           )
         }
 
@@ -513,6 +583,10 @@ private fun ShellTopBar(
   onOpenMarketSheet: () -> Unit,
   onOpenPendingApproval: () -> Unit,
   onOpenBranchPrSheet: () -> Unit,
+  onNavigateFilesUp: () -> Unit,
+  onNavigateFilesDir: (String) -> Unit,
+  onOpenCreateFileDialog: () -> Unit,
+  onOpenCreateDirDialog: () -> Unit,
 ) {
   Surface(
     color = MaterialTheme.colorScheme.background,
@@ -521,18 +595,13 @@ private fun ShellTopBar(
     modifier = Modifier.fillMaxWidth(),
   ) {
     Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
-      Row(
-        modifier =
-          Modifier.fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
+      if (uiState.activeTab == WorkspaceTab.FILES) {
         Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .heightIn(min = 52.dp)
+              .padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          modifier = Modifier.weight(1f),
         ) {
           IconButton(
             onClick = onOpenDrawer,
@@ -545,47 +614,42 @@ private fun ShellTopBar(
               tint = MaterialTheme.colorScheme.onSurface,
             )
           }
-
-          Surface(
-            shape = CircleShape,
-            color = ShellTheme.colors.surfaceSubtle,
-            border = BorderStroke(1.dp, ShellTheme.colors.border),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            modifier =
-              Modifier.weight(1f, fill = false)
-                .minimumInteractiveComponentSize()
-                .testTag("project_switcher_button")
-                .clickable(onClick = onOpenProjectSwitcher),
+          FilesBreadcrumbHeader(
+            currentDirectory = uiState.currentDirectory,
+            onNavigateUp = onNavigateFilesUp,
+            onNavigateDirectory = onNavigateFilesDir,
+            onOpenCreateFile = onOpenCreateFileDialog,
+            onOpenCreateDir = onOpenCreateDirDialog,
+            modifier = Modifier.weight(1f),
+          )
+        }
+        HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+      } else {
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .heightIn(min = 52.dp)
+              .padding(horizontal = 8.dp, vertical = 6.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.weight(1f),
           ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-              verticalAlignment = Alignment.CenterVertically,
+            IconButton(
+              onClick = onOpenDrawer,
+              modifier =
+                Modifier.minimumInteractiveComponentSize().testTag("sidebar_menu_button"),
             ) {
-              Text(
-                text = "${uiState.activeProject.name} / ${uiState.activeProject.branch}",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-              )
-              Spacer(modifier = Modifier.width(4.dp))
               Icon(
-                imageVector = Icons.Outlined.KeyboardArrowDown,
-                contentDescription = stringResource(R.string.cd_switch_project),
-                tint = ShellTheme.colors.secondaryText,
-                modifier = Modifier.size(16.dp),
+                imageVector = Icons.Outlined.Menu,
+                contentDescription = stringResource(R.string.cd_open_drawer),
+                tint = MaterialTheme.colorScheme.onSurface,
               )
             }
-          }
-        }
 
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          if (uiState.gitSyncState.boundRepoFullName != null) {
             Surface(
               shape = CircleShape,
               color = ShellTheme.colors.surfaceSubtle,
@@ -593,63 +657,104 @@ private fun ShellTopBar(
               tonalElevation = 0.dp,
               shadowElevation = 0.dp,
               modifier =
-                Modifier.minimumInteractiveComponentSize()
-                  .testTag("top_bar_branch_button")
-                  .clickable(onClick = onOpenBranchPrSheet),
+                Modifier.weight(1f, fill = false)
+                  .minimumInteractiveComponentSize()
+                  .testTag("project_switcher_button")
+                  .clickable(onClick = onOpenProjectSwitcher),
             ) {
               Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                Icon(
-                  imageVector = Icons.AutoMirrored.Outlined.CallSplit,
-                  contentDescription = "Manage branches and pull requests",
-                  tint = MaterialTheme.colorScheme.onSurface,
-                  modifier = Modifier.size(13.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                  text = uiState.gitSyncState.branch,
-                  style = ShellCodeTextStyles.toolBadge,
+                  text = "${uiState.activeProject.name} / ${uiState.activeProject.branch}",
+                  style = MaterialTheme.typography.labelLarge,
                   color = MaterialTheme.colorScheme.onSurface,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                  imageVector = Icons.Outlined.KeyboardArrowDown,
+                  contentDescription = stringResource(R.string.cd_switch_project),
+                  tint = ShellTheme.colors.secondaryText,
+                  modifier = Modifier.size(16.dp),
                 )
               }
             }
           }
 
-          if (uiState.pendingApprovalCount > 0) {
-            Surface(
-              shape = CircleShape,
-              color = MaterialTheme.colorScheme.surface,
-              border = BorderStroke(1.dp, ShellTheme.colors.dangerAccent),
-              tonalElevation = 0.dp,
-              shadowElevation = 0.dp,
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            if (uiState.gitSyncState.boundRepoFullName != null) {
+              Surface(
+                shape = CircleShape,
+                color = ShellTheme.colors.surfaceSubtle,
+                border = BorderStroke(1.dp, ShellTheme.colors.border),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                modifier =
+                  Modifier.minimumInteractiveComponentSize()
+                    .testTag("top_bar_branch_button")
+                    .clickable(onClick = onOpenBranchPrSheet),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.CallSplit,
+                    contentDescription = "Manage branches and pull requests",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(13.dp),
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text(
+                    text = uiState.gitSyncState.branch,
+                    style = ShellCodeTextStyles.toolBadge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+            }
+
+            if (uiState.pendingApprovalCount > 0) {
+              Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, ShellTheme.colors.dangerAccent),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                modifier =
+                  Modifier.minimumInteractiveComponentSize()
+                    .testTag("pending_approvals_button")
+                    .clickable(onClick = onOpenPendingApproval),
+              ) {
+                Text(
+                  text = "${uiState.pendingApprovalCount} HITL",
+                  style = ShellCodeTextStyles.toolBadge,
+                  color = ShellTheme.colors.dangerAccent,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+              }
+            }
+
+            IconButton(
+              onClick = onStartNewChat,
               modifier =
-                Modifier.minimumInteractiveComponentSize()
-                  .testTag("pending_approvals_button")
-                  .clickable(onClick = onOpenPendingApproval),
+                Modifier.minimumInteractiveComponentSize().testTag("top_bar_new_chat_button"),
             ) {
-              Text(
-                text = "${uiState.pendingApprovalCount} HITL",
-                style = ShellCodeTextStyles.toolBadge,
-                color = ShellTheme.colors.dangerAccent,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              Icon(
+                imageVector = Icons.Outlined.EditNote,
+                contentDescription = stringResource(R.string.action_new_chat),
+                tint = MaterialTheme.colorScheme.onSurface,
               )
             }
-          }
-
-          IconButton(
-            onClick = onStartNewChat,
-            modifier =
-              Modifier.minimumInteractiveComponentSize().testTag("top_bar_new_chat_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.EditNote,
-              contentDescription = stringResource(R.string.action_new_chat),
-              tint = MaterialTheme.colorScheme.onSurface,
-            )
           }
         }
       }
@@ -714,12 +819,41 @@ private fun MarketTelemetryStrip(
 }
 
 @Composable
-private fun FloatingPagesSwitcherButton(
+private fun DraggableFloatingPagesSwitcherButton(
+  xFraction: Float,
+  yFraction: Float,
+  containerWidthPx: Float,
+  containerHeightPx: Float,
+  onPositionCommitted: (xFraction: Float, yFraction: Float) -> Unit,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val density = LocalDensity.current
+  val buttonSizeDp = 44.dp
+  val buttonSizePx = with(density) { buttonSizeDp.toPx() }
+  val marginPx = with(density) { 12.dp.toPx() }
+  val topInsetPx = WindowInsets.statusBars.getTop(density).toFloat()
+  val bottomInsetPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+
+  val minX = marginPx
+  val maxX = (containerWidthPx - buttonSizePx - marginPx).coerceAtLeast(minX)
+  val minY = topInsetPx + marginPx
+  val maxY = (containerHeightPx - bottomInsetPx - buttonSizePx - marginPx).coerceAtLeast(minY)
+
+  var isDragging by remember { mutableStateOf(false) }
+  var offsetX by remember { mutableFloatStateOf(minX + (maxX - minX) * xFraction.coerceIn(0f, 1f)) }
+  var offsetY by remember { mutableFloatStateOf(minY + (maxY - minY) * yFraction.coerceIn(0f, 1f)) }
+
+  LaunchedEffect(xFraction, yFraction, minX, maxX, minY, maxY) {
+    if (!isDragging) {
+      offsetX = (minX + (maxX - minX) * xFraction.coerceIn(0f, 1f)).coerceIn(minX, maxX)
+      offsetY = (minY + (maxY - minY) * yFraction.coerceIn(0f, 1f)).coerceIn(minY, maxY)
+    }
+  }
+
+  val cdOpenPages = stringResource(R.string.cd_open_pages_switcher)
+
   Surface(
-    onClick = onClick,
     shape = RoundedCornerShape(14.dp),
     color = ShellTheme.colors.surfaceSubtle.copy(alpha = 0.94f),
     border = BorderStroke(1.dp, ShellTheme.colors.border),
@@ -727,13 +861,57 @@ private fun FloatingPagesSwitcherButton(
     shadowElevation = 6.dp,
     modifier =
       modifier
-        .size(44.dp)
+        .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+        .size(buttonSizeDp)
+        .semantics {
+          contentDescription = cdOpenPages
+          role = Role.Button
+          onClick {
+            onClick()
+            true
+          }
+        }
+        .pointerInput(minX, maxX, minY, maxY) {
+          val dragThresholdPx = 6f
+          awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            var dragged = false
+            var accumDistance = 0f
+            while (true) {
+              val event = awaitPointerEvent()
+              val change = event.changes.firstOrNull() ?: break
+              if (!change.pressed) {
+                change.consume()
+                break
+              }
+              val delta = change.positionChange()
+              accumDistance += delta.getDistance()
+              if (!dragged && accumDistance > dragThresholdPx) {
+                dragged = true
+                isDragging = true
+              }
+              if (dragged) {
+                change.consume()
+                offsetX = (offsetX + delta.x).coerceIn(minX, maxX)
+                offsetY = (offsetY + delta.y).coerceIn(minY, maxY)
+              }
+            }
+            if (dragged) {
+              isDragging = false
+              val xFrac = if (maxX > minX) (offsetX - minX) / (maxX - minX) else 1f
+              val yFrac = if (maxY > minY) (offsetY - minY) / (maxY - minY) else 0.5f
+              onPositionCommitted(xFrac.coerceIn(0f, 1f), yFrac.coerceIn(0f, 1f))
+            } else {
+              onClick()
+            }
+          }
+        }
         .testTag("pages_switcher_fab"),
   ) {
     Box(contentAlignment = Alignment.Center) {
       Icon(
         imageVector = Icons.Outlined.GridView,
-        contentDescription = stringResource(R.string.cd_open_pages_switcher),
+        contentDescription = cdOpenPages,
         tint = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.size(20.dp),
       )

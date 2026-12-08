@@ -66,7 +66,12 @@ class Phase4PersistenceAndWorkspaceTest {
         assertEquals("billing-api", created.name)
         assertEquals("develop", created.branch)
         assertEquals("python:3.12", created.sandboxImage)
-        assertTrue(File(workspacesRoot, "${created.id}/README.md").exists())
+        assertTrue(File(workspacesRoot, created.id).isDirectory)
+        assertTrue(File(workspacesRoot, created.id).listFiles().isNullOrEmpty())
+
+        // Reloading an empty workspace must not re-add placeholder files
+        fileRepo.ensureProjectInitialized(created.id)
+        assertTrue(File(workspacesRoot, created.id).listFiles().isNullOrEmpty())
 
         assertTrue(repo.renameProject(created.id, "billing-core").isSuccess)
         val renamed = repo.observeProjects().first().first { it.id == created.id }
@@ -254,12 +259,15 @@ class Phase4PersistenceAndWorkspaceTest {
     prefsRepo.setActiveProjectId("ws-custom")
     prefsRepo.setSandboxWssUrl("wss://runner.example.com/exec")
     prefsRepo.setMarketTelemetryEnabled(true)
+    prefsRepo.setFloatingSwitcherPosition(0.25f, 0.75f)
 
     val updated = prefsRepo.preferencesFlow.first()
     assertEquals(ThemeMode.DARK, updated.themeMode)
     assertEquals("ws-custom", updated.activeProjectId)
     assertEquals("wss://runner.example.com/exec", updated.sandboxWssUrl)
     assertTrue(updated.isMarketTelemetryEnabled)
+    assertEquals(0.25f, updated.floatingSwitcherXFraction, 0.001f)
+    assertEquals(0.75f, updated.floatingSwitcherYFraction, 0.001f)
   }
 
   @Test

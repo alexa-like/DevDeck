@@ -38,6 +38,11 @@ class Phase1EngineTest {
     val dispatcher = UnconfinedTestDispatcher(testScheduler)
     val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws"), dispatcher)
     repo.ensureProjectInitialized(sampleProject.id)
+    repo.writeFile(
+      sampleProject.id,
+      "server/src/auth/jwt_guard.ts",
+      "// TODO: reject missing kid before cache lookup\nconst signingKey = jwksCache.getOrDefault(keyId);\n",
+    )
     val executor = FileToolExecutor(repo)
 
     val unapprovedWrite =
@@ -61,6 +66,11 @@ class Phase1EngineTest {
     val dispatcher = UnconfinedTestDispatcher(testScheduler)
     val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws"), dispatcher)
     repo.ensureProjectInitialized(sampleProject.id)
+    repo.writeFile(
+      sampleProject.id,
+      "server/src/auth/jwt_guard.ts",
+      "// TODO: reject missing kid before cache lookup\nconst signingKey = jwksCache.getOrDefault(keyId);\n",
+    )
     val executor = FileToolExecutor(repo)
     val orchestrator =
       AgentOrchestrator(
@@ -99,6 +109,11 @@ class Phase1EngineTest {
     val dispatcher = UnconfinedTestDispatcher(testScheduler)
     val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws"), dispatcher)
     repo.ensureProjectInitialized(sampleProject.id)
+    repo.writeFile(
+      sampleProject.id,
+      "server/src/auth/jwt_guard.ts",
+      "// TODO: reject missing kid before cache lookup\nconst signingKey = jwksCache.getOrDefault(keyId);\n",
+    )
     val executor = FileToolExecutor(repo)
     val orchestrator =
       AgentOrchestrator(
@@ -143,6 +158,11 @@ class Phase1EngineTest {
     val dispatcher = UnconfinedTestDispatcher(testScheduler)
     val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws"), dispatcher)
     repo.ensureProjectInitialized(sampleProject.id)
+    repo.writeFile(
+      sampleProject.id,
+      "server/src/auth/jwt_guard.ts",
+      "// TODO: reject missing kid before cache lookup\nconst signingKey = jwksCache.getOrDefault(keyId);\n",
+    )
     val executor = FileToolExecutor(repo)
     val orchestrator =
       AgentOrchestrator(

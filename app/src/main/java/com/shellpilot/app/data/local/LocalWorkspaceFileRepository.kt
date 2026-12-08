@@ -64,9 +64,6 @@ class LocalWorkspaceFileRepository(
         migrateLegacyProjectLocked(projectId, root)
         if (!root.exists()) {
           root.mkdirs()
-          seedStarterFiles(projectId, root)
-        } else if (root.listFiles().isNullOrEmpty()) {
-          seedStarterFiles(projectId, root)
         }
         refreshTreeLocked(projectId)
       }
@@ -199,6 +196,46 @@ class LocalWorkspaceFileRepository(
       }
     }
 
+  override suspend fun renameFile(
+    projectId: String,
+    oldRelativePath: String,
+    newRelativePath: String,
+  ): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val sanitizer = sanitizerFor(projectId)
+          val source = sanitizer.resolveSafe(oldRelativePath)
+          val dest = sanitizer.resolveSafe(newRelativePath)
+          if (!source.exists()) {
+            throw IllegalArgumentException("Target does not exist: $oldRelativePath")
+          }
+          if (source == sanitizer.canonicalRoot) {
+            throw PathSecurityException("Cannot rename workspace root directory.")
+          }
+          if (dest == source) return@runCatching
+          if (dest.exists()) {
+            throw IllegalStateException("A file or folder already exists at $newRelativePath")
+          }
+          dest.parentFile?.let { parent ->
+            if (!parent.exists()) parent.mkdirs()
+          }
+          val moved =
+            source.renameTo(dest) ||
+              (source.copyRecursively(dest, overwrite = false) && source.deleteRecursively())
+          if (!moved) {
+            throw IllegalStateException("Failed to rename $oldRelativePath to $newRelativePath")
+          }
+          val oldNormalized = sanitizer.toRelativePath(source)
+          val newNormalized = sanitizer.toRelativePath(dest)
+          val badges = fileBadges.getOrPut(projectId) { ConcurrentHashMap() }
+          badges.remove(oldNormalized)
+          badges[newNormalized] = "M"
+          refreshTreeLocked(projectId)
+        }
+      }
+    }
+
   override suspend fun createDir(projectId: String, relativePath: String): Result<Unit> =
     mutex.withLock {
       withContext(ioDispatcher) {
@@ -285,165 +322,6 @@ class LocalWorkspaceFileRepository(
         collectNodes(canonicalRoot, child, currentDepth + 1, maxDepth, badges, out)
       }
     }
-  }
-
-  private fun seedStarterFiles(projectId: String, root: File) {
-    when (projectId) {
-      "proj-cli" -> {
-        writeSeed(
-          root,
-          "src/main.rs",
-          """
-          use std::env;
-
-          fn main() {
-              let port = env::var("SANDBOX_PORT").unwrap_or_else(|_| "8443".to_string());
-              println!("[daemon] listening on wss://0.0.0.0:{}", port);
-          }
-          """.trimIndent(),
-        )
-        writeSeed(
-          root,
-          "scripts/healthcheck.sh",
-          """
-          #!/usr/bin/env bash
-          set -euo pipefail
-          echo "sandbox-daemon: ok"
-          """.trimIndent(),
-        )
-        writeSeed(
-          root,
-          "Cargo.toml.json",
-          """
-          {
-            "package": "rust-sandbox-daemon",
-            "version": "0.1.0",
-            "isolation": "seccomp-bpf"
-          }
-          """.trimIndent(),
-        )
-      }
-
-      "proj-k8s" -> {
-        writeSeed(
-          root,
-          "audit/policy_check.py",
-          """
-          import json
-
-          def verify_network_policy(policy: dict) -> bool:
-              # Enforce zero public egress by default
-              return policy.get("egress", "deny") == "deny"
-
-          if __name__ == "__main__":
-              sample = {"egress": "deny", "namespace": "sandbox"}
-              print(json.dumps({"valid": verify_network_policy(sample)}))
-          """.trimIndent(),
-        )
-        writeSeed(
-          root,
-          "manifests/sandbox_policy.json",
-          """
-          {
-            "kind": "NetworkPolicy",
-            "namespace": "shellpilot-sandbox",
-            "egress": "deny",
-            "allowPorts": [443]
-          }
-          """.trimIndent(),
-        )
-      }
-
-      else -> {
-        if (projectId == "proj-api") {
-          writeSeed(
-            root,
-            "server/src/auth/jwt_guard.ts",
-            """
-            // Edge Gateway JWT verification middleware
-            export interface JwtHeader {
-              alg: string;
-              kid?: string;
-            }
-
-            export async function verifyBearerToken(header: JwtHeader, token: string): Promise<boolean> {
-              const keyId = header.kid;
-              // TODO: reject missing kid before cache lookup
-              const signingKey = jwksCache.getOrDefault(keyId);
-              if (!token || !signingKey) {
-                return false;
-              }
-              return verifySignature(token, signingKey);
-            }
-            """.trimIndent(),
-          )
-          writeSeed(
-            root,
-            "server/src/auth/jwt_guard.test.ts",
-            """
-            import { verifyBearerToken } from "./jwt_guard";
-
-            async function runTests() {
-              const ok = await verifyBearerToken({ alg: "EdDSA", kid: "key-2026" }, "valid.jwt.token");
-              console.log("jwt_guard_ok:", ok);
-            }
-
-            runTests();
-            """.trimIndent(),
-          )
-          writeSeed(
-            root,
-            "server/src/routes/health.ts",
-            """
-            export function healthHandler() {
-              return { status: "ok", sandbox: "isolated" };
-            }
-            """.trimIndent(),
-          )
-          writeSeed(
-            root,
-            "server/package.json",
-            """
-            {
-              "name": "edge-gateway-ts",
-              "version": "1.0.0",
-              "scripts": {
-                "test": "vitest run",
-                "lint": "tsc --noEmit"
-              }
-            }
-            """.trimIndent(),
-          )
-          writeSeed(
-            root,
-            "sandbox.Dockerfile",
-            """
-            FROM node:22-alpine
-            WORKDIR /workspace
-            COPY server/package.json ./
-            USER node
-            CMD ["npm", "test"]
-            """.trimIndent(),
-          )
-        } else {
-          writeSeed(
-            root,
-            "README.md",
-            """
-            # ShellPilot Workspace ($projectId)
-
-            Use the Files tab to create or edit files, or pull a GitHub repository from the Keys tab.
-            """.trimIndent(),
-          )
-        }
-      }
-    }
-  }
-
-  private fun writeSeed(root: File, relativePath: String, content: String) {
-    val file = File(root, relativePath)
-    file.parentFile?.mkdirs()
-    file.writeText(content.trimEnd() + "\n", Charsets.UTF_8)
   }
 
   companion object {

@@ -253,6 +253,11 @@ interface WorkspaceFileRepository {
   suspend fun readFile(projectId: String, relativePath: String): Result<String>
   suspend fun writeFile(projectId: String, relativePath: String, content: String): Result<Unit>
   suspend fun deleteFile(projectId: String, relativePath: String): Result<Unit>
+  suspend fun renameFile(
+    projectId: String,
+    oldRelativePath: String,
+    newRelativePath: String,
+  ): Result<Unit> = Result.failure(UnsupportedOperationException("Rename not implemented"))
   suspend fun createDir(projectId: String, relativePath: String): Result<Unit>
   suspend fun refreshFileTree(projectId: String) {}
   fun projectRootDir(projectId: String): File? = null

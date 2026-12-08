@@ -125,6 +125,11 @@ class Phase2SandboxAndMarketTest {
     val dispatcher = UnconfinedTestDispatcher(testScheduler)
     val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws"), dispatcher)
     repo.ensureProjectInitialized(apiProject.id)
+    repo.writeFile(
+      apiProject.id,
+      "server/src/auth/jwt_guard.ts",
+      "export async function verifyBearerToken(header: any, token: string) {\n  // TODO: reject missing kid before cache lookup\n  const signingKey = jwksCache.getOrDefault(keyId);\n  return !!signingKey;\n}\n",
+    )
     val terminal = SandboxTerminalClient(fileRepository = repo, dispatcher = dispatcher)
     val commandCount = AtomicInteger()
     val sandbox =
