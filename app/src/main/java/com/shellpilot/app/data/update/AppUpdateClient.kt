@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 
 class AppUpdateClient(
@@ -29,27 +30,32 @@ class AppUpdateClient(
 ) {
   suspend fun fetchLatestRelease(): AppUpdateRelease =
     withContext(Dispatchers.IO) {
-      val request =
-        Request.Builder()
-          .url(LATEST_RELEASE_MANIFEST_URL)
-          .header("Accept", "application/json")
-          .header("User-Agent", "ShellPilot-Android-Updater")
-          .build()
-      okHttpClient.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) {
-          val detail =
-            when (response.code) {
-              403 -> "GitHub denied the release manifest request."
-              404 -> "No update manifest is available for the latest release yet."
-              else -> "GitHub returned HTTP ${response.code}."
-            }
-          throw IllegalStateException("Update check failed. $detail")
-        }
-        val body = response.body?.string()
-          ?: throw IllegalStateException("GitHub returned an empty update manifest.")
-        parseReleaseManifest(body)
-      }
+      val releasesBody = fetchResponseBody(LATEST_RELEASES_API_URL, "application/vnd.github+json")
+      val manifestUrl = latestReleaseManifestUrl(releasesBody)
+      parseReleaseManifest(fetchResponseBody(manifestUrl, "application/json"))
     }
+
+  private fun fetchResponseBody(url: String, accept: String): String {
+    val request =
+      Request.Builder()
+        .url(url)
+        .header("Accept", accept)
+        .header("User-Agent", "ShellPilot-Android-Updater")
+        .build()
+    return okHttpClient.newCall(request).execute().use { response ->
+      if (!response.isSuccessful) {
+        val detail =
+          when (response.code) {
+            403 -> "GitHub denied the update request."
+            404 -> "No update manifest is available for the latest release yet."
+            else -> "GitHub returned HTTP ${response.code}."
+          }
+        throw IllegalStateException("Update check failed. $detail")
+      }
+      response.body?.string()
+        ?: throw IllegalStateException("GitHub returned an empty update response.")
+    }
+  }
 
   suspend fun downloadReleaseApk(
     release: AppUpdateRelease,
@@ -233,8 +239,8 @@ class AppUpdateClient(
     private const val MAX_VERSION_CODE = 2_100_000_000L
     private val VERSION_REGEX = Regex("^\\d+(?:\\.\\d+){1,2}$")
     private val RELEASE_TAG_REGEX = Regex("^[A-Za-z0-9._-]{1,100}$")
-    const val LATEST_RELEASE_MANIFEST_URL =
-      "https://github.com/$OWNER/$REPOSITORY/releases/download/app-updates/app-update.json"
+    const val LATEST_RELEASES_API_URL =
+      "https://api.github.com/repos/$OWNER/$REPOSITORY/releases?per_page=100"
 
     fun isNewerVersion(candidate: String, current: String): Boolean {
       if (!isValidVersion(candidate) || !isValidVersion(current)) return false
@@ -317,6 +323,36 @@ class AppUpdateClient(
         sourceCommit = sourceCommit,
         signingCertSha256 = signingCertSha256,
       )
+    }
+
+    internal fun latestReleaseManifestUrl(releasesBody: String): String {
+      val releases = JSONArray(releasesBody)
+      for (releaseIndex in 0 until releases.length()) {
+        val release = releases.optJSONObject(releaseIndex) ?: continue
+        if (release.optBoolean("draft")) continue
+        val tag = release.optString("tag_name")
+        if (!RELEASE_TAG_REGEX.matches(tag)) continue
+
+        val assets = release.optJSONArray("assets") ?: continue
+        var hasApk = false
+        var manifestUrl: String? = null
+        for (assetIndex in 0 until assets.length()) {
+          val asset = assets.optJSONObject(assetIndex) ?: continue
+          when (asset.optString("name")) {
+            APK_ASSET_NAME -> hasApk = true
+            "app-update.json" -> manifestUrl = asset.optString("browser_download_url")
+          }
+        }
+        if (!hasApk || manifestUrl.isNullOrBlank()) continue
+
+        val expectedUrl =
+          "https://github.com/$OWNER/$REPOSITORY/releases/download/$tag/app-update.json"
+        require(manifestUrl == expectedUrl) {
+          "The GitHub release list contains an untrusted update manifest URL."
+        }
+        return expectedUrl
+      }
+      throw IllegalStateException("No published APK update release was found.")
     }
 
     private fun isValidVersion(version: String): Boolean =

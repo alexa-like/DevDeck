@@ -62,11 +62,11 @@ class AppUpdateClientTest {
           "version_name": "1.0.6",
           "version_code": 2001000420,
           "build_number": 420,
-          "release_tag": "app-updates",
+          "release_tag": "app-build-420-1",
           "application_id": "com.shellpilot.app",
           "source_commit": "${"b".repeat(40)}",
           "signing_cert_sha256": "${"c".repeat(64)}",
-          "apk_url": "https://github.com/alexa-like/ShellPilot/releases/download/app-updates/app-debug.apk",
+          "apk_url": "https://github.com/alexa-like/ShellPilot/releases/download/app-build-420-1/app-debug.apk",
           "apk_sha256": "${"a".repeat(64)}",
           "release_notes": "Fixes and improvements"
         }
@@ -76,9 +76,68 @@ class AppUpdateClientTest {
     assertEquals("1.0.6", release.versionName)
     assertEquals(2_001_000_420L, release.versionCode)
     assertEquals(420L, release.buildNumber)
-    assertEquals("app-updates", release.releaseUrl.substringAfterLast('/'))
+    assertEquals("app-build-420-1", release.releaseUrl.substringAfterLast('/'))
     assertEquals("b".repeat(40), release.sourceCommit)
     assertEquals("c".repeat(64), release.signingCertSha256)
+  }
+
+  @Test
+  fun findsManifestInNewestReleaseWithBothUpdateAssets() {
+    val manifestUrl =
+      "https://github.com/alexa-like/ShellPilot/releases/download/app-build-420-1/app-update.json"
+    val url =
+      AppUpdateClient.latestReleaseManifestUrl(
+        """
+        [
+          {"tag_name":"app-updates","draft":false,"assets":[]},
+          {
+            "tag_name":"app-build-420-1",
+            "draft":false,
+            "assets":[
+              {"name":"app-debug.apk"},
+              {"name":"app-update.json","browser_download_url":"$manifestUrl"}
+            ]
+          },
+          {
+            "tag_name":"v1.0.5",
+            "draft":false,
+            "assets":[
+              {"name":"app-debug.apk"},
+              {"name":"app-update.json","browser_download_url":"https://github.com/alexa-like/ShellPilot/releases/download/v1.0.5/app-update.json"}
+            ]
+          }
+        ]
+        """.trimIndent()
+      )
+
+    assertEquals(manifestUrl, url)
+    assertEquals(
+      "https://api.github.com/repos/alexa-like/ShellPilot/releases?per_page=100",
+      AppUpdateClient.LATEST_RELEASES_API_URL,
+    )
+  }
+
+  @Test
+  fun rejectsManifestAssetUrlThatDoesNotMatchItsReleaseTag() {
+    val error =
+      assertThrows(IllegalArgumentException::class.java) {
+        AppUpdateClient.latestReleaseManifestUrl(
+          """
+          [
+            {
+              "tag_name":"app-build-420-1",
+              "draft":false,
+              "assets":[
+                {"name":"app-debug.apk"},
+                {"name":"app-update.json","browser_download_url":"https://example.com/manifest.json"}
+              ]
+            }
+          ]
+          """.trimIndent()
+        )
+      }
+
+    assertTrue(error.message.orEmpty().contains("untrusted"))
   }
 
   @Test
@@ -108,8 +167,8 @@ class AppUpdateClientTest {
           {
             "version_name": "1.0.6",
             "version_code": 2001000420,
-            "release_tag": "app-updates",
-            "apk_url": "https://github.com/alexa-like/ShellPilot/releases/download/app-updates/app-debug.apk?redirect=1",
+            "release_tag": "app-build-420-1",
+            "apk_url": "https://github.com/alexa-like/ShellPilot/releases/download/app-build-420-1/app-debug.apk?redirect=1",
             "apk_sha256": "${"a".repeat(64)}"
           }
           """.trimIndent()

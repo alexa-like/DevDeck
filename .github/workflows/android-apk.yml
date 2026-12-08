@@ -177,7 +177,7 @@ jobs:
           name: shellpilot-debug-apk
           path: dist
 
-      - name: Prepare rolling update manifest
+      - name: Prepare build release manifest
         env:
           APP_BUILD_CODE: ${{ needs.build.outputs.app_build_code }}
           APP_VERSION_NAME: ${{ needs.build.outputs.app_version_name }}
@@ -197,15 +197,16 @@ jobs:
           fi
           RELEASE_NOTES="Changes in this build:
           $CHANGELOG"
+          BUILD_RELEASE_TAG="app-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           jq -n \
             --arg version_name "$APP_VERSION_NAME" \
             --argjson version_code "$APP_BUILD_CODE" \
             --argjson build_number "$GITHUB_RUN_ID" \
-            --arg release_tag "app-updates" \
+            --arg release_tag "$BUILD_RELEASE_TAG" \
             --arg application_id "com.shellpilot.app" \
             --arg source_commit "$GITHUB_SHA" \
             --arg signing_cert_sha256 "$APK_SIGNING_CERT_SHA256" \
-            --arg apk_url "https://github.com/$GITHUB_REPOSITORY/releases/download/app-updates/app-debug.apk" \
+            --arg apk_url "https://github.com/$GITHUB_REPOSITORY/releases/download/$BUILD_RELEASE_TAG/app-debug.apk" \
             --arg apk_sha256 "$APK_SHA256" \
             --arg release_notes "$RELEASE_NOTES" \
             '{
@@ -221,48 +222,17 @@ jobs:
               release_notes: $release_notes
             }' > app-update.json
 
-      - name: Publish rolling update
+      - name: Publish immutable build release
         env:
           GH_TOKEN: ${{ github.token }}
-          APP_BUILD_CODE: ${{ needs.build.outputs.app_build_code }}
         run: |
+          BUILD_RELEASE_TAG="$(jq -r '.release_tag' app-update.json)"
           RELEASE_NOTES="$(jq -r '.release_notes' app-update.json)"
-          if gh release view app-updates --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            mkdir -p current-channel
-            CURRENT_ASSETS="$(gh release view app-updates --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
-            if grep -Fxq "app-update.json" <<< "$CURRENT_ASSETS" &&
-              grep -Fxq "app-debug.apk" <<< "$CURRENT_ASSETS"; then
-              gh release download app-updates \
-                --repo "$GITHUB_REPOSITORY" \
-                --pattern app-update.json \
-                --dir current-channel
-              CURRENT_BUILD_CODE="$(jq -r '.version_code // 0' current-channel/app-update.json)"
-              if [[ ! "$CURRENT_BUILD_CODE" =~ ^[0-9]+$ ]]; then
-                echo "::error::The published update manifest has an invalid build code."
-                exit 1
-              fi
-            else
-              echo "The update channel has no complete published build yet; initializing it."
-              CURRENT_BUILD_CODE=0
-            fi
-            if (( CURRENT_BUILD_CODE >= APP_BUILD_CODE )); then
-              echo "A newer or equal CI build is already published; keeping the channel unchanged."
-              exit 0
-            fi
-            gh release edit app-updates \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "ShellPilot continuous Android updates" \
-              --notes "$RELEASE_NOTES"
-          else
-            gh release create app-updates \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
-              --title "ShellPilot continuous Android updates" \
-              --notes "$RELEASE_NOTES" \
-              --prerelease
-          fi
-          gh release upload app-updates \
+          gh release create "$BUILD_RELEASE_TAG" \
             dist/app-debug.apk \
             app-update.json \
             --repo "$GITHUB_REPOSITORY" \
-            --clobber
+            --target "$GITHUB_SHA" \
+            --title "ShellPilot Android build $GITHUB_RUN_ID" \
+            --notes "$RELEASE_NOTES" \
+            --prerelease
