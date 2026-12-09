@@ -23,6 +23,8 @@ data class ToolExecutionResult(
   val summary: String,
   val exitCode: Int? = null,
   val durationMs: Long? = null,
+  val imageBase64: String? = null,
+  val imageMimeType: String? = null,
 )
 
 data class ApprovalRequest(

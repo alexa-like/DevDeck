@@ -46,9 +46,13 @@ import com.shellpilot.app.domain.model.SandboxAuthScheme
 import com.shellpilot.app.domain.model.SandboxConnectionState
 import com.shellpilot.app.domain.model.SandboxUsageSnapshot
 import com.shellpilot.app.domain.model.SavedSandboxProviderConfig
+import com.shellpilot.app.data.browser.BrowserControllerService
+import com.shellpilot.app.data.browser.BrowserTabUiCallbacks
+import com.shellpilot.app.domain.agent.BrowserToolPlugins
 import com.shellpilot.app.domain.browser.BrowserUrlValidator
 import com.shellpilot.app.domain.browser.ValidatedBrowserTarget
 import com.shellpilot.app.domain.model.BrowserState
+import com.shellpilot.app.domain.model.BrowserTabState
 import com.shellpilot.app.domain.model.NoteStylePreset
 import com.shellpilot.app.domain.model.RecentEditorFile
 import com.shellpilot.app.domain.model.SettingsSection
@@ -111,6 +115,7 @@ class MainViewModel(
       sandboxProviderClient = sandboxProviderClient,
     ),
   private val appUpdateClient: AppUpdateClient = AppUpdateClient(application),
+  val browserControllerService: BrowserControllerService = BrowserControllerService(application),
 ) : AndroidViewModel(application) {
 
   private val openRouterOAuthPkce = OpenRouterOAuthPkce()
@@ -147,7 +152,9 @@ class MainViewModel(
         context = application,
       )
     val marketStreamSource: MarketStreamSource = MarketStreamEngine()
-    val agentToolRegistry = AgentToolRegistry()
+    val browserControllerService = BrowserControllerService(application)
+    val agentToolRegistry =
+      AgentToolRegistry(BrowserToolPlugins.createAll(browserControllerService))
     val llmClient: AgentLlmClient =
       LiveAgentLlmClient(keyVault, fileRepository, toolRegistry = agentToolRegistry)
     val keylessWebSearchClient = KeylessWebSearchClient()
@@ -196,6 +203,7 @@ class MainViewModel(
     sandboxProviderClient = deps.sandboxProviderClient,
     externalConnectorClient = deps.externalConnectorClient,
     livePreviewManager = deps.livePreviewManager,
+    browserControllerService = deps.browserControllerService,
   )
 
   private val initialProjects = workspaceRepository.getAvailableProjects()
@@ -233,6 +241,55 @@ class MainViewModel(
   val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
   init {
+    browserControllerService.ensureWebContentsDebuggingEnabled()
+    browserControllerService.setUiCallbacks(
+      object : BrowserTabUiCallbacks {
+        override fun onNavigationMetaChanged(
+          tabId: String,
+          currentUrl: String,
+          pageTitle: String,
+          isLoading: Boolean,
+          progress: Int,
+          canGoBack: Boolean,
+          canGoForward: Boolean,
+          navigationError: String?,
+        ) {
+          onEvent(
+            MainUiEvent.BrowserUpdateNavigationMeta(
+              tabId = tabId,
+              currentUrl = currentUrl,
+              pageTitle = pageTitle,
+              isLoading = isLoading,
+              progress = progress,
+              canGoBack = canGoBack,
+              canGoForward = canGoForward,
+              navigationError = navigationError,
+            )
+          )
+        }
+
+        override fun onSecurityWarning(tabId: String, message: String?) {
+          onEvent(MainUiEvent.BrowserSecurityWarning(message = message, tabId = tabId))
+        }
+
+        override fun onOpenUrlInNewTab(url: String) {
+          onEvent(MainUiEvent.BrowserNewTab(initialUrl = url, switchToTab = true))
+        }
+      }
+    )
+    browserControllerService.setAgentNavigationListener { tabId, url, title ->
+      val isBlankTab = url.isBlank() || url == BrowserState.NEW_TAB_URL
+      updateBrowserTab(tabId) { tab ->
+        tab.copy(
+          currentUrl = url.ifBlank { BrowserState.NEW_TAB_URL },
+          pendingUrlInput = if (isBlankTab) "" else url,
+          title = title.ifBlank { if (isBlankTab) "New Tab" else url },
+          isNewTabPage = isBlankTab,
+          navigationError = null,
+          securityWarning = null,
+        )
+      }
+    }
     checkForAppUpdates(automatic = true)
     viewModelScope.launch {
       try {
@@ -2892,91 +2949,232 @@ class MainViewModel(
       }
 
       is MainUiEvent.BrowserNavigate -> {
-        when (val validated = BrowserUrlValidator.normalizeAddressBarInput(event.rawUrlOrQuery)) {
+        val targetTabId = event.tabId ?: _uiState.value.browserState.activeTabId
+        val rawTrimmed = event.rawUrlOrQuery.trim()
+        if (rawTrimmed == BrowserState.NEW_TAB_URL) {
+          updateBrowserTab(targetTabId) { tab ->
+            tab.copy(
+              title = "New Tab",
+              currentUrl = BrowserState.NEW_TAB_URL,
+              pendingUrlInput = "",
+              isNewTabPage = true,
+              navigationError = null,
+              securityWarning = null,
+              reloadToken = tab.reloadToken + 1L,
+            )
+          }
+          return
+        }
+        when (val validated = BrowserUrlValidator.normalizeAddressBarInput(rawTrimmed)) {
           is ValidatedBrowserTarget.Allowed -> {
-            _uiState.update { state ->
-              state.copy(
-                browserState =
-                  state.browserState.copy(
-                    currentUrl = validated.url,
-                    pendingUrlInput = validated.url,
-                    showBookmarksHome = false,
-                    navigationError = null,
-                    securityWarning = null,
-                    reloadToken = state.browserState.reloadToken + 1L,
-                  )
+            val isBlankTab = validated.url == BrowserState.NEW_TAB_URL
+            updateBrowserTab(targetTabId) { tab ->
+              tab.copy(
+                currentUrl = validated.url,
+                pendingUrlInput = if (isBlankTab) "" else validated.url,
+                title =
+                  when {
+                    isBlankTab -> "New Tab"
+                    tab.isNewTabPage -> validated.url
+                    else -> tab.title
+                  },
+                isNewTabPage = isBlankTab,
+                navigationError = null,
+                securityWarning = null,
+                reloadToken = tab.reloadToken + 1L,
               )
+            }
+            _uiState.update { state ->
+              state.copy(browserState = state.browserState.copy(isTabSwitcherOpen = false))
             }
           }
           is ValidatedBrowserTarget.Blocked -> {
-            _uiState.update { state ->
-              state.copy(
-                browserState =
-                  state.browserState.copy(
-                    securityWarning = validated.reason,
-                  )
-              )
+            updateBrowserTab(targetTabId) { tab ->
+              tab.copy(securityWarning = validated.reason)
             }
           }
         }
       }
 
       is MainUiEvent.BrowserReload -> {
-        _uiState.update { state ->
-          state.copy(
-            browserState =
-              state.browserState.copy(
-                showBookmarksHome = false,
-                navigationError = null,
-                reloadToken = state.browserState.reloadToken + 1L,
-              )
+        val targetTabId = event.tabId ?: _uiState.value.browserState.activeTabId
+        updateBrowserTab(targetTabId) { tab ->
+          tab.copy(
+            navigationError = null,
+            reloadToken = tab.reloadToken + 1L,
           )
         }
       }
 
       is MainUiEvent.BrowserSetDesktopMode -> {
-        _uiState.update { state ->
-          state.copy(
-            browserState =
-              state.browserState.copy(
-                isDesktopMode = event.enabled,
-                reloadToken = state.browserState.reloadToken + 1L,
-              )
+        val targetTabId = event.tabId ?: _uiState.value.browserState.activeTabId
+        updateBrowserTab(targetTabId) { tab ->
+          tab.copy(
+            isDesktopMode = event.enabled,
+            reloadToken = tab.reloadToken + 1L,
           )
         }
       }
 
-      is MainUiEvent.BrowserSetShowHome -> {
+      is MainUiEvent.BrowserNewTab -> {
+        val newTabId = "tab-${java.util.UUID.randomUUID().toString().take(8)}"
+        val rawInitial = event.initialUrl?.trim()?.takeIf { it.isNotEmpty() && it != BrowserState.NEW_TAB_URL }
+        val newTab =
+          if (rawInitial == null) {
+            BrowserTabState(id = newTabId)
+          } else {
+            when (val validated = BrowserUrlValidator.normalizeAddressBarInput(rawInitial)) {
+              is ValidatedBrowserTarget.Allowed -> {
+                val isBlankTab = validated.url == BrowserState.NEW_TAB_URL
+                BrowserTabState(
+                  id = newTabId,
+                  title = if (isBlankTab) "New Tab" else validated.url,
+                  currentUrl = validated.url,
+                  pendingUrlInput = if (isBlankTab) "" else validated.url,
+                  isNewTabPage = isBlankTab,
+                  reloadToken = 1L,
+                )
+              }
+              is ValidatedBrowserTarget.Blocked ->
+                BrowserTabState(
+                  id = newTabId,
+                  securityWarning = validated.reason,
+                )
+            }
+          }
+        _uiState.update { state ->
+          val currentBrowser = state.browserState
+          state.copy(
+            browserState =
+              currentBrowser.copy(
+                tabs = currentBrowser.tabs + newTab,
+                activeTabId = if (event.switchToTab) newTab.id else currentBrowser.activeTabId,
+                isTabSwitcherOpen = false,
+              )
+          )
+        }
+        if (event.switchToTab) {
+          browserControllerService.setActiveTab(newTab.id)
+        }
+      }
+
+      is MainUiEvent.BrowserSelectTab -> {
+        val currentTabs = _uiState.value.browserState.tabs
+        if (currentTabs.any { it.id == event.tabId }) {
+          _uiState.update { state ->
+            state.copy(
+              browserState =
+                state.browserState.copy(
+                  activeTabId = event.tabId,
+                  isTabSwitcherOpen = false,
+                )
+            )
+          }
+          browserControllerService.setActiveTab(event.tabId)
+        }
+      }
+
+      is MainUiEvent.BrowserCloseTab -> {
+        browserControllerService.destroyTab(event.tabId)
+        var nextActiveId = BrowserState.DEFAULT_TAB_ID
+        _uiState.update { state ->
+          val currentBrowser = state.browserState
+          val closedIdx = currentBrowser.tabs.indexOfFirst { it.id == event.tabId }
+          if (closedIdx < 0) {
+            nextActiveId = currentBrowser.activeTabId
+            return@update state
+          }
+          val remaining = currentBrowser.tabs.filterNot { it.id == event.tabId }
+          val nextBrowserState =
+            if (remaining.isEmpty()) {
+              val freshTab =
+                BrowserTabState(
+                  id = "tab-${java.util.UUID.randomUUID().toString().take(8)}",
+                )
+              nextActiveId = freshTab.id
+              currentBrowser.copy(
+                tabs = listOf(freshTab),
+                activeTabId = freshTab.id,
+                isTabSwitcherOpen = false,
+              )
+            } else {
+              val resolvedActive =
+                if (currentBrowser.activeTabId == event.tabId) {
+                  remaining[closedIdx.coerceAtMost(remaining.lastIndex)].id
+                } else {
+                  currentBrowser.activeTabId
+                }
+              nextActiveId = resolvedActive
+              currentBrowser.copy(
+                tabs = remaining,
+                activeTabId = resolvedActive,
+              )
+            }
+          state.copy(browserState = nextBrowserState)
+        }
+        browserControllerService.setActiveTab(nextActiveId)
+      }
+
+      is MainUiEvent.BrowserCloseAllTabs -> {
+        _uiState.value.browserState.tabs.forEach { tab ->
+          browserControllerService.destroyTab(tab.id)
+        }
+        val freshTab = BrowserTabState(id = "tab-${java.util.UUID.randomUUID().toString().take(8)}")
         _uiState.update { state ->
           state.copy(
-            browserState = state.browserState.copy(showBookmarksHome = event.show)
+            browserState =
+              state.browserState.copy(
+                tabs = listOf(freshTab),
+                activeTabId = freshTab.id,
+                isTabSwitcherOpen = false,
+              )
+          )
+        }
+        browserControllerService.setActiveTab(freshTab.id)
+      }
+
+      is MainUiEvent.BrowserSetTabSwitcherOpen -> {
+        _uiState.update { state ->
+          state.copy(
+            browserState = state.browserState.copy(isTabSwitcherOpen = event.open)
           )
         }
       }
 
       is MainUiEvent.BrowserUpdateNavigationMeta -> {
-        _uiState.update { state ->
-          state.copy(
-            browserState =
-              state.browserState.copy(
-                currentUrl = event.currentUrl.ifBlank { state.browserState.currentUrl },
-                pendingUrlInput = event.currentUrl.ifBlank { state.browserState.pendingUrlInput },
-                pageTitle = event.pageTitle.ifBlank { state.browserState.pageTitle },
-                isLoading = event.isLoading,
-                progress = event.progress.coerceIn(0, 100),
-                canGoBack = event.canGoBack,
-                canGoForward = event.canGoForward,
-                navigationError = event.navigationError,
-              )
-          )
+        updateBrowserTab(event.tabId) { tab ->
+          val incomingUrl = event.currentUrl.trim()
+          val keepNewTabPage =
+            tab.isNewTabPage && (incomingUrl.isBlank() || incomingUrl == BrowserState.NEW_TAB_URL)
+          if (keepNewTabPage) {
+            tab.copy(
+              isLoading = false,
+              progress = 100,
+              canGoBack = false,
+              canGoForward = false,
+              navigationError = event.navigationError,
+            )
+          } else {
+            val resolvedUrl = incomingUrl.ifBlank { tab.currentUrl }
+            tab.copy(
+              currentUrl = resolvedUrl,
+              pendingUrlInput = if (resolvedUrl == BrowserState.NEW_TAB_URL) "" else resolvedUrl,
+              title = event.pageTitle.ifBlank { tab.title.ifBlank { resolvedUrl } },
+              isLoading = event.isLoading,
+              progress = event.progress.coerceIn(0, 100),
+              canGoBack = event.canGoBack,
+              canGoForward = event.canGoForward,
+              navigationError = event.navigationError,
+              isNewTabPage = resolvedUrl == BrowserState.NEW_TAB_URL,
+            )
+          }
         }
       }
 
       is MainUiEvent.BrowserSecurityWarning -> {
-        _uiState.update { state ->
-          state.copy(
-            browserState = state.browserState.copy(securityWarning = event.message)
-          )
+        val targetTabId = event.tabId ?: _uiState.value.browserState.activeTabId
+        updateBrowserTab(targetTabId) { tab ->
+          tab.copy(securityWarning = event.message)
         }
       }
 
@@ -3758,8 +3956,29 @@ class MainViewModel(
       }
   }
 
+  private inline fun updateBrowserTab(
+    tabId: String,
+    crossinline transform: (BrowserTabState) -> BrowserTabState,
+  ) {
+    _uiState.update { state ->
+      val currentBrowser = state.browserState
+      val idx = currentBrowser.tabs.indexOfFirst { it.id == tabId }
+      if (idx < 0) return@update state
+      val updatedTabs =
+        currentBrowser.tabs.toMutableList().apply {
+          this[idx] = transform(this[idx])
+        }
+      state.copy(browserState = currentBrowser.copy(tabs = updatedTabs))
+    }
+  }
+
   override fun onCleared() {
     super.onCleared()
+    browserControllerService.setUiCallbacks(null)
+    browserControllerService.setAgentNavigationListener(null)
+    _uiState.value.browserState.tabs.forEach { tab ->
+      browserControllerService.destroyTab(tab.id)
+    }
     livePreviewManager.close()
     (marketStreamSource as? MarketStreamEngine)?.close()
     (sandboxTransport as? SandboxTerminalClient)?.close()

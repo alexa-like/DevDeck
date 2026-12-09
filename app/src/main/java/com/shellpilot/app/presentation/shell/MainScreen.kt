@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import com.shellpilot.app.R
+import com.shellpilot.app.data.browser.BrowserControllerService
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
 import com.shellpilot.app.domain.model.ProjectContext
@@ -138,6 +139,7 @@ fun MainScreen(
   uiState: MainUiState,
   onEvent: (MainUiEvent) -> Unit,
   modifier: Modifier = Modifier,
+  browserController: BrowserControllerService? = null,
 ) {
   val activeThemeSpec = remember(uiState.themeId) { findThemeById(uiState.themeId) }
   ShellPilotTheme(
@@ -511,17 +513,26 @@ fun MainScreen(
                         browserState = uiState.browserState,
                         activePreviewUrl = uiState.livePreviewState.fullPreviewUrl.takeIf { it.isNotBlank() },
                         onOpenDrawer = { scope.launch { drawerState.open() } },
-                        onNavigate = { urlOrQuery -> onEvent(MainUiEvent.BrowserNavigate(urlOrQuery)) },
-                        onReload = { onEvent(MainUiEvent.BrowserReload) },
-                        onToggleDesktopMode = { enabled ->
-                          onEvent(MainUiEvent.BrowserSetDesktopMode(enabled))
+                        onNavigate = { urlOrQuery, tabId ->
+                          onEvent(MainUiEvent.BrowserNavigate(urlOrQuery, tabId))
                         },
-                        onToggleBookmarksHome = { show ->
-                          onEvent(MainUiEvent.BrowserSetShowHome(show))
+                        onReload = { tabId -> onEvent(MainUiEvent.BrowserReload(tabId)) },
+                        onToggleDesktopMode = { enabled, tabId ->
+                          onEvent(MainUiEvent.BrowserSetDesktopMode(enabled, tabId))
                         },
-                        onNavigationMetaChanged = { currentUrl, pageTitle, isLoading, progress, canGoBack, canGoForward, navErr ->
+                        onNewTab = { initialUrl, switchToTab ->
+                          onEvent(MainUiEvent.BrowserNewTab(initialUrl, switchToTab))
+                        },
+                        onSelectTab = { tabId -> onEvent(MainUiEvent.BrowserSelectTab(tabId)) },
+                        onCloseTab = { tabId -> onEvent(MainUiEvent.BrowserCloseTab(tabId)) },
+                        onCloseAllTabs = { onEvent(MainUiEvent.BrowserCloseAllTabs) },
+                        onSetTabSwitcherOpen = { open ->
+                          onEvent(MainUiEvent.BrowserSetTabSwitcherOpen(open))
+                        },
+                        onNavigationMetaChanged = { tabId, currentUrl, pageTitle, isLoading, progress, canGoBack, canGoForward, navErr ->
                           onEvent(
                             MainUiEvent.BrowserUpdateNavigationMeta(
+                              tabId = tabId,
                               currentUrl = currentUrl,
                               pageTitle = pageTitle,
                               isLoading = isLoading,
@@ -532,9 +543,10 @@ fun MainScreen(
                             )
                           )
                         },
-                        onSecurityWarning = { warning ->
-                          onEvent(MainUiEvent.BrowserSecurityWarning(warning))
+                        onSecurityWarning = { warning, tabId ->
+                          onEvent(MainUiEvent.BrowserSecurityWarning(warning, tabId))
                         },
+                        browserController = browserController,
                       )
 
                     WorkspaceTab.NOTES ->

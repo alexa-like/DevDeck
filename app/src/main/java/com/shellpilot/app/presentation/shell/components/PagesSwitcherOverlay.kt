@@ -566,9 +566,14 @@ private fun PageCardPreviewBody(
     }
 
     SwitcherPageId.BROWSER -> {
+      val tabCount = uiState.browserState.tabs.size
+      val tabLabel = uiState.browserState.pageTitle.ifBlank { "New Tab" }
+      val urlLabel =
+        if (uiState.browserState.isNewTabPage) "Search or enter URL"
+        else uiState.browserState.currentUrl
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-          text = uiState.browserState.pageTitle.ifBlank { "Web Browser" },
+          text = "$tabCount ${if (tabCount == 1) "tab" else "tabs"} · $tabLabel",
           style = ShellCodeTextStyles.toolBadge,
           color = MaterialTheme.colorScheme.primary,
           maxLines = 1,
@@ -580,7 +585,7 @@ private fun PageCardPreviewBody(
           modifier = Modifier.fillMaxWidth(),
         ) {
           Text(
-            text = uiState.browserState.currentUrl,
+            text = urlLabel,
             style = ShellCodeTextStyles.codeSnippet,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = if (isGridView) 2 else 1,

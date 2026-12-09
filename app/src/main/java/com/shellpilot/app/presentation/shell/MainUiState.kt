@@ -373,11 +373,19 @@ sealed interface MainUiEvent {
   data class RegenerateAgentReply(val messageId: String) : MainUiEvent
   data object ClearPendingExternalPreview : MainUiEvent
   data class OpenIdeFile(val relativePath: String) : MainUiEvent
-  data class BrowserNavigate(val rawUrlOrQuery: String) : MainUiEvent
-  data object BrowserReload : MainUiEvent
-  data class BrowserSetDesktopMode(val enabled: Boolean) : MainUiEvent
-  data class BrowserSetShowHome(val show: Boolean) : MainUiEvent
+  data class BrowserNavigate(val rawUrlOrQuery: String, val tabId: String? = null) : MainUiEvent
+  data class BrowserReload(val tabId: String? = null) : MainUiEvent
+  data class BrowserSetDesktopMode(val enabled: Boolean, val tabId: String? = null) : MainUiEvent
+  data class BrowserNewTab(
+    val initialUrl: String? = null,
+    val switchToTab: Boolean = true,
+  ) : MainUiEvent
+  data class BrowserSelectTab(val tabId: String) : MainUiEvent
+  data class BrowserCloseTab(val tabId: String) : MainUiEvent
+  data object BrowserCloseAllTabs : MainUiEvent
+  data class BrowserSetTabSwitcherOpen(val open: Boolean) : MainUiEvent
   data class BrowserUpdateNavigationMeta(
+    val tabId: String,
     val currentUrl: String,
     val pageTitle: String,
     val isLoading: Boolean,
@@ -386,7 +394,7 @@ sealed interface MainUiEvent {
     val canGoForward: Boolean,
     val navigationError: String? = null,
   ) : MainUiEvent
-  data class BrowserSecurityWarning(val message: String?) : MainUiEvent
+  data class BrowserSecurityWarning(val message: String?, val tabId: String? = null) : MainUiEvent
   data class SelectNote(val noteId: String?) : MainUiEvent
   data class CreateWorkspaceNote(
     val title: String = "Untitled Note",

@@ -56,6 +56,7 @@ class MainActivity : FragmentActivity() {
           MainScreen(
             uiState = uiState,
             onEvent = mainViewModel::onEvent,
+            browserController = mainViewModel.browserControllerService,
           )
         }
       }

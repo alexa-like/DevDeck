@@ -914,6 +914,7 @@ private fun PreviewWebViewHost(
 
   AndroidView(
     factory = { ctx ->
+      runCatching { WebView.setWebContentsDebuggingEnabled(true) }
       WebView(ctx).apply {
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
