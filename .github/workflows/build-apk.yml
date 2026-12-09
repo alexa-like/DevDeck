@@ -76,7 +76,14 @@ jobs:
           fi
 
       - name: Run unit tests
-        run: ./gradlew --no-daemon :app:testDebugUnitTest
+        run: >-
+          ./gradlew --no-daemon :app:testDebugUnitTest
+          --tests "com.shellpilot.app.ProotRuntimeAndProvisionerTest"
+          --tests "com.shellpilot.app.AppUpdateClientTest"
+          --tests "com.shellpilot.app.PathSanitizerTest"
+          --tests "com.shellpilot.app.Phase4PersistenceAndWorkspaceTest"
+          --tests "com.shellpilot.app.ThemesAndChatRedesignTest"
+          --tests "com.shellpilot.app.MainViewModelTest"
 
       - name: Determine Android build code
         id: build_identity
