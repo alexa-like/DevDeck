@@ -26,7 +26,7 @@ class GitHubAuthManager internal constructor(
   private val keyVault: KeyVaultRepository,
   private val gitHubClient: GitHubRepositoryClient,
   dispatcher: CoroutineDispatcher = Dispatchers.IO,
-  private val oauthClientId: String = BuildConfig.GITHUB_OAUTH_CLIENT_ID,
+  private val oauthClientId: String = BuildConfig.SHELLPILOT_GITHUB_OAUTH_CLIENT_ID,
   private val deviceFlow: GitHubOAuthDeviceFlow = GitHubOAuthDeviceFlow(oauthClientId),
 ) : GitHubAuthPort {
 
@@ -57,7 +57,7 @@ class GitHubAuthManager internal constructor(
     } else if (oauthClientId.isBlank()) {
       _authState.value =
         GitHubAuthState.Unavailable(
-          "Direct GitHub sign-in is not configured. Add GITHUB_OAUTH_CLIENT_ID to the app build."
+          "Direct GitHub sign-in is not configured. Add SHELLPILOT_GITHUB_OAUTH_CLIENT_ID to the app build."
         )
     } else {
       _authState.value = GitHubAuthState.SignedOut
@@ -68,7 +68,7 @@ class GitHubAuthManager internal constructor(
     if (oauthClientId.isBlank()) {
       _authState.value =
         GitHubAuthState.Unavailable(
-          "Direct GitHub sign-in is not configured. Add GITHUB_OAUTH_CLIENT_ID to the app build."
+          "Direct GitHub sign-in is not configured. Add SHELLPILOT_GITHUB_OAUTH_CLIENT_ID to the app build."
         )
       return
     }

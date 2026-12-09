@@ -73,7 +73,7 @@ certificate makes Android reject the update.
   user explicitly requests a toolchain upgrade and both debug and release
   builds are verified.
 - The `main` release job requires the repository Actions variable
-  `GITHUB_OAUTH_CLIENT_ID`, the Android signing secrets above, and
+  `SHELLPILOT_GITHUB_OAUTH_CLIENT_ID`, the Android signing secrets above, and
   `SHELLPILOT_DOWNLOAD_TOKEN`. The OAuth client ID is a public client
   identifier, not a secret; configure it through repository Actions variables,
   never by hardcoding it. Do not weaken the workflow's checks when a setting is

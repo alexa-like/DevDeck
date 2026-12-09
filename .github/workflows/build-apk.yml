@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      GITHUB_OAUTH_CLIENT_ID: ${{ vars.GITHUB_OAUTH_CLIENT_ID }}
+      SHELLPILOT_GITHUB_OAUTH_CLIENT_ID: ${{ vars.SHELLPILOT_GITHUB_OAUTH_CLIENT_ID }}
 
     steps:
       - name: Check out repository
@@ -126,7 +126,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      GITHUB_OAUTH_CLIENT_ID: ${{ vars.GITHUB_OAUTH_CLIENT_ID }}
+      SHELLPILOT_GITHUB_OAUTH_CLIENT_ID: ${{ vars.SHELLPILOT_GITHUB_OAUTH_CLIENT_ID }}
 
     steps:
       - name: Check out repository
@@ -193,10 +193,10 @@ jobs:
 
       - name: Check direct GitHub OAuth client ID
         env:
-          GITHUB_OAUTH_CLIENT_ID: ${{ vars.GITHUB_OAUTH_CLIENT_ID }}
+          SHELLPILOT_GITHUB_OAUTH_CLIENT_ID: ${{ vars.SHELLPILOT_GITHUB_OAUTH_CLIENT_ID }}
         run: |
-          if [[ -z "$GITHUB_OAUTH_CLIENT_ID" ]]; then
-            echo "::error::Configure the GITHUB_OAUTH_CLIENT_ID Actions variable after creating a GitHub OAuth App with Device Flow enabled."
+          if [[ -z "$SHELLPILOT_GITHUB_OAUTH_CLIENT_ID" ]]; then
+            echo "::error::Configure the SHELLPILOT_GITHUB_OAUTH_CLIENT_ID Actions variable after creating a GitHub OAuth App with Device Flow enabled."
             exit 1
           fi
 

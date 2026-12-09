@@ -32,7 +32,7 @@ val appVersionCode =
     buildCode.toInt()
   } ?: semanticAppVersionCode
 val githubOAuthClientId =
-  providers.environmentVariable("GITHUB_OAUTH_CLIENT_ID")
+  providers.environmentVariable("SHELLPILOT_GITHUB_OAUTH_CLIENT_ID")
     .orElse(providers.gradleProperty("githubOAuthClientId"))
     .getOrElse("")
 val escapedGitHubOAuthClientId =
@@ -52,7 +52,7 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField(
       "String",
-      "GITHUB_OAUTH_CLIENT_ID",
+      "SHELLPILOT_GITHUB_OAUTH_CLIENT_ID",
       "\"$escapedGitHubOAuthClientId\"",
     )
   }
