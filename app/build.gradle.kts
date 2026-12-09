@@ -138,6 +138,7 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.androidx.security.crypto)
   implementation(libs.coil.compose)
+  implementation(libs.error.prone.annotations)
   // implementation(libs.converter.moshi)
   // implementation(libs.androidx.credentials)
   // implementation(libs.androidx.credentials.play.services)
