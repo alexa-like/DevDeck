@@ -1,17 +1,28 @@
 package com.shellpilot.app
 
+import android.net.Uri
+import android.util.Base64
 import com.shellpilot.app.data.auth.GitHubDeviceAuthorization
 import com.shellpilot.app.data.auth.GitHubOAuthDeviceFlow
+import com.shellpilot.app.data.auth.OpenRouterOAuthPkce
+import java.security.MessageDigest
 import java.net.URLDecoder
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class GitHubOAuthDeviceFlowTest {
   @get:Rule val server = MockWebServer()
 
@@ -112,5 +123,60 @@ class GitHubOAuthDeviceFlowTest {
 
     assertEquals("GitHub returned an invalid device verification URL.", failure?.message)
     assertEquals(1, server.requestCount)
+  }
+
+  @Test
+  fun openRouterOAuthUsesPkceAndValidatesStateBeforeExchangingCode() = runTest {
+    server.enqueue(MockResponse().setBody("""{"key":"sk-test-openrouter"}"""))
+    val oauth =
+      OpenRouterOAuthPkce(
+        httpClient = OkHttpClient(),
+        apiBaseUrl = server.url("/").toString().trimEnd('/'),
+      )
+    val authorizationUri = Uri.parse(oauth.beginAuthorization())
+    val state = authorizationUri.getQueryParameter("state").orEmpty()
+    val challenge = authorizationUri.getQueryParameter("code_challenge").orEmpty()
+
+    assertEquals("https", authorizationUri.scheme)
+    assertEquals("openrouter.ai", authorizationUri.host)
+    assertEquals(
+      "shellpilot://oauth/openrouter",
+      authorizationUri.getQueryParameter("callback_url"),
+    )
+    assertEquals("S256", authorizationUri.getQueryParameter("code_challenge_method"))
+    assertTrue(state.isNotBlank())
+    assertTrue(challenge.isNotBlank())
+    assertFalse(authorizationUri.toString().contains("code_verifier"))
+
+    val invalidCallback =
+      Uri.parse(OpenRouterOAuthPkce.CALLBACK_URI)
+        .buildUpon()
+        .appendQueryParameter("code", "one-time-test-code")
+        .appendQueryParameter("state", "wrong-state")
+        .build()
+    assertTrue(runCatching { oauth.exchangeCallback(invalidCallback) }.isFailure)
+    assertEquals(0, server.requestCount)
+
+    val callback =
+      Uri.parse(OpenRouterOAuthPkce.CALLBACK_URI)
+        .buildUpon()
+        .appendQueryParameter("code", "one-time-test-code")
+        .appendQueryParameter("state", state)
+        .build()
+    assertEquals("sk-test-openrouter", oauth.exchangeCallback(callback))
+
+    val request = server.takeRequest()
+    assertEquals("/api/v1/auth/keys", request.path)
+    assertNull(request.getHeader("Authorization"))
+    val body = org.json.JSONObject(request.body.readUtf8())
+    assertEquals("one-time-test-code", body.getString("code"))
+    assertEquals("S256", body.getString("code_challenge_method"))
+    val verifier = body.getString("code_verifier")
+    val actualChallenge =
+      Base64.encodeToString(
+        MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)),
+        Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING,
+      )
+    assertEquals(challenge, actualChallenge)
   }
 }

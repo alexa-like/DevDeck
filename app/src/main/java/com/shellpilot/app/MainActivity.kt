@@ -1,8 +1,11 @@
 package com.shellpilot.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,20 +15,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.shellpilot.app.domain.model.ThemeMode
+import com.shellpilot.app.presentation.shell.MainUiEvent
 import com.shellpilot.app.presentation.shell.MainScreen
 import com.shellpilot.app.presentation.shell.MainViewModel
 import com.shellpilot.app.ui.theme.ShellPilotTheme
 import com.shellpilot.app.ui.theme.resolveThemeForMode
 
 class MainActivity : FragmentActivity() {
+  private val mainViewModel: MainViewModel by viewModels()
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     setContent {
-      val viewModel: MainViewModel = viewModel()
-      val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+      val uiState by mainViewModel.uiState.collectAsStateWithLifecycle()
       val systemDark = isSystemInDarkTheme()
       val darkTheme =
         when (uiState.themeMode) {
@@ -51,10 +55,30 @@ class MainActivity : FragmentActivity() {
         ) {
           MainScreen(
             uiState = uiState,
-            onEvent = viewModel::onEvent,
+            onEvent = mainViewModel::onEvent,
           )
         }
       }
+    }
+    dispatchOpenRouterCallback(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    dispatchOpenRouterCallback(intent)
+  }
+
+  private fun dispatchOpenRouterCallback(intent: Intent?) {
+    val callback = intent?.data ?: return
+    if (
+      callback.scheme == "shellpilot" &&
+        callback.host == "oauth" &&
+        callback.path == "/openrouter"
+    ) {
+      val callbackValue = callback.toString()
+      intent.data = null
+      mainViewModel.onEvent(MainUiEvent.OpenRouterOAuthCallback(callbackValue))
     }
   }
 }

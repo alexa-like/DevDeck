@@ -15,7 +15,7 @@ enum class SettingsSection(
 ) {
   ACCOUNT("Account", "Operator username, avatar & bio"),
   APPEARANCE("Appearance", "Theme mode, accent color, font size & chat style"),
-  PROVIDERS("Providers", "AI provider API keys, validation & model selection"),
+  PROVIDERS("AI Providers & Keys", "Connect providers, securely manage API keys & select models"),
   SANDBOX("Sandbox", "Execution sandboxes, disconnect & usage limits"),
   ENVIRONMENT_VARIABLES("Environmental Variables", "Workspace .env & secret injection"),
   CONNECTORS("Connectors", "GitHub, GitLab & Vercel developer integrations"),
@@ -208,6 +208,7 @@ data class AgentMessage(
   val contextPercent: Int? = null,
   val latencyMs: Long? = null,
   val executionPlan: ExecutionPlan? = null,
+  val webSources: List<WebSearchResult> = emptyList(),
 )
 
 data class FileNode(

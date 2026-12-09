@@ -17,6 +17,7 @@ import com.shellpilot.app.domain.model.DiffLineType
 import com.shellpilot.app.domain.model.GitSyncAction
 import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.domain.model.ToolExecutionResult
+import com.shellpilot.app.domain.model.WebSearchResult
 import com.shellpilot.app.presentation.shell.MainUiEvent
 import com.shellpilot.app.presentation.shell.MainViewModel
 import java.io.File
@@ -145,6 +146,14 @@ class Phase4PersistenceAndWorkspaceTest {
                   summary = "Wrote src/index.ts",
                 )
               ),
+            webSources =
+              listOf(
+                WebSearchResult(
+                  title = "TypeScript guide",
+                  url = "https://www.typescriptlang.org/docs/",
+                  description = "Official language documentation.",
+                )
+              ),
           ),
         )
 
@@ -161,6 +170,8 @@ class Phase4PersistenceAndWorkspaceTest {
       assertTrue(restoredApi[1].toolCalls[1] is AgentToolCall.RunCommand)
       assertTrue(restoredApi[1].toolCalls[2] is AgentToolCall.GitSync)
       assertEquals("Wrote src/index.ts", restoredApi[1].toolResults.first().summary)
+      assertEquals("TypeScript guide", restoredApi[1].webSources.single().title)
+      assertEquals("https://www.typescriptlang.org/docs/", restoredApi[1].webSources.single().url)
 
       // Separate workspace stays isolated with its own default welcome message
       assertEquals(1, restoredSecond.size)

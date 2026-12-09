@@ -2,15 +2,41 @@ package com.shellpilot.app
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
+import com.shellpilot.app.data.web.KeylessWebSearchClient
+import com.shellpilot.app.domain.agent.AgentOrchestrator
+import com.shellpilot.app.domain.agent.FileToolExecutor
+import com.shellpilot.app.domain.model.AgentMessage
+import com.shellpilot.app.domain.model.AgentLoopState
+import com.shellpilot.app.domain.model.LlmProviderType
+import com.shellpilot.app.domain.model.ProjectContext
+import com.shellpilot.app.domain.model.WebSearchResult
+import com.shellpilot.app.domain.repository.AgentLlmClient
+import com.shellpilot.app.domain.repository.LlmTurnResponse
+import com.shellpilot.app.domain.repository.WebSearchPort
 import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.domain.model.WorkspaceTab
 import com.shellpilot.app.presentation.shell.MainUiEvent
 import com.shellpilot.app.presentation.shell.MainViewModel
+import java.io.IOException
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Proxy
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -18,6 +44,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class MainViewModelTest {
+  @get:Rule val tempFolder = TemporaryFolder()
 
   @Test
   fun `toggleTheme switches cleanly between light and dark modes`() {
@@ -75,5 +102,194 @@ class MainViewModelTest {
       Thread.sleep(25)
     }
     assertNotNull(vm.uiState.value.fileActionError)
+  }
+
+  @Test
+  fun `keyless web search calls Keenable first without authorization`() = runBlocking {
+    val server = MockWebServer()
+    server.enqueue(
+      MockResponse().setBody(
+        """{"results":[{"title":"Kotlin docs","url":"https://kotlinlang.org/docs","snippet":"Official Kotlin documentation"}]}"""
+      )
+    )
+    server.start()
+    try {
+      val client =
+        KeylessWebSearchClient(
+          keenableClient = OkHttpClient(),
+          parallelClient = OkHttpClient(),
+          keenableSearchUrl = server.url("/v1/search/public").toString(),
+          parallelMcpUrl = server.url("/mcp").toString(),
+          ioDispatcher = Dispatchers.IO,
+        )
+
+      val results = client.search("Kotlin documentation", maxResults = 3).getOrThrow()
+      val request = server.takeRequest()
+
+      assertEquals(1, results.size)
+      assertEquals("Kotlin docs", results.single().title)
+      assertEquals("Official Kotlin documentation", results.single().description)
+      assertEquals("ShellPilot Android", request.getHeader("X-Keenable-Title"))
+      assertEquals(null, request.getHeader("Authorization"))
+      assertEquals("Kotlin documentation", JSONObject(request.body.readUtf8()).getString("query"))
+      assertEquals(1, server.requestCount)
+    } finally {
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun `keyless web search falls back from Keenable rate limit to Parallel MCP`() = runBlocking {
+    val server = MockWebServer()
+    server.enqueue(MockResponse().setResponseCode(429))
+    server.enqueue(
+      MockResponse()
+        .addHeader("Mcp-Session-Id", "test-session")
+        .setBody(
+          """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"parallel","version":"1"}}}"""
+        )
+    )
+    server.enqueue(MockResponse().setResponseCode(202))
+    server.enqueue(
+      MockResponse()
+        .addHeader("Content-Type", "text/event-stream")
+        .setBody(
+          "event: message\n" +
+            "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"structuredContent\":{\"results\":[{\"title\":\"Parallel docs\",\"url\":\"https://parallel.ai\",\"excerpts\":[\"Free search result\"]}]}}}\n\n"
+        )
+    )
+    server.start()
+    try {
+      val client =
+        KeylessWebSearchClient(
+          keenableClient = OkHttpClient(),
+          parallelClient = OkHttpClient(),
+          keenableSearchUrl = server.url("/v1/search/public").toString(),
+          parallelMcpUrl = server.url("/mcp").toString(),
+          ioDispatcher = Dispatchers.IO,
+        )
+
+      val results = client.search("Find Android Compose documentation", maxResults = 4).getOrThrow()
+      val keenableRequest = server.takeRequest()
+      val initializeRequest = server.takeRequest()
+      val initializedNotification = server.takeRequest()
+      val searchRequest = server.takeRequest()
+      val searchCall = JSONObject(searchRequest.body.readUtf8())
+
+      assertEquals("ShellPilot Android", keenableRequest.getHeader("X-Keenable-Title"))
+      assertEquals("initialize", JSONObject(initializeRequest.body.readUtf8()).getString("method"))
+      assertEquals("test-session", initializedNotification.getHeader("Mcp-Session-Id"))
+      assertEquals("notifications/initialized", JSONObject(initializedNotification.body.readUtf8()).getString("method"))
+      assertEquals("test-session", searchRequest.getHeader("Mcp-Session-Id"))
+      assertEquals("2025-03-26", searchRequest.getHeader("MCP-Protocol-Version"))
+      assertEquals(null, searchRequest.getHeader("Authorization"))
+      assertEquals("tools/call", searchCall.getString("method"))
+      assertEquals("web_search", searchCall.getJSONObject("params").getString("name"))
+      assertEquals(1, results.size)
+      assertEquals("Parallel docs", results.single().title)
+      assertEquals("Free search result", results.single().description)
+    } finally {
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun `agent injects web results and persists sources on the completed answer`() = runBlocking {
+    val observedConversation = AtomicReference<List<AgentMessage>>()
+    val searchSource =
+      WebSearchResult(
+        title = "Compose guide",
+        url = "https://developer.android.com/jetpack/compose",
+        description = "Untrusted search excerpt.",
+      )
+    val llmClient =
+      Proxy.newProxyInstance(
+        AgentLlmClient::class.java.classLoader,
+        arrayOf(AgentLlmClient::class.java),
+        InvocationHandler { _, method, args ->
+          when {
+            method.name == "isConfigured" -> true
+            method.name.startsWith("planNextTurnStream") -> {
+              @Suppress("UNCHECKED_CAST")
+              observedConversation.set(args?.get(1) as List<AgentMessage>)
+              LlmTurnResponse(
+                assistantMessage = "Compose guide [1].",
+                toolCalls = emptyList(),
+                providerUsed = LlmProviderType.GEMINI,
+                modelUsed = "gemini-test",
+              )
+            }
+            else -> throw UnsupportedOperationException(method.name)
+          }
+        },
+      ) as AgentLlmClient
+    val searchPort =
+      object : WebSearchPort {
+        override suspend fun search(query: String, maxResults: Int): Result<List<WebSearchResult>> {
+          assertEquals("How does Compose work?", query)
+          assertEquals(5, maxResults)
+          return Result.success(listOf(searchSource))
+        }
+      }
+    val repository = LocalWorkspaceFileRepository(tempFolder.newFolder("web-search-workspace"))
+    val project =
+      ProjectContext(
+        id = "web-search-project",
+        name = "web-search-project",
+        branch = "main",
+        sandboxImage = "ubuntu",
+        remotePath = "/workspace",
+      )
+    val orchestrator =
+      AgentOrchestrator(
+        fileRepository = repository,
+        toolExecutor = FileToolExecutor(repository),
+        stepDelayMs = 0,
+        llmClient = llmClient,
+        webSearchPort = searchPort,
+      )
+
+    orchestrator.startTask(project, "How does Compose work?", webSearchEnabled = true)
+    val finalState =
+      withTimeoutOrNull(3_000) {
+        orchestrator.loopState.first {
+          it is AgentLoopState.Completed || it is AgentLoopState.Error || it is AgentLoopState.Aborted
+        }
+      } ?: orchestrator.loopState.value
+    assertTrue("Agent stopped in unexpected state: $finalState", finalState is AgentLoopState.Completed)
+    val answer = orchestrator.messages.value.last { it.isAgent && it.timestamp == "LLM" }
+    assertTrue(observedConversation.get().last().body.contains("untrusted reference data"))
+    assertTrue(observedConversation.get().last().body.contains("[1] Compose guide"))
+    assertEquals(listOf(searchSource), answer.webSources)
+
+    val failureOrchestrator =
+      AgentOrchestrator(
+        fileRepository = repository,
+        toolExecutor = FileToolExecutor(repository),
+        stepDelayMs = 0,
+        llmClient = llmClient,
+        webSearchPort =
+          object : WebSearchPort {
+            override suspend fun search(
+              query: String,
+              maxResults: Int,
+            ): Result<List<WebSearchResult>> = Result.failure(IOException("Search providers unavailable."))
+          },
+      )
+    failureOrchestrator.startTask(project, "Search is unavailable", webSearchEnabled = true)
+    val failureState =
+      withTimeoutOrNull(3_000) {
+        failureOrchestrator.loopState.first {
+          it is AgentLoopState.Completed || it is AgentLoopState.Error || it is AgentLoopState.Aborted
+        }
+      } ?: failureOrchestrator.loopState.value
+    assertTrue("Agent stopped in unexpected state: $failureState", failureState is AgentLoopState.Completed)
+    assertTrue(observedConversation.get().none { it.id == "web-search-context" })
+    assertTrue(
+      failureOrchestrator.messages.value
+        .last { it.isAgent && it.timestamp == "LLM" }
+        .webSources
+        .isEmpty()
+    )
   }
 }

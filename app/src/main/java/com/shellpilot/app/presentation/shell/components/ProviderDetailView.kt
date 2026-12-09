@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -70,6 +71,8 @@ import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
+
+private const val NVIDIA_NIM_KEY_URL = "https://build.nvidia.com/"
 
 @Composable
 internal fun ProviderDetailView(
@@ -117,6 +120,7 @@ internal fun ProviderDetailView(
   onStatusMessage: (String) -> Unit,
 ) {
   val clipboardManager = LocalClipboardManager.current
+  val uriHandler = LocalUriHandler.current
   val providerKey = activeProvider?.providerId ?: CUSTOM_PROVIDER_SELECTION_ID
 
   var apiKeyInput by remember(providerKey) { mutableStateOf("") }
@@ -244,6 +248,15 @@ internal fun ProviderDetailView(
           }
         }
 
+        if (activeProvider?.providerId == "nvidia-nim") {
+          OutlinedButton(
+            onClick = { uriHandler.openUri(NVIDIA_NIM_KEY_URL) },
+            modifier = Modifier.fillMaxWidth().testTag("nvidia_nim_get_key"),
+          ) {
+            Text("Get Free Key")
+          }
+        }
+
         if (showCustomFields) {
           OutlinedTextField(
             value = customNameInput,
@@ -317,6 +330,7 @@ internal fun ProviderDetailView(
                       else MaterialTheme.colorScheme.onSurface,
                   )
                 }
+
               }
             }
           }

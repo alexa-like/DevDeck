@@ -24,6 +24,7 @@ import com.shellpilot.app.domain.repository.LlmTurnResponse
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.net.SocketTimeoutException
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -41,6 +42,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -79,10 +81,13 @@ class LiveAgentLlmClient(
         providers.any { it.isKeyConfigured } ||
           !keyVault.readSecret(legacyConfig.activeProvider.slotAlias).isNullOrBlank()
       is ChatModelSelection.ProviderAuto ->
-        providers.firstOrNull { it.providerId == selection.providerId }?.isKeyConfigured == true
+        providers.firstOrNull { it.providerId == selection.providerId }
+          ?.let { !it.requiresApiKey || it.isKeyConfigured } == true
       is ChatModelSelection.SpecificModel ->
-        providers.firstOrNull { it.providerId == selection.providerId }?.isKeyConfigured == true ||
+        providers.firstOrNull { it.providerId == selection.providerId }
+          ?.let { !it.requiresApiKey || it.isKeyConfigured } == true ||
           !keyVault.readSecret(legacyConfig.activeProvider.slotAlias).isNullOrBlank()
+      is ChatModelSelection.FreeKeylessAuto -> true
     }
   }
 
@@ -309,7 +314,11 @@ class LiveAgentLlmClient(
             routingPreference = routingPreference,
             healthTracker = healthTracker,
           )
+        val selection = keyVault.observeChatModelSelection().value
         if (candidates.isEmpty()) {
+          if (selection is ChatModelSelection.FreeKeylessAuto) {
+            throw IllegalStateException("No available keyless free AI providers for this request.")
+          }
           val activeConfig = keyVault.observeLlmConfig().value
           throw IllegalStateException(
             "No BYOK key configured for ${activeConfig.activeProvider.displayName}. Open Keys Vault to bind a key."
@@ -330,7 +339,7 @@ class LiveAgentLlmClient(
           onEvent(LlmStreamEvent.ProviderSelected(candidate.provider.providerId, candidate.modelId))
           val attemptResult =
             try {
-              val raw =
+              val streamAttempt: suspend () -> RawLlmResult = {
                 streamCandidateWithTtft(candidate, systemPrompt, turns, mode) { event ->
                   when (event) {
                     is LlmStreamEvent.TextDelta -> streamedInAttempt.append(event.text)
@@ -339,6 +348,8 @@ class LiveAgentLlmClient(
                   }
                   onEvent(event)
                 }
+              }
+              val raw = streamAttempt()
               Result.success(raw)
             } catch (ce: CancellationException) {
               throw ce
@@ -360,6 +371,12 @@ class LiveAgentLlmClient(
                 toolCallStarted = toolCallStarted,
                 cause = lastError ?: IllegalStateException("Streaming failed mid-response."),
               )
+            }
+            if (
+              selection is ChatModelSelection.FreeKeylessAuto &&
+                !isRetryableFreeKeylessFailure(lastError)
+            ) {
+              throw (lastError ?: IllegalStateException("Keyless provider failed."))
             }
           }
         }
@@ -405,18 +422,32 @@ class LiveAgentLlmClient(
             onEvent(event)
           }
           val raw =
-            when (candidate.provider.protocol) {
-              LlmProviderType.GEMINI ->
+            when {
+              candidate.provider.providerId == AI_HORDE_PROVIDER_ID ->
+                callAiHorde(
+                  candidate.baseUrl,
+                  systemPrompt,
+                  turns,
+                  emit,
+                )
+              candidate.provider.protocol == LlmProviderType.GEMINI ->
                 callGeminiSse(
                   candidate.baseUrl, candidate.modelId, candidate.apiKey, systemPrompt, turns, mode, emit,
                 )
-              LlmProviderType.ANTHROPIC ->
+              candidate.provider.protocol == LlmProviderType.ANTHROPIC ->
                 callAnthropicSse(
                   candidate.baseUrl, candidate.modelId, candidate.apiKey, systemPrompt, turns, mode, emit,
                 )
-              LlmProviderType.OPENAI_COMPATIBLE ->
+              else ->
                 callOpenAiSse(
-                  candidate.baseUrl, candidate.modelId, candidate.apiKey, systemPrompt, turns, mode, emit,
+                  candidate.baseUrl,
+                  candidate.modelId,
+                  candidate.apiKey,
+                  systemPrompt,
+                  turns,
+                  mode,
+                  candidate.provider.requiresApiKey,
+                  emit,
                 )
             }
           if (!raw.isComplete) {
@@ -434,16 +465,31 @@ class LiveAgentLlmClient(
       }
 
       try {
-        withTimeout(firstTokenTimeoutMs) { firstMeaningfulEvent.await() }
+        val timeoutMs =
+          if (candidate.provider.requiresApiKey) firstTokenTimeoutMs else KEYLESS_PROVIDER_TIMEOUT_MS
+        withTimeout(timeoutMs) { firstMeaningfulEvent.await() }
       } catch (timeout: TimeoutCancellationException) {
         result.cancelAndJoin()
-        throw ProviderTransportException(
-          "No first response event within ${firstTokenTimeoutMs}ms.",
-          timeout,
-        )
+        if (candidate.provider.requiresApiKey) {
+          throw ProviderTransportException("No first response event within ${firstTokenTimeoutMs}ms.", timeout)
+        } else {
+          throw ProviderTimeoutException(
+            "No keyless provider response within ${KEYLESS_PROVIDER_TIMEOUT_MS}ms.",
+            timeout,
+          )
+        }
       }
       result.await()
     }
+
+  private fun isRetryableFreeKeylessFailure(error: Throwable?): Boolean {
+    if (error == null) return false
+    return when (error) {
+      is ProviderHttpException -> error.statusCode == 429 || error.statusCode in 500..599
+      is ProviderTimeoutException, is SocketTimeoutException -> true
+      else -> error.cause?.let(::isRetryableFreeKeylessFailure) == true
+    }
+  }
 
   private fun buildModelsListRequest(
     protocol: LlmProviderType,
@@ -624,6 +670,100 @@ class LiveAgentLlmClient(
     return RawLlmResult(text = textBuilder.toString(), toolCalls = parsedCalls, isComplete = isComplete)
   }
 
+  private suspend fun callAiHorde(
+    baseUrl: String,
+    systemPrompt: String,
+    turns: List<NormalizedTurn>,
+    onEvent: (LlmStreamEvent) -> Unit,
+  ): RawLlmResult {
+    val prompt =
+      buildString {
+        append("System:\n")
+        append(systemPrompt.trim())
+        turns.forEach { turn ->
+          append("\n\n")
+          append(if (turn.isModel) "Assistant" else "User")
+          append(":\n")
+          append(turn.text)
+        }
+        append("\n\nAssistant:\n")
+      }
+    val payload =
+      JSONObject()
+        .put("prompt", prompt)
+        .put(
+          "params",
+          JSONObject()
+            .put("max_length", 1024)
+            .put("max_context_length", 8192),
+        )
+    val request =
+      Request.Builder()
+        .url("$baseUrl/api/v2/generate/async")
+        .header("apikey", AI_HORDE_ANONYMOUS_KEY)
+        .header("Client-Agent", AI_HORDE_CLIENT_AGENT)
+        .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+        .build()
+    val generationId =
+      executeCancellable(request) { response ->
+        if (!response.isSuccessful) {
+          val body = response.body?.string().orEmpty().take(240)
+          throw ProviderHttpException(
+            statusCode = response.code,
+            retryAfterMillis = parseRetryAfterMillis(response.header("Retry-After")),
+            message = "AI Horde submit failed (HTTP ${response.code}): $body",
+          )
+        }
+        val id = JSONObject(response.body?.string().orEmpty()).optString("id")
+        if (!id.matches(Regex("[A-Za-z0-9-]{1,128}"))) {
+          throw ProviderTransportException("AI Horde returned an invalid generation ID.")
+        }
+        id
+      }
+
+    var pollDelayMillis = AI_HORDE_INITIAL_POLL_DELAY_MS
+    while (true) {
+      delay(pollDelayMillis)
+      val statusRequest =
+        Request.Builder()
+          .url("$baseUrl/api/v2/generate/status/$generationId")
+          .header("apikey", AI_HORDE_ANONYMOUS_KEY)
+          .header("Client-Agent", AI_HORDE_CLIENT_AGENT)
+          .get()
+          .build()
+      val status =
+        executeCancellable(statusRequest) { response ->
+          if (!response.isSuccessful) {
+            val body = response.body?.string().orEmpty().take(240)
+            throw ProviderHttpException(
+              statusCode = response.code,
+              retryAfterMillis = parseRetryAfterMillis(response.header("Retry-After")),
+              message = "AI Horde status failed (HTTP ${response.code}): $body",
+            )
+          }
+          JSONObject(response.body?.string().orEmpty())
+        }
+      if (status.optBoolean("faulted")) {
+        throw ProviderTransportException("AI Horde could not complete this generation.")
+      }
+      if (status.optBoolean("done")) {
+        val generations = status.optJSONArray("generations")
+        val text =
+          generations
+            ?.optJSONObject(0)
+            ?.optString("text")
+            ?.takeIf { !it.isNullOrBlank() }
+            ?: throw ProviderTransportException("AI Horde completed without returning text.")
+        onEvent(LlmStreamEvent.TextDelta(text))
+        onEvent(LlmStreamEvent.Finished)
+        return RawLlmResult(text = text, toolCalls = emptyList(), isComplete = true)
+      }
+      pollDelayMillis =
+        (status.optLong("wait_time", AI_HORDE_DEFAULT_POLL_DELAY_MS / 1_000L) * 1_000L)
+          .coerceIn(AI_HORDE_INITIAL_POLL_DELAY_MS, AI_HORDE_MAX_POLL_DELAY_MS)
+    }
+  }
+
   private suspend fun callAnthropicSse(
     baseUrl: String,
     modelId: String,
@@ -746,6 +886,7 @@ class LiveAgentLlmClient(
     systemPrompt: String,
     turns: List<NormalizedTurn>,
     mode: AgentMode,
+    requiresApiKey: Boolean,
     onEvent: (LlmStreamEvent) -> Unit,
   ): RawLlmResult {
     val messages = JSONArray()
@@ -767,13 +908,12 @@ class LiveAgentLlmClient(
       if (baseUrl.endsWith("/chat/completions")) baseUrl
       else "$baseUrl/chat/completions"
 
-    val request =
+    val requestBuilder =
       Request.Builder()
         .url(chatUrl)
-        .header("Authorization", "Bearer $apiKey")
         .header("Accept", "text/event-stream")
-        .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-        .build()
+    if (requiresApiKey) requestBuilder.header("Authorization", "Bearer $apiKey")
+    val request = requestBuilder.post(payload.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
 
     val textBuilder = StringBuilder()
     val toolBuffers = linkedMapOf<Int, Pair<StringBuilder, StringBuilder>>()
@@ -1258,6 +1398,13 @@ class LiveAgentLlmClient(
 
   companion object {
     const val FIRST_TOKEN_TIMEOUT_MS = 3_000L
+    const val KEYLESS_PROVIDER_TIMEOUT_MS = 15_000L
+    private const val AI_HORDE_PROVIDER_ID = "ai-horde"
+    private const val AI_HORDE_ANONYMOUS_KEY = "0000000000"
+    private const val AI_HORDE_CLIENT_AGENT = "ShellPilot:1.0.0"
+    private const val AI_HORDE_INITIAL_POLL_DELAY_MS = 1_000L
+    private const val AI_HORDE_DEFAULT_POLL_DELAY_MS = 2_000L
+    private const val AI_HORDE_MAX_POLL_DELAY_MS = 5_000L
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
   }
 }

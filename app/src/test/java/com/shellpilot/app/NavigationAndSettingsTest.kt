@@ -460,6 +460,7 @@ class NavigationAndSettingsTest {
     }
 
     composeRule.onNodeWithTag("settings_providers_pane").assertIsDisplayed()
+    composeRule.onNodeWithTag("openrouter_sign_in_card").assertIsDisplayed()
     composeRule.onNodeWithTag("provider_biometric_gate_banner").assertIsDisplayed()
     composeRule.onNodeWithTag("settings_vault_lock_badge").assertIsDisplayed()
   }

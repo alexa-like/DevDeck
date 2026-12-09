@@ -1,12 +1,15 @@
 package com.shellpilot.app.presentation.shell
 
 import android.app.Application
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.shellpilot.app.data.auth.GitHubAuthManager
+import com.shellpilot.app.data.auth.OpenRouterOAuthPkce
 import com.shellpilot.app.data.git.ExternalConnectorClient
 import com.shellpilot.app.data.web.BraveWebSearchClient
+import com.shellpilot.app.data.web.KeylessWebSearchClient
 import com.shellpilot.app.domain.agent.AgentToolRegistry
 import com.shellpilot.app.data.git.GitHubRepositoryClient
 import com.shellpilot.app.data.llm.LiveAgentLlmClient
@@ -84,6 +87,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 
+private const val OPENROUTER_OAUTH_KEY_LABEL = "OpenRouter sign-in"
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(
   application: Application,
@@ -107,6 +112,8 @@ class MainViewModel(
     ),
   private val appUpdateClient: AppUpdateClient = AppUpdateClient(application),
 ) : AndroidViewModel(application) {
+
+  private val openRouterOAuthPkce = OpenRouterOAuthPkce()
 
   constructor(application: Application) : this(
     application = application,
@@ -143,6 +150,7 @@ class MainViewModel(
     val agentToolRegistry = AgentToolRegistry()
     val llmClient: AgentLlmClient =
       LiveAgentLlmClient(keyVault, fileRepository, toolRegistry = agentToolRegistry)
+    val keylessWebSearchClient = KeylessWebSearchClient()
     val workspaceRepository = PersistentWorkspaceRepository(workspaceDao, fileRepository)
     val userPreferencesRepository = UserPreferencesRepository.create(application)
     val livePreviewManager =
@@ -165,6 +173,7 @@ class MainViewModel(
           ),
         initialMessages = workspaceRepository.getInitialMessages(),
         llmClient = llmClient,
+        webSearchPort = keylessWebSearchClient,
         sandboxTransport = sandboxTransport,
         onWorkspaceFilesMutated = { project, paths ->
           livePreviewManager.onWorkspaceFilesChangedAsync(project, paths)
@@ -746,6 +755,7 @@ class MainViewModel(
           effort = state.agentEffort,
           thinkingEnabled = state.isThinkingEnabled,
           routingPreference = state.routingPreference,
+          webSearchEnabled = event.webSearchEnabled,
         )
       }
 
@@ -2006,6 +2016,93 @@ class MainViewModel(
 
       is MainUiEvent.SetVaultStatusMessage -> {
         _uiState.update { it.copy(vaultStatusMessage = event.message) }
+      }
+
+      is MainUiEvent.StartOpenRouterSignIn -> {
+        if (rejectLockedKeyAction()) return
+        try {
+          val authorizationUrl = openRouterOAuthPkce.beginAuthorization()
+          _uiState.update {
+            it.copy(
+              openRouterAuthorizationUrl = authorizationUrl,
+              vaultStatusMessage = null,
+            )
+          }
+        } catch (error: Exception) {
+          _uiState.update {
+            it.copy(
+              openRouterAuthorizationUrl = null,
+              vaultStatusMessage =
+                "Could not start OpenRouter sign-in: ${error.message ?: "Unexpected error"}",
+            )
+          }
+        }
+      }
+
+      is MainUiEvent.ClearOpenRouterAuthorizationUrl -> {
+        _uiState.update { it.copy(openRouterAuthorizationUrl = null) }
+      }
+
+      is MainUiEvent.OpenRouterOAuthCallback -> {
+        if (rejectLockedKeyAction()) return
+        _uiState.update { it.copy(isOpenRouterConnecting = true) }
+        viewModelScope.launch {
+          try {
+            val apiKey =
+              openRouterOAuthPkce.exchangeCallback(Uri.parse(event.callbackUri))
+            keyVaultRepository
+              .addProviderApiKey(
+                providerId = "openrouter",
+                label = OPENROUTER_OAUTH_KEY_LABEL,
+                secretChars = apiKey.toCharArray(),
+              )
+              .getOrThrow()
+            _uiState.update {
+              it.copy(
+                isOpenRouterConnecting = false,
+                vaultStatusMessage = "OpenRouter connected. The account key is stored on this device.",
+              )
+            }
+          } catch (error: CancellationException) {
+            throw error
+          } catch (error: Exception) {
+            _uiState.update {
+              it.copy(
+                isOpenRouterConnecting = false,
+                vaultStatusMessage =
+                  "OpenRouter sign-in failed: ${error.message ?: "Unexpected error"}",
+              )
+            }
+          }
+        }
+      }
+
+      is MainUiEvent.DisconnectOpenRouter -> {
+        if (rejectLockedKeyAction()) return
+        viewModelScope.launch {
+          try {
+            val provider =
+              keyVaultRepository.observeProviderConfigs().value
+                .firstOrNull { it.providerId == "openrouter" }
+            provider?.apiKeys
+              ?.filter { it.label == OPENROUTER_OAUTH_KEY_LABEL }
+              ?.forEach { key ->
+                keyVaultRepository.revokeProviderApiKey("openrouter", key.alias).getOrThrow()
+              }
+            _uiState.update {
+              it.copy(vaultStatusMessage = "OpenRouter sign-in key removed from this device.")
+            }
+          } catch (error: CancellationException) {
+            throw error
+          } catch (error: Exception) {
+            _uiState.update {
+              it.copy(
+                vaultStatusMessage =
+                  "Could not remove the OpenRouter key: ${error.message ?: "Unexpected error"}",
+              )
+            }
+          }
+        }
       }
 
       is MainUiEvent.SignInWithGitHub -> {

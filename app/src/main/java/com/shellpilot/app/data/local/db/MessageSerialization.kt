@@ -12,6 +12,7 @@ import com.shellpilot.app.domain.model.GitSyncAction
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.ToolRiskLevel
 import com.shellpilot.app.domain.model.ToolExecutionResult
+import com.shellpilot.app.domain.model.WebSearchResult
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -50,6 +51,7 @@ internal object MessageSerialization {
           contextPercent = message.contextPercent,
           latencyMs = message.latencyMs,
           executionPlan = message.executionPlan,
+          webSources = message.webSources,
         ),
     )
 
@@ -67,6 +69,7 @@ internal object MessageSerialization {
       contextPercent = meta.contextPercent,
       latencyMs = meta.latencyMs,
       executionPlan = meta.executionPlan,
+      webSources = meta.webSources,
     )
   }
 
@@ -310,6 +313,7 @@ internal object MessageSerialization {
     val contextPercent: Int? = null,
     val latencyMs: Long? = null,
     val executionPlan: ExecutionPlan? = null,
+    val webSources: List<WebSearchResult> = emptyList(),
   )
 
   private const val META_SENTINEL_ID = "__agent_meta__"
@@ -321,13 +325,15 @@ internal object MessageSerialization {
     contextPercent: Int? = null,
     latencyMs: Long? = null,
     executionPlan: ExecutionPlan? = null,
+    webSources: List<WebSearchResult> = emptyList(),
   ): String {
     val hasMeta =
       !reasoning.isNullOrBlank() ||
         totalTokens != null ||
         contextPercent != null ||
         latencyMs != null ||
-        executionPlan != null
+        executionPlan != null ||
+        webSources.isNotEmpty()
     if (results.isEmpty() && !hasMeta) return "[]"
     val array = JSONArray()
     for (res in results) {
@@ -352,6 +358,21 @@ internal object MessageSerialization {
           if (contextPercent != null) put("contextPercent", contextPercent)
           if (latencyMs != null) put("latencyMs", latencyMs)
           executionPlan?.let { put("executionPlan", serializeExecutionPlan(it)) }
+          if (webSources.isNotEmpty()) {
+            put(
+              "webSources",
+              JSONArray().apply {
+                webSources.forEach { source ->
+                  put(
+                    JSONObject()
+                      .put("title", source.title)
+                      .put("url", source.url)
+                      .put("description", source.description),
+                  )
+                }
+              },
+            )
+          }
         }
       )
     }
@@ -372,6 +393,18 @@ internal object MessageSerialization {
             latencyMs = if (obj.has("latencyMs")) obj.optLong("latencyMs") else null,
             executionPlan =
               obj.optJSONObject("executionPlan")?.let(::deserializeExecutionPlan),
+            webSources =
+              obj.optJSONArray("webSources")?.let { sources ->
+                (0 until sources.length()).mapNotNull { index ->
+                  sources.optJSONObject(index)?.let { source ->
+                    WebSearchResult(
+                      title = source.optString("title"),
+                      url = source.optString("url"),
+                      description = source.optString("description"),
+                    )
+                  }
+                }
+              }.orEmpty(),
           )
         }
       }

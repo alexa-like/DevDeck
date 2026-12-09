@@ -73,7 +73,7 @@ jobs:
 
       - name: Run unit tests
         run: >-
-          ./gradlew --no-daemon :app:testDebugUnitTest
+          ./gradlew :app:testDebugUnitTest
           --tests "com.shellpilot.app.ProotRuntimeAndProvisionerTest"
           --tests "com.shellpilot.app.AppUpdateClientTest"
           --tests "com.shellpilot.app.PathSanitizerTest"
@@ -94,7 +94,7 @@ jobs:
 
       - name: Build install-compatible release APK
         run: >-
-          ./gradlew --no-daemon :app:assembleRelease
+          ./gradlew :app:assembleRelease
           -PappBuildCode=${{ steps.build_identity.outputs.app_build_code }}
 
       - name: Verify release signing certificate
@@ -182,7 +182,7 @@ jobs:
 
       - name: Run unit tests
         run: >-
-          ./gradlew --no-daemon :app:testDebugUnitTest
+          ./gradlew :app:testDebugUnitTest
           --tests "com.shellpilot.app.ProotRuntimeAndProvisionerTest"
           --tests "com.shellpilot.app.AppUpdateClientTest"
           --tests "com.shellpilot.app.PathSanitizerTest"
@@ -216,7 +216,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: >-
-          ./gradlew --no-daemon :app:assembleRelease
+          ./gradlew :app:assembleRelease
           -PappBuildCode=${{ steps.build_identity.outputs.app_build_code }}
 
       - name: Verify release signing certificate

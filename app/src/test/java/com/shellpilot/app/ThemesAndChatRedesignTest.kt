@@ -2,6 +2,7 @@ package com.shellpilot.app
 
 import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -18,6 +19,7 @@ import com.shellpilot.app.domain.model.AgentMode
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.RecentChatSummary
 import com.shellpilot.app.domain.model.ThemeMode
+import com.shellpilot.app.domain.model.WebSearchResult
 import com.shellpilot.app.presentation.shell.MainScreen
 import com.shellpilot.app.presentation.shell.MainUiEvent
 import com.shellpilot.app.presentation.shell.MainUiState
@@ -145,6 +147,14 @@ class ThemesAndChatRedesignTest {
           totalTokens = 184,
           contextPercent = 2,
           latencyMs = 1200L,
+          webSources =
+            listOf(
+              WebSearchResult(
+                title = "Compose guide",
+                url = "https://developer.android.com/jetpack/compose",
+                description = "Official Compose documentation.",
+              )
+            ),
         ),
       )
 
@@ -180,6 +190,7 @@ class ThemesAndChatRedesignTest {
     composeRule.onNodeWithTag("user_message_u-1").assertIsDisplayed()
     composeRule.onNodeWithTag("assistant_message_a-1").assertIsDisplayed()
     composeRule.onNodeWithText("Token refresh rotation verified with zero leaks.").assertIsDisplayed()
+    composeRule.onNodeWithTag("web_source_pill_a-1_0").assertIsDisplayed().assertHasClickAction()
 
     // Thinking disclosure starts collapsed and expands on tap
     composeRule.onNodeWithTag("thinking_disclosure_a-1").assertIsDisplayed()
@@ -209,6 +220,27 @@ class ThemesAndChatRedesignTest {
     composeRule.onNodeWithTag("composer_permission_selector").performClick()
     composeRule.onNodeWithTag("permission_option_allow_session").performClick()
     assertTrue(captured.any { it is MainUiEvent.SetSessionAutoAllow && it.enabled })
+
+    composeRule.onNodeWithTag("agent_prompt_input").performTextInput("Answer without live search")
+    composeRule.onNodeWithTag("agent_send_button").performClick()
+    assertTrue(
+      captured.any {
+        it is MainUiEvent.SubmitAgentPrompt &&
+          it.prompt == "Answer without live search" &&
+          !it.webSearchEnabled
+      }
+    )
+
+    composeRule.onNodeWithTag("web_search_toggle").performClick()
+    composeRule.onNodeWithTag("agent_prompt_input").performTextInput("Find current web sources")
+    composeRule.onNodeWithTag("agent_send_button").performClick()
+    assertTrue(
+      captured.any {
+        it is MainUiEvent.SubmitAgentPrompt &&
+          it.prompt == "Find current web sources" &&
+          it.webSearchEnabled
+      }
+    )
   }
 
   @Test
@@ -222,7 +254,7 @@ class ThemesAndChatRedesignTest {
             MainUiState(
               activeProject = sampleProject,
               projects = listOf(sampleProject),
-              loopState = AgentLoopState.Thinking(1, "Working"),
+              loopState = AgentLoopState.Thinking(1, "Searching the web..."),
             ),
           onEvent = { captured += it },
         )
@@ -233,6 +265,7 @@ class ThemesAndChatRedesignTest {
     composeRule.onNodeWithTag("abort_agent_button").assertIsDisplayed()
     composeRule.onNodeWithTag("agent_send_button").assertDoesNotExist()
     composeRule.onNodeWithTag("streaming_working_indicator").assertIsDisplayed()
+    composeRule.onNodeWithTag("web_searching_indicator").assertIsDisplayed()
 
     // The sidebar creates workspaces, not chats; Themes remains available there.
     composeRule.onNodeWithTag("sidebar_menu_button").performClick()

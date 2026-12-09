@@ -102,9 +102,13 @@ fun ProviderConfigSection(
   modifier: Modifier = Modifier,
 ) {
   val isCreatingCustom = selectedProviderId == CUSTOM_PROVIDER_SELECTION_ID
+  val keyBasedProviders = providers.filter { it.requiresApiKey }
   val activeProvider =
     if (isCreatingCustom) null
-    else providers.firstOrNull { it.providerId == selectedProviderId } ?: providers.firstOrNull()
+    else {
+      keyBasedProviders.firstOrNull { it.providerId == selectedProviderId }
+        ?: keyBasedProviders.firstOrNull()
+    }
 
   Surface(
     shape = MaterialTheme.shapes.small,
@@ -121,7 +125,7 @@ fun ProviderConfigSection(
     ) { detailVisible ->
       if (!detailVisible) {
         ProviderDirectoryView(
-          providers = providers,
+          providers = keyBasedProviders,
           viewMode = viewMode,
           isKeyActionLocked = isKeyActionLocked,
           onRequestBiometricUnlock = onRequestBiometricUnlock,

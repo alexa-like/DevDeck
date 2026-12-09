@@ -71,6 +71,7 @@ data class ProviderCatalogEntry(
   val defaultBaseUrl: String,
   val defaultModel: String,
   val keystoreAlias: String,
+  val requiresApiKey: Boolean = true,
   val defaultModels: List<ProviderModelInfo> = emptyList(),
 )
 
@@ -208,6 +209,24 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
         ),
     ),
     ProviderCatalogEntry(
+      id = "nvidia-nim",
+      slug = "nvidia-nim",
+      displayName = "NVIDIA NIM",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://integrate.api.nvidia.com/v1",
+      defaultModel = "meta/llama-3.1-8b-instruct",
+      keystoreAlias = "byok_nvidia_nim_api_key",
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            "meta/llama-3.1-8b-instruct",
+            "Llama 3.1 8B Instruct",
+            tier = ModelTier.FREE,
+            pricingLabel = "NVIDIA NIM free tier",
+          ),
+        ),
+    ),
+    ProviderCatalogEntry(
       id = "perplexity",
       slug = "perplexity",
       displayName = "Perplexity",
@@ -238,6 +257,150 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
           ProviderModelInfo("deepseek-ai/DeepSeek-R1-Distill-Llama-70B-free", "DeepSeek R1 70B Free", tier = ModelTier.FREE, pricingLabel = "Free"),
           ProviderModelInfo("meta-llama/Llama-3.3-70B-Instruct-Turbo", "Llama 3.3 70B Turbo", tier = ModelTier.PAID, pricingLabel = "Paid"),
           ProviderModelInfo("Qwen/Qwen2.5-Coder-32B-Instruct", "Qwen 2.5 Coder 32B", tier = ModelTier.PAID, pricingLabel = "Paid"),
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "requesty",
+      slug = "requesty",
+      displayName = "Requesty",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://router.requesty.ai/v1",
+      defaultModel = "nvidia/nemotron-3-super-120b-a12b",
+      keystoreAlias = "byok_requesty_api_key",
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            "nvidia/nemotron-3-super-120b-a12b",
+            "Nemotron 3 Super 120B (Free)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Free models - daily limit",
+          ),
+          ProviderModelInfo(
+            "nvidia/nemotron-3-nano-30b-a3b",
+            "Nemotron 3 Nano 30B (Free)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Free models - daily limit",
+          ),
+          ProviderModelInfo(
+            "google/gemma-4-31b-it",
+            "Gemma 4 31B (Free)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Free models - daily limit",
+          ),
+          ProviderModelInfo(
+            "mistral/leanstral-1-5",
+            "Leanstral 1.5 (Free)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Free models - daily limit",
+          ),
+          ProviderModelInfo(
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "Nemotron 3.5 Lightning 30B (Free)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Free models - daily limit",
+          ),
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "vercel-ai-gateway",
+      slug = "vercel-ai-gateway",
+      displayName = "Vercel AI Gateway",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://ai-gateway.vercel.sh/v1",
+      defaultModel = "nvidia/nemotron-3.5-lightning-free",
+      keystoreAlias = "byok_vercel_ai_gateway_api_key",
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            "nvidia/nemotron-3.5-lightning-free",
+            "Nemotron 3.5 Lightning (Free)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Free model - monthly credits",
+            supportsToolCalling = true,
+          ),
+          ProviderModelInfo(
+            "reflection/beam-contributor",
+            "Beam Contributor (Free)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Free model - monthly credits",
+            supportsToolCalling = true,
+          ),
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "zai",
+      slug = "zai",
+      displayName = "Z.ai",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://api.z.ai/api/paas/v4",
+      defaultModel = "glm-4.7-flash",
+      keystoreAlias = "byok_zai_api_key",
+      defaultModels =
+        listOf(
+          ProviderModelInfo("glm-4.7-flash", "GLM-4.7 Flash", tier = ModelTier.FREE, pricingLabel = "Free model"),
+          ProviderModelInfo("glm-4.5-flash", "GLM-4.5 Flash", tier = ModelTier.FREE, pricingLabel = "Free model"),
+          ProviderModelInfo("glm-4.6v-flash", "GLM-4.6V Flash", tier = ModelTier.FREE, pricingLabel = "Free model"),
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "pollinations",
+      slug = "pollinations",
+      displayName = "Pollinations AI",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://pollinations.ai",
+      defaultModel = "openai",
+      keystoreAlias = "byok_pollinations_keyless",
+      requiresApiKey = false,
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            id = "openai",
+            displayName = "OpenAI (Pollinations)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Free · no API key",
+            supportsToolCalling = true,
+          )
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "kilo-gateway-free",
+      slug = "kilo-free",
+      displayName = "Kilo Gateway Free",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://kilo.ai",
+      defaultModel = "kilo/auto-free",
+      keystoreAlias = "byok_kilo_gateway_keyless",
+      requiresApiKey = false,
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            id = "kilo/auto-free",
+            displayName = "Kilo Auto Free",
+            tier = ModelTier.FREE,
+            pricingLabel = "Free · no API key",
+            supportsToolCalling = true,
+          )
+        ),
+    ),
+    ProviderCatalogEntry(
+      id = "ai-horde",
+      slug = "ai-horde",
+      displayName = "AI Horde",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "https://stablehorde.net",
+      defaultModel = "horde",
+      keystoreAlias = "byok_ai_horde_keyless",
+      requiresApiKey = false,
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            id = "horde",
+            displayName = "AI Horde (Anonymous)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Free · anonymous access",
+            supportsToolCalling = false,
+            supportsVision = false,
+          )
         ),
     ),
   )
@@ -306,6 +469,7 @@ data class SavedProviderConfig(
   val enabledModelIds: List<String> = emptyList(),
   val apiKeys: List<ProviderApiKeyEntry> = emptyList(),
   val keyRoutingMode: ProviderKeyRoutingMode = ProviderKeyRoutingMode.FAILOVER,
+  val requiresApiKey: Boolean = true,
 ) {
   val keyCount: Int
     get() = apiKeys.size
@@ -325,6 +489,7 @@ data class SavedProviderConfig(
 
 sealed interface ChatModelSelection {
   data object GlobalAuto : ChatModelSelection
+  data object FreeKeylessAuto : ChatModelSelection
 
   data class ProviderAuto(
     val providerId: String,
@@ -341,6 +506,7 @@ sealed interface ChatModelSelection {
   fun displayLabel(): String =
     when (this) {
       is GlobalAuto -> "Auto"
+      is FreeKeylessAuto -> "Auto (Free Keyless)"
       is ProviderAuto -> "Auto"
       is SpecificModel -> modelId.substringAfterLast('/')
     }
@@ -348,6 +514,7 @@ sealed interface ChatModelSelection {
   fun compactLabel(): String =
     when (this) {
       is GlobalAuto -> "Auto"
+      is FreeKeylessAuto -> "Free Keyless"
       is ProviderAuto -> "Auto"
       is SpecificModel -> modelId.substringAfterLast('/')
     }
@@ -355,6 +522,7 @@ sealed interface ChatModelSelection {
   fun serialize(): String =
     when (this) {
       is GlobalAuto -> "global_auto"
+      is FreeKeylessAuto -> "free_keyless_auto"
       is ProviderAuto -> "provider_auto:$providerId"
       is SpecificModel -> "specific:$providerId:$modelId"
     }
@@ -374,10 +542,15 @@ sealed interface ChatModelSelection {
       providers: List<SavedProviderConfig>,
     ): ChatModelSelection {
       if (raw.isNullOrBlank() || raw == "global_auto") return GlobalAuto
+      if (raw == "free_keyless_auto") return FreeKeylessAuto
       if (raw.startsWith("provider_auto:")) {
         val id = raw.removePrefix("provider_auto:")
         val provider = providers.firstOrNull { it.providerId == id }
-        return if (provider != null && provider.isKeyConfigured && provider.supportsProviderAuto) {
+        return if (
+          provider != null &&
+            (!provider.requiresApiKey || provider.isKeyConfigured) &&
+            provider.supportsProviderAuto
+        ) {
           ProviderAuto(provider.providerId, provider.slug, provider.displayName)
         } else {
           GlobalAuto

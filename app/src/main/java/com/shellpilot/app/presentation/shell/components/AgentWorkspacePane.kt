@@ -61,6 +61,7 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Preview
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Stop
@@ -154,7 +155,7 @@ fun AgentWorkspacePane(
   chatModelSelection: ChatModelSelection = ChatModelSelection.GlobalAuto,
   routingPreference: RoutingPreference = RoutingPreference.BALANCED,
   isActiveLlmConfigured: Boolean,
-  onSubmitPrompt: (String) -> Unit,
+  onSubmitPrompt: (String, Boolean) -> Unit,
   onAbortAgent: () -> Unit,
   onClearChat: () -> Unit,
   onOpenKeysVault: () -> Unit,
@@ -200,6 +201,9 @@ fun AgentWorkspacePane(
       messages.filterNot { it.id.startsWith("welcome-") || it.id.startsWith("ready-") }
     }
   val isEmptyChat = visibleMessages.isEmpty() && !isAgentRunning
+  var webSearchEnabled by remember(workspaceId) { mutableStateOf(false) }
+  val isSearchingWeb =
+    (loopState as? AgentLoopState.Thinking)?.detail == "Searching the web..."
   var currentTimeMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
   var wasNearBottom by remember(workspaceId, activeChatId) { mutableStateOf(true) }
   val newestMessageId = visibleMessages.lastOrNull()?.id
@@ -263,7 +267,7 @@ fun AgentWorkspacePane(
           userName = userName,
           projectName = projectName,
           projectBranch = projectBranch,
-          onSelectPrompt = onSubmitPrompt,
+          onSelectPrompt = { prompt -> onSubmitPrompt(prompt, webSearchEnabled) },
           modifier = Modifier.fillMaxSize(),
         )
       } else {
@@ -366,6 +370,9 @@ fun AgentWorkspacePane(
         }
       },
       isAgentRunning = isAgentRunning,
+      isSearchingWeb = isSearchingWeb,
+      webSearchEnabled = webSearchEnabled,
+      onToggleWebSearch = { webSearchEnabled = it },
       onAbortAgent = onAbortAgent,
       onOpenSandboxSettings = onOpenSandboxSettings,
       onOpenFilesWorkspace = onOpenFilesWorkspace,
@@ -696,7 +703,10 @@ private fun AgentComposerBar(
   onAbortAgent: () -> Unit,
   onOpenSandboxSettings: () -> Unit,
   onOpenFilesWorkspace: () -> Unit,
-  onSubmitPrompt: (String) -> Unit,
+  isSearchingWeb: Boolean,
+  webSearchEnabled: Boolean,
+  onToggleWebSearch: (Boolean) -> Unit,
+  onSubmitPrompt: (String, Boolean) -> Unit,
 ) {
   var promptText by remember { mutableStateOf("") }
   var attachMenuExpanded by remember { mutableStateOf(false) }
@@ -722,6 +732,27 @@ private fun AgentComposerBar(
         modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
+          if (isSearchingWeb) {
+            Row(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .padding(start = 8.dp, top = 2.dp)
+                  .testTag("web_searching_indicator"),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                color = activeTheme.accent,
+                strokeWidth = 1.5.dp,
+              )
+              Text(
+                text = "Searching the web...",
+                style = MaterialTheme.typography.labelSmall,
+                color = activeTheme.textSecondary,
+              )
+            }
+          }
         TextField(
           value = promptText,
           onValueChange = { promptText = it },
@@ -753,7 +784,7 @@ private fun AgentComposerBar(
             KeyboardActions(
               onSend = {
                 if (promptText.isNotBlank()) {
-                  onSubmitPrompt(promptText)
+                  onSubmitPrompt(promptText, webSearchEnabled)
                   promptText = ""
                 }
               }
@@ -771,6 +802,41 @@ private fun AgentComposerBar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
+            Surface(
+              onClick = { onToggleWebSearch(!webSearchEnabled) },
+              shape = CircleShape,
+              color =
+                if (webSearchEnabled) activeTheme.accent.copy(alpha = 0.14f)
+                else ShellTheme.colors.surfaceSubtle,
+              border =
+                BorderStroke(
+                  1.dp,
+                  if (webSearchEnabled) activeTheme.accent
+                  else ShellTheme.colors.border,
+                ),
+              tonalElevation = 0.dp,
+              shadowElevation = 0.dp,
+              modifier = Modifier.height(34.dp).testTag("web_search_toggle"),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Search,
+                  contentDescription = null,
+                  tint = if (webSearchEnabled) activeTheme.accent else activeTheme.textSecondary,
+                  modifier = Modifier.size(15.dp),
+                )
+                Text(
+                  text = "Web search",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = if (webSearchEnabled) activeTheme.accent else activeTheme.textSecondary,
+                )
+              }
+            }
+
             Box {
               Surface(
                 onClick = { attachMenuExpanded = true },
@@ -884,7 +950,7 @@ private fun AgentComposerBar(
             Surface(
               onClick = {
                 if (canSend) {
-                  onSubmitPrompt(promptText)
+                  onSubmitPrompt(promptText, webSearchEnabled)
                   promptText = ""
                 }
               },
@@ -1066,7 +1132,10 @@ private fun ChatInputModelSelector(
   val groupedProviders =
     remember(providerConfigs) {
       providerConfigs
-        .filter { it.isKeyConfigured && it.enabledModelIds.isNotEmpty() }
+        .filter {
+          (!it.requiresApiKey || it.isKeyConfigured) &&
+            it.enabledModelIds.isNotEmpty()
+        }
         .sortedWith(
           compareByDescending<SavedProviderConfig> { it.providerId == "openrouter" || it.slug == "openrouter" }
             .thenBy { it.displayName }
@@ -1277,6 +1346,41 @@ private fun ChatInputModelSelector(
           modifier = Modifier.testTag("model_option_global_auto"),
         )
 
+        val isFreeKeylessAutoSelected = currentSelection is ChatModelSelection.FreeKeylessAuto
+        DropdownMenuItem(
+          text = {
+            Column {
+              Text(
+                text = "Auto (Free Keyless)",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = "Pollinations → Kilo → AI Horde · no API key",
+                style = MaterialTheme.typography.labelSmall,
+                color = ShellTheme.colors.secondaryText,
+              )
+            }
+          },
+          leadingIcon = {
+            Icon(
+              imageVector = Icons.Outlined.AutoAwesome,
+              contentDescription = null,
+              tint =
+                if (isFreeKeylessAutoSelected) theme.accent
+                else MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.size(18.dp),
+            )
+          },
+          onClick = {
+            if (!isFreeKeylessAutoSelected) {
+              onSelectModel(ChatModelSelection.FreeKeylessAuto)
+              expanded = false
+            }
+          },
+          modifier = Modifier.testTag("model_option_free_keyless_auto"),
+        )
+
         if (groupedProviders.isEmpty()) {
           HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
           DropdownMenuItem(
@@ -1485,6 +1589,7 @@ private fun AgentStatusHeader(
         if (isActiveLlmConfigured) {
           when (chatModelSelection) {
             is ChatModelSelection.GlobalAuto -> "AUTO · MULTI-PROVIDER"
+            is ChatModelSelection.FreeKeylessAuto -> "AUTO · FREE KEYLESS"
             is ChatModelSelection.ProviderAuto -> chatModelSelection.displayLabel().uppercase()
             is ChatModelSelection.SpecificModel ->
               "${chatModelSelection.providerName.uppercase()} · ${chatModelSelection.modelId}"
@@ -1860,6 +1965,13 @@ private fun launchExternalBrowser(
     true
   }.getOrDefault(false)
 
+private fun isHttpSourceUrl(url: String): Boolean {
+  val uri = Uri.parse(url)
+  return (uri.scheme.equals("https", ignoreCase = true) ||
+    uri.scheme.equals("http", ignoreCase = true)) &&
+    !uri.host.isNullOrBlank()
+}
+
 private sealed interface MessageSegment {
   data class Text(val content: String) : MessageSegment
   data class CodeBlock(val language: String, val code: String) : MessageSegment
@@ -2028,6 +2140,7 @@ private fun AgentMessageBlock(
   onRegenerateReply: () -> Unit,
 ) {
   val clipboardManager = LocalClipboardManager.current
+  val context = LocalContext.current
   var copiedRecently by remember(message.id) { mutableStateOf(false) }
 
   if (!message.isAgent) {
@@ -2143,6 +2256,47 @@ private fun AgentMessageBlock(
                 language = segment.language,
                 code = segment.code,
                 theme = theme,
+              )
+            }
+          }
+        }
+      }
+    }
+
+    if (message.webSources.isNotEmpty()) {
+      Row(
+        modifier =
+          Modifier.fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .testTag("web_sources_${message.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Text(
+          text = "Sources",
+          style = MaterialTheme.typography.labelSmall,
+          color = theme.textMuted,
+        )
+        message.webSources.take(5).forEachIndexed { index, source ->
+          if (isHttpSourceUrl(source.url)) {
+            Surface(
+              onClick = { launchExternalBrowser(context, source.url) },
+              shape = RoundedCornerShape(12.dp),
+              color = theme.surface,
+              border = BorderStroke(1.dp, theme.border),
+              tonalElevation = 0.dp,
+              shadowElevation = 0.dp,
+              modifier =
+                Modifier.widthIn(max = 190.dp)
+                  .testTag("web_source_pill_${message.id}_$index"),
+            ) {
+              Text(
+                text = "${index + 1} · ${source.title.ifBlank { source.url }.take(72)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = theme.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
               )
             }
           }

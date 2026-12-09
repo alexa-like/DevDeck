@@ -92,3 +92,6 @@ internal class ProviderHttpException(
 
 internal class ProviderTransportException(message: String, cause: Throwable? = null) :
   IOException(message, cause)
+
+internal class ProviderTimeoutException(message: String, cause: Throwable? = null) :
+  IOException(message, cause)

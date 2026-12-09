@@ -156,6 +156,16 @@ internal object ProviderModelRouter {
     return resolved
   }
 
+  private suspend fun resolveCandidateKeys(
+    provider: SavedProviderConfig,
+    keyVault: KeyVaultRepository,
+  ): List<Pair<String, String>> =
+    if (provider.requiresApiKey) {
+      resolveOrderedKeys(provider, keyVault)
+    } else {
+      listOf(provider.keystoreAlias to "")
+    }
+
   suspend fun resolveCandidates(
     keyVault: KeyVaultRepository,
     conversation: List<AgentMessage>,
@@ -175,7 +185,7 @@ internal object ProviderModelRouter {
         val provider =
           providers.firstOrNull { it.providerId == selection.providerId }
             ?: synthesizeLegacyProvider(legacyConfig)
-        val keys = resolveOrderedKeys(provider, keyVault)
+        val keys = resolveCandidateKeys(provider, keyVault)
         if (keys.isEmpty()) {
           emptyList()
         } else {
@@ -206,7 +216,7 @@ internal object ProviderModelRouter {
 
       is ChatModelSelection.ProviderAuto -> {
         val provider = providers.firstOrNull { it.providerId == selection.providerId } ?: return emptyList()
-        val keys = resolveOrderedKeys(provider, keyVault)
+        val keys = resolveCandidateKeys(provider, keyVault)
         if (keys.isEmpty()) return emptyList()
         val baseUrl = resolveCandidateBaseUrl(provider.baseUrl, baseUrlOverride)
         val rankedModels = rankModelsForProvider(provider, task, routingPreference)
@@ -223,6 +233,22 @@ internal object ProviderModelRouter {
                 )
               )
             }
+          }
+        }
+      }
+
+      is ChatModelSelection.FreeKeylessAuto -> {
+        buildList {
+          listOf("pollinations", "kilo-gateway-free", "ai-horde").forEach { providerId ->
+            val provider = providers.firstOrNull { it.providerId == providerId } ?: return@forEach
+            add(
+              RoutedCandidate(
+                provider = provider,
+                modelId = provider.defaultModel,
+                apiKey = "",
+                baseUrl = resolveCandidateBaseUrl(provider.baseUrl, baseUrlOverride),
+              )
+            )
           }
         }
       }
@@ -297,6 +323,9 @@ internal object ProviderModelRouter {
           (healthTracker?.isAvailable(candidate) != false) &&
             isEligible(candidate.provider, candidate.modelId, task)
         }
+    if (selection is ChatModelSelection.FreeKeylessAuto) {
+      return eligible.take(MAX_CANDIDATES_PER_TURN)
+    }
     return eligible
       .withIndex()
       .sortedWith(

@@ -88,6 +88,8 @@ data class MainUiState(
   val isTestingProviderKey: Boolean = false,
   val keyValidationMessage: String? = null,
   val keyValidationSuccess: Boolean? = null,
+  val openRouterAuthorizationUrl: String? = null,
+  val isOpenRouterConnecting: Boolean = false,
   val isFetchingModels: Boolean = false,
   val isBatchTestingModels: Boolean = false,
   val testingModelIds: Set<String> = emptySet(),
@@ -167,10 +169,13 @@ data class MainUiState(
         is ChatModelSelection.GlobalAuto ->
           providerConfigs.any { it.isKeyConfigured } ||
             keySlots.firstOrNull { it.alias == llmConfig.activeProvider.slotAlias }?.isConfigured == true
+        is ChatModelSelection.FreeKeylessAuto -> true
         is ChatModelSelection.ProviderAuto ->
-          providerConfigs.firstOrNull { it.providerId == sel.providerId }?.isKeyConfigured == true
+          providerConfigs.firstOrNull { it.providerId == sel.providerId }
+            ?.let { !it.requiresApiKey || it.isKeyConfigured } == true
         is ChatModelSelection.SpecificModel ->
-          providerConfigs.firstOrNull { it.providerId == sel.providerId }?.isKeyConfigured == true ||
+          providerConfigs.firstOrNull { it.providerId == sel.providerId }
+            ?.let { !it.requiresApiKey || it.isKeyConfigured } == true ||
             keySlots.firstOrNull { it.alias == llmConfig.activeProvider.slotAlias }?.isConfigured == true
       }
 
@@ -188,7 +193,10 @@ sealed interface MainUiEvent {
   data class RenameProject(val projectId: String, val newName: String) : MainUiEvent
   data class DeleteProject(val projectId: String) : MainUiEvent
   data object ClearConversation : MainUiEvent
-  data class SubmitAgentPrompt(val prompt: String) : MainUiEvent
+  data class SubmitAgentPrompt(
+    val prompt: String,
+    val webSearchEnabled: Boolean = false,
+  ) : MainUiEvent
   data object AbortAgent : MainUiEvent
   data class OpenToolApproval(val toolCall: AgentToolCall?) : MainUiEvent
   data class SubmitHitlDecision(val toolCallId: String, val decision: HitlDecision) : MainUiEvent
@@ -294,6 +302,10 @@ sealed interface MainUiEvent {
   data class SetBiometricLockEnabled(val enabled: Boolean) : MainUiEvent
   data class SetVaultUnlocked(val unlocked: Boolean) : MainUiEvent
   data class SetVaultStatusMessage(val message: String?) : MainUiEvent
+  data object StartOpenRouterSignIn : MainUiEvent
+  data class OpenRouterOAuthCallback(val callbackUri: String) : MainUiEvent
+  data object ClearOpenRouterAuthorizationUrl : MainUiEvent
+  data object DisconnectOpenRouter : MainUiEvent
   data object SignInWithGitHub : MainUiEvent
   data object CancelGitHubSignIn : MainUiEvent
   data object SignOutGitHub : MainUiEvent

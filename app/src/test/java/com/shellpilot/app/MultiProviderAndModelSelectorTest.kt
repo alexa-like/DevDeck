@@ -72,13 +72,13 @@ class MultiProviderAndModelSelectorTest {
   }
 
   @Test
-  fun `catalog exposes 10 preconfigured HTTPS providers and vault persists custom providers`() =
+  fun `catalog exposes 17 preconfigured HTTPS providers and vault persists custom providers`() =
     runTest {
       val dispatcher = UnconfinedTestDispatcher(testScheduler)
       val app = ApplicationProvider.getApplicationContext<Application>()
       val vault = createIsolatedVault(app, "catalog_custom", dispatcher)
 
-      assertEquals(10, PRECONFIGURED_PROVIDERS.size)
+      assertEquals(17, PRECONFIGURED_PROVIDERS.size)
       assertTrue(PRECONFIGURED_PROVIDERS.all { it.defaultBaseUrl.startsWith("https://") })
       val expectedIds =
         setOf(
@@ -90,10 +90,22 @@ class MultiProviderAndModelSelectorTest {
           "mistral",
           "deepseek",
           "cohere",
+          "nvidia-nim",
           "perplexity",
           "together",
+          "requesty",
+          "vercel-ai-gateway",
+          "zai",
+          "pollinations",
+          "kilo-gateway-free",
+          "ai-horde",
         )
       assertEquals(expectedIds, vault.observeProviderConfigs().value.map { it.providerId }.toSet())
+      assertTrue(
+        vault.observeProviderConfigs().value
+          .filter { !it.requiresApiKey }
+          .all { it.enabledModelIds.isNotEmpty() && !it.isKeyConfigured }
+      )
 
       // Reject non-HTTPS remote custom URL
       val insecure =
@@ -321,6 +333,144 @@ class MultiProviderAndModelSelectorTest {
     }
 
   @Test
+  fun `free keyless auto omits auth headers and polls AI Horde after retryable failures`() = runTest {
+    val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val vault = createIsolatedVault(app, "free_keyless_auto", dispatcher)
+    val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_free_keyless"), dispatcher)
+    repo.ensureProjectInitialized(sampleProject.id)
+
+    val server = MockWebServer()
+    server.start()
+    try {
+      val client =
+        LiveAgentLlmClient(
+          keyVault = vault,
+          fileRepository = repo,
+          okHttpClient = OkHttpClient(),
+          ioDispatcher = dispatcher,
+          baseUrlOverride = server.url("/").toString(),
+        )
+      vault.setChatModelSelection(ChatModelSelection.FreeKeylessAuto).getOrThrow()
+      assertTrue(client.isConfigured())
+      server.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":"rate limited"}"""))
+      server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"unavailable"}"""))
+      server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"horde-job-123"}"""))
+      server.enqueue(
+        MockResponse()
+          .setResponseCode(200)
+          .setBody("""{"done":true,"faulted":false,"generations":[{"text":"Anonymous fallback response."}]}""")
+      )
+
+      val result =
+        client.planNextTurn(
+          project = sampleProject,
+          conversation = listOf(AgentMessage("u-keyless", false, "NOW", "Say hello.")),
+          workspaceFiles = emptyList(),
+        ).getOrThrow()
+
+      assertEquals("Anonymous fallback response.", result.assistantMessage)
+      assertEquals("horde", result.modelUsed)
+      val pollinations = server.takeRequest()
+      assertEquals("/chat/completions", pollinations.path)
+      assertEquals("openai", pollinations.body.readUtf8().let { org.json.JSONObject(it).optString("model") })
+      assertEquals(null, pollinations.getHeader("Authorization"))
+      val kilo = server.takeRequest()
+      assertEquals("/chat/completions", kilo.path)
+      assertEquals("kilo/auto-free", kilo.body.readUtf8().let { org.json.JSONObject(it).optString("model") })
+      assertEquals(null, kilo.getHeader("Authorization"))
+      val hordeSubmit = server.takeRequest()
+      assertEquals("/api/v2/generate/async", hordeSubmit.path)
+      assertEquals("0000000000", hordeSubmit.getHeader("apikey"))
+      assertEquals(null, hordeSubmit.getHeader("Authorization"))
+      val hordeStatus = server.takeRequest()
+      assertEquals("/api/v2/generate/status/horde-job-123", hordeStatus.path)
+      assertEquals("0000000000", hordeStatus.getHeader("apikey"))
+
+      val strictClient =
+        LiveAgentLlmClient(
+          keyVault = vault,
+          fileRepository = repo,
+          okHttpClient = OkHttpClient(),
+          ioDispatcher = dispatcher,
+          baseUrlOverride = server.url("/").toString(),
+        )
+      server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"invalid request"}"""))
+      assertTrue(
+        strictClient
+          .planNextTurn(
+            project = sampleProject,
+            conversation = listOf(AgentMessage("u-keyless-400", false, "NOW", "Say hello.")),
+            workspaceFiles = emptyList(),
+          )
+          .isFailure
+      )
+      assertEquals(1, server.requestCount - 4)
+      assertEquals("/chat/completions", server.takeRequest().path)
+    } finally {
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun `free keyless auto falls back after a provider read timeout`() = runTest {
+    val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val vault = createIsolatedVault(app, "free_keyless_timeout", dispatcher)
+    val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_free_keyless_timeout"), dispatcher)
+    repo.ensureProjectInitialized(sampleProject.id)
+
+    val server = MockWebServer()
+    server.start()
+    try {
+      val client =
+        LiveAgentLlmClient(
+          keyVault = vault,
+          fileRepository = repo,
+          okHttpClient =
+            OkHttpClient.Builder()
+              .readTimeout(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+              .build(),
+          ioDispatcher = dispatcher,
+          baseUrlOverride = server.url("/").toString(),
+        )
+      vault.setChatModelSelection(ChatModelSelection.FreeKeylessAuto).getOrThrow()
+      server.enqueue(
+        MockResponse()
+          .setResponseCode(200)
+          .setBodyDelay(300, java.util.concurrent.TimeUnit.MILLISECONDS)
+          .setBody("""data: {"choices":[{"delta":{"content":"too late"}}]}""")
+      )
+      server.enqueue(
+        MockResponse()
+          .setResponseCode(200)
+          .addHeader("Content-Type", "text/event-stream")
+          .setBody(
+            """
+            data: {"choices":[{"delta":{"content":"Kilo recovered."}}]}
+
+            data: [DONE]
+            """.trimIndent()
+          )
+      )
+
+      val result =
+        client.planNextTurn(
+          project = sampleProject,
+          conversation = listOf(AgentMessage("u-keyless-timeout", false, "NOW", "Say hello.")),
+          workspaceFiles = emptyList(),
+        ).getOrThrow()
+
+      assertEquals("Kilo recovered.", result.assistantMessage)
+      assertEquals("kilo/auto-free", result.modelUsed)
+      assertEquals("/chat/completions", server.takeRequest().path)
+      assertEquals("kilo/auto-free", org.json.JSONObject(server.takeRequest().body.readUtf8()).optString("model"))
+    } finally {
+      server.shutdown()
+    }
+  }
+
+  @Test
   fun `providerConfigSection renders directory list grid and dedicated detail controls`() {
     var testedUnsavedKey: String? = null
     var savedModels: List<String>? = null
@@ -482,6 +632,17 @@ class MultiProviderAndModelSelectorTest {
         isKeyConfigured = true,
         enabledModelIds = listOf("gpt-4o-mini"),
       )
+    val pollinations =
+      SavedProviderConfig(
+        providerId = "pollinations",
+        displayName = "Pollinations AI",
+        slug = "pollinations",
+        protocol = LlmProviderType.OPENAI_COMPATIBLE,
+        baseUrl = "https://pollinations.ai",
+        keystoreAlias = "byok_pollinations_keyless",
+        enabledModelIds = listOf("openai"),
+        requiresApiKey = false,
+      )
 
     var selectedModel: ChatModelSelection = ChatModelSelection.GlobalAuto
 
@@ -493,10 +654,10 @@ class MultiProviderAndModelSelectorTest {
           messages = emptyList(),
           pendingApprovalCount = 0,
           llmConfig = com.shellpilot.app.domain.model.LlmConfig(),
-          providerConfigs = listOf(googleTwoModels, openAiOneModel),
+          providerConfigs = listOf(googleTwoModels, openAiOneModel, pollinations),
           chatModelSelection = selectedModel,
           isActiveLlmConfigured = true,
-          onSubmitPrompt = {},
+          onSubmitPrompt = { _, _ -> },
           onAbortAgent = {},
           onClearChat = {},
           onOpenKeysVault = {},
@@ -509,6 +670,8 @@ class MultiProviderAndModelSelectorTest {
     composeRule.onNodeWithTag("chat_model_selector_button").performClick()
     composeRule.onNodeWithTag("chat_model_dropdown").assertIsDisplayed()
     composeRule.onNodeWithTag("model_option_global_auto").assertIsDisplayed()
+    composeRule.onNodeWithTag("model_option_free_keyless_auto").assertIsDisplayed()
+    composeRule.onNodeWithTag("model_option_pollinations_openai").assertIsDisplayed()
 
     // Google has 2 models -> google/auto must appear at top of Google Gemini group
     composeRule.onNodeWithTag("model_group_header_google").assertIsDisplayed()
@@ -521,6 +684,10 @@ class MultiProviderAndModelSelectorTest {
     composeRule.onNodeWithTag("model_group_header_openai").assertIsDisplayed()
     composeRule.onNodeWithTag("model_option_provider_auto_openai").assertDoesNotExist()
     composeRule.onNodeWithTag("model_option_openai_gpt-4o-mini").assertIsDisplayed()
+
+    composeRule.onNodeWithTag("model_option_free_keyless_auto").performClick()
+    assertEquals(ChatModelSelection.FreeKeylessAuto, selectedModel)
+    composeRule.onNodeWithTag("chat_model_selector_button").performClick()
 
     // Select google/auto
     composeRule.onNodeWithTag("model_option_provider_auto_google").performClick()
@@ -562,7 +729,7 @@ class MultiProviderAndModelSelectorTest {
           pendingApprovalCount = 0,
           llmConfig = com.shellpilot.app.domain.model.LlmConfig(),
           isActiveLlmConfigured = true,
-          onSubmitPrompt = {},
+          onSubmitPrompt = { _, _ -> },
           onAbortAgent = {},
           onClearChat = {},
           onOpenKeysVault = {},

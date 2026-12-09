@@ -1,6 +1,9 @@
 package com.shellpilot.app.presentation.shell.components
 
+import android.content.ActivityNotFoundException
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -59,6 +62,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -97,6 +101,20 @@ fun SettingsScreen(
   val context = LocalContext.current
   val activity = remember(context) { context.findFragmentActivity() }
   val isKeyActionLocked = uiState.isBiometricLockEnabled && !uiState.isVaultUnlocked
+  LaunchedEffect(uiState.openRouterAuthorizationUrl) {
+    val authorizationUrl = uiState.openRouterAuthorizationUrl ?: return@LaunchedEffect
+    try {
+      CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(authorizationUrl))
+    } catch (_: ActivityNotFoundException) {
+      onEvent(
+        MainUiEvent.SetVaultStatusMessage(
+          "No browser is available to complete OpenRouter sign-in."
+        )
+      )
+    } finally {
+      onEvent(MainUiEvent.ClearOpenRouterAuthorizationUrl)
+    }
+  }
 
   val requestBiometricUnlock: (() -> Unit) -> Unit = { onUnlocked ->
     if (!uiState.isBiometricLockEnabled || uiState.isVaultUnlocked) {
@@ -522,6 +540,58 @@ private fun sectionIcon(section: SettingsSection): ImageVector =
   }
 
 @Composable
+private fun OpenRouterConnectionCard(
+  isConnected: Boolean,
+  isConnecting: Boolean,
+  isLocked: Boolean,
+  onConnect: () -> Unit,
+  onDisconnect: () -> Unit,
+) {
+  Surface(
+    shape = MaterialTheme.shapes.small,
+    color = MaterialTheme.colorScheme.surface,
+    border = BorderStroke(1.dp, ShellTheme.colors.border),
+    tonalElevation = 0.dp,
+    shadowElevation = 0.dp,
+    modifier = Modifier.fillMaxWidth().testTag("openrouter_sign_in_card"),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Text("OpenRouter 1-Click Connect", style = MaterialTheme.typography.titleSmall)
+      Text(
+        "Sign in directly with OpenRouter. The account key stays in this device's encrypted vault; inference requests go directly to OpenRouter and may use your account credits.",
+        style = MaterialTheme.typography.bodySmall,
+        color = ShellTheme.colors.secondaryText,
+      )
+      if (isConnected) {
+        Text(
+          "Connected · key stored on this device",
+          style = MaterialTheme.typography.labelMedium,
+          color = ShellTheme.colors.diffAddedText,
+        )
+        OutlinedButton(
+          onClick = onDisconnect,
+          enabled = !isLocked && !isConnecting,
+          modifier = Modifier.fillMaxWidth().testTag("openrouter_disconnect"),
+        ) {
+          Text("Remove OpenRouter key from this device")
+        }
+      } else {
+        Button(
+          onClick = onConnect,
+          enabled = !isLocked && !isConnecting,
+          modifier = Modifier.fillMaxWidth().testTag("openrouter_connect"),
+        ) {
+          Text(if (isConnecting) "Completing sign-in..." else "Sign in with OpenRouter")
+        }
+      }
+    }
+  }
+}
+
+@Composable
 private fun SettingsSectionContent(
   section: SettingsSection,
   uiState: MainUiState,
@@ -561,6 +631,19 @@ private fun SettingsSectionContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
+        item {
+          OpenRouterConnectionCard(
+            isConnected =
+              uiState.providerConfigs
+                .firstOrNull { it.providerId == "openrouter" }
+                ?.apiKeys
+                ?.any { it.label == "OpenRouter sign-in" } == true,
+            isConnecting = uiState.isOpenRouterConnecting,
+            isLocked = isKeyActionLocked,
+            onConnect = { onEvent(MainUiEvent.StartOpenRouterSignIn) },
+            onDisconnect = { onEvent(MainUiEvent.DisconnectOpenRouter) },
+          )
+        }
         item {
           ProviderConfigSection(
             providers = uiState.providerConfigs,

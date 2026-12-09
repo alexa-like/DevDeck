@@ -271,11 +271,16 @@ class SecureKeyVault(
         is ChatModelSelection.ProviderAuto -> currentSel.providerId
         is ChatModelSelection.SpecificModel -> currentSel.providerId
         is ChatModelSelection.GlobalAuto -> null
+        is ChatModelSelection.FreeKeylessAuto -> null
       }
     if (selectedProviderId != null) {
       val affectedProvider =
         _providerConfigs.value.firstOrNull { it.providerId == selectedProviderId }
-      if (affectedProvider != null && !affectedProvider.isKeyConfigured) {
+      if (
+        affectedProvider != null &&
+          affectedProvider.requiresApiKey &&
+          !affectedProvider.isKeyConfigured
+      ) {
         persistChatSelectionLocked(ChatModelSelection.GlobalAuto)
       }
     }
@@ -537,6 +542,7 @@ class SecureKeyVault(
               }
             }
             is ChatModelSelection.GlobalAuto -> Unit
+            is ChatModelSelection.FreeKeylessAuto -> Unit
           }
         }
       }
@@ -771,9 +777,13 @@ class SecureKeyVault(
           isKeyConfigured = configured,
           maskedKeyPreview = keyEntries.firstOrNull()?.maskedPreview,
           fetchedModels = resolvedModels,
-          enabledModelIds = meta.enabledModelIds,
+          enabledModelIds =
+            meta.enabledModelIds.ifEmpty {
+              if (entry.requiresApiKey) emptyList() else entry.defaultModels.map { it.id }
+            },
           apiKeys = keyEntries,
           keyRoutingMode = meta.keyRoutingMode,
+          requiresApiKey = entry.requiresApiKey,
         )
       }
 

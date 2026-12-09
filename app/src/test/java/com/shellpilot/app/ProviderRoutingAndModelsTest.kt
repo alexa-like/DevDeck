@@ -46,15 +46,76 @@ class ProviderRoutingAndModelsTest {
   }
 
   @Test
-  fun `preconfigured catalog populates default models and HTTPS endpoints for all 10 providers`() {
-    assertEquals(10, PRECONFIGURED_PROVIDERS.size)
+  fun `preconfigured catalog populates default models and HTTPS endpoints for all 17 providers`() {
+    assertEquals(17, PRECONFIGURED_PROVIDERS.size)
     PRECONFIGURED_PROVIDERS.forEach { entry ->
       assertTrue("${entry.id} must use HTTPS", entry.defaultBaseUrl.startsWith("https://"))
       assertTrue("${entry.id} must pre-populate default models", entry.defaultModels.isNotEmpty())
     }
+    listOf("requesty", "vercel-ai-gateway", "zai").forEach { providerId ->
+      val provider = PRECONFIGURED_PROVIDERS.first { it.id == providerId }
+      assertTrue(
+        "$providerId must provide at least one free model",
+        provider.defaultModels.any { it.tier == ModelTier.FREE },
+      )
+    }
+    val keylessProviders = PRECONFIGURED_PROVIDERS.filterNot { it.requiresApiKey }
+    assertEquals(
+      setOf("pollinations", "kilo-gateway-free", "ai-horde"),
+      keylessProviders.map { it.id }.toSet(),
+    )
+    assertTrue(keylessProviders.all { it.defaultModels.any { model -> model.tier == ModelTier.FREE } })
     val openRouter = PRECONFIGURED_PROVIDERS.first { it.id == "openrouter" }
     assertTrue(openRouter.defaultModels.any { it.tier == ModelTier.FREE })
     assertTrue(openRouter.defaultModels.any { it.tier == ModelTier.PAID })
+    val nvidia = PRECONFIGURED_PROVIDERS.first { it.id == "nvidia-nim" }
+    assertTrue(nvidia.requiresApiKey)
+    assertEquals("https://integrate.api.nvidia.com/v1", nvidia.defaultBaseUrl)
+    assertTrue(nvidia.defaultModels.any { it.tier == ModelTier.FREE })
+  }
+
+  @Test
+  fun `free keyless auto resolves providers in fallback order without credentials`() = runTest {
+    val providers =
+      PRECONFIGURED_PROVIDERS
+        .filterNot { it.requiresApiKey }
+        .map { entry ->
+          SavedProviderConfig(
+            providerId = entry.id,
+            displayName = entry.displayName,
+            slug = entry.slug,
+            protocol = entry.protocol,
+            baseUrl = entry.defaultBaseUrl,
+            keystoreAlias = entry.keystoreAlias,
+            defaultModel = entry.defaultModel,
+            fetchedModels = entry.defaultModels,
+            enabledModelIds = entry.defaultModels.map { it.id },
+            requiresApiKey = false,
+          )
+        }
+    val vault =
+      FakeKeyVaultRepository(
+        providers = providers,
+        selection = ChatModelSelection.FreeKeylessAuto,
+        secrets = emptyMap(),
+      )
+
+    val candidates =
+      ProviderModelRouter.resolveCandidates(
+        keyVault = vault,
+        conversation = listOf(AgentMessage("user", false, "NOW", "hello")),
+        baseUrlOverride = null,
+      )
+
+    assertEquals(
+      listOf("pollinations", "kilo-gateway-free", "ai-horde"),
+      candidates.map { it.provider.providerId },
+    )
+    assertTrue(candidates.all { it.apiKey.isEmpty() })
+    assertEquals(
+      listOf("openai", "kilo/auto-free", "horde"),
+      candidates.map { it.modelId },
+    )
   }
 
   @Test

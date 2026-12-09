@@ -350,7 +350,9 @@ fun MainScreen(
                         chatModelSelection = uiState.chatModelSelection,
                         routingPreference = uiState.routingPreference,
                         isActiveLlmConfigured = uiState.isActiveLlmConfigured,
-                        onSubmitPrompt = { prompt -> onEvent(MainUiEvent.SubmitAgentPrompt(prompt)) },
+                        onSubmitPrompt = { prompt, webSearchEnabled ->
+                          onEvent(MainUiEvent.SubmitAgentPrompt(prompt, webSearchEnabled))
+                        },
                         onAbortAgent = { onEvent(MainUiEvent.AbortAgent) },
                         onClearChat = { onEvent(MainUiEvent.ClearConversation) },
                         onOpenKeysVault = {
