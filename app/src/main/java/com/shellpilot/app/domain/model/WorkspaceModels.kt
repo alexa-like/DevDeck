@@ -18,7 +18,7 @@ enum class SettingsSection(
   PROVIDERS("AI Providers & Keys", "Connect providers, securely manage API keys & select models"),
   SANDBOX("Sandbox", "Execution sandboxes, disconnect & usage limits"),
   ENVIRONMENT_VARIABLES("Environmental Variables", "Workspace .env & secret injection"),
-  CONNECTORS("Connectors", "GitHub, GitLab & Vercel developer integrations"),
+  CONNECTORS("Connectors", "Skills, MCP servers, plugins & developer integrations"),
   SECURITY("Security", "Biometric lock, key vault gate & approval policy"),
   UPDATES("Updates", "Check, download & install new ShellPilot versions"),
 }
@@ -126,6 +126,10 @@ sealed interface AgentLoopState {
         summary = detail,
       ),
   ) : AgentLoopState
+  data class AwaitingConnectorApproval(
+    val request: ConnectorApprovalRequest,
+    val toolCall: AgentToolCall,
+  ) : AgentLoopState
   data class ExecutingTool(
     val toolName: String,
     val target: String,
@@ -209,6 +213,8 @@ data class AgentMessage(
   val latencyMs: Long? = null,
   val executionPlan: ExecutionPlan? = null,
   val webSources: List<WebSearchResult> = emptyList(),
+  val connectorApprovalRequest: ConnectorApprovalRequest? = null,
+  val quickSetupPrompt: QuickSetupConnectorPrompt? = null,
 )
 
 data class FileNode(

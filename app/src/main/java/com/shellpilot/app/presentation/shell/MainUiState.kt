@@ -10,6 +10,9 @@ import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.ChatBubbleStyle
 import com.shellpilot.app.domain.model.ChatModelSelection
+import com.shellpilot.app.domain.model.ConnectorApprovalScope
+import com.shellpilot.app.domain.model.ConnectorItem
+import com.shellpilot.app.domain.model.ConnectorToolSchema
 import com.shellpilot.app.domain.model.ExternalConnectorState
 import com.shellpilot.app.domain.model.ExternalConnectorType
 import com.shellpilot.app.domain.model.FileNode
@@ -21,6 +24,7 @@ import com.shellpilot.app.domain.model.LivePreviewState
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
 import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
+import com.shellpilot.app.domain.model.McpTransport
 import com.shellpilot.app.domain.model.PreviewViewportMode
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.ProotDiagnosticReport
@@ -151,11 +155,22 @@ data class MainUiState(
   val notes: List<WorkspaceNote> = emptyList(),
   val selectedNoteId: String? = null,
   val latestCheckpoint: AgentCheckpointSummary? = null,
+  val connectors: List<ConnectorItem> = emptyList(),
+  val selectedConnectorDetailId: String? = null,
+  val isAddCustomConnectorOpen: Boolean = false,
+  val connectorTestingIds: Set<String> = emptySet(),
+  val connectorStatusMessage: String? = null,
+  val connectorStatusSuccess: Boolean? = null,
+  val discoveredMcpPreviewTools: List<ConnectorToolSchema> = emptyList(),
+  val isDiscoveringMcpTools: Boolean = false,
+  val mcpDiscoveryStatus: String? = null,
+  val workspaceAlwaysAllowConnectors: Set<String> = emptySet(),
 ) {
   val isAgentRunning: Boolean
     get() =
       loopState is AgentLoopState.Thinking ||
         loopState is AgentLoopState.AwaitingApproval ||
+        loopState is AgentLoopState.AwaitingConnectorApproval ||
         loopState is AgentLoopState.ExecutingTool ||
         loopState is AgentLoopState.Observing
 
@@ -163,7 +178,11 @@ data class MainUiState(
     get() =
       messages
         .flatMap { it.toolCalls }
-        .count { it.requiresHitlApproval && it.approvalStatus == ApprovalStatus.PENDING_APPROVAL }
+        .count {
+          it.requiresHitlApproval &&
+            it.approvalStatus == ApprovalStatus.PENDING_APPROVAL &&
+            (it !is AgentToolCall.Extension || it.connectorId == null)
+        }
 
   val isActiveLlmConfigured: Boolean
     get() =
@@ -407,4 +426,62 @@ sealed interface MainUiEvent {
   data class ToggleNoteReadOnly(val noteId: String) : MainUiEvent
   data class ToggleNotePinned(val noteId: String) : MainUiEvent
   data class DeleteWorkspaceNote(val noteId: String) : MainUiEvent
+  data class InstallConnector(val connectorId: String) : MainUiEvent
+  data class UninstallConnector(val connectorId: String) : MainUiEvent
+  data class ToggleConnectorEnabled(val connectorId: String, val enabled: Boolean) : MainUiEvent
+  data class TestConnectorConnection(val connectorId: String) : MainUiEvent
+  data class SetConnectorPermission(
+    val connectorId: String,
+    val permissionId: String,
+    val granted: Boolean,
+  ) : MainUiEvent
+  data class SaveConnectorEnvVars(
+    val connectorId: String,
+    val envVars: Map<String, String>,
+  ) : MainUiEvent
+  data class SetConnectorWorkspaceAlwaysAllow(
+    val connectorId: String,
+    val allowed: Boolean,
+  ) : MainUiEvent
+  data class OpenConnectorDetail(val connectorId: String?) : MainUiEvent
+  data class SetAddCustomConnectorOpen(val open: Boolean) : MainUiEvent
+  data class InstallCustomSkill(
+    val name: String,
+    val description: String,
+    val category: String,
+    val markdownContent: String,
+    val sourceUrl: String?,
+  ) : MainUiEvent
+  data class DiscoverCustomMcpTools(
+    val transport: McpTransport,
+    val url: String?,
+    val command: String?,
+    val args: List<String>,
+    val envVars: Map<String, String>,
+  ) : MainUiEvent
+  data object ClearMcpDiscoveryPreview : MainUiEvent
+  data class InstallCustomMcpServer(
+    val name: String,
+    val description: String,
+    val transport: McpTransport,
+    val url: String?,
+    val command: String?,
+    val args: List<String>,
+    val envVars: Map<String, String>,
+    val discoveredTools: List<ConnectorToolSchema>,
+  ) : MainUiEvent
+  data class InstallCustomPlugin(
+    val manifestJson: String,
+    val skillMarkdownOverride: String?,
+  ) : MainUiEvent
+  data class SubmitConnectorApproval(
+    val requestId: String,
+    val toolCallId: String,
+    val scope: ConnectorApprovalScope,
+  ) : MainUiEvent
+  data class QuickSetupInstallConnector(val connectorId: String) : MainUiEvent
+  data class QuickSetupSaveConnectorEnv(
+    val connectorId: String,
+    val envVars: Map<String, String>,
+  ) : MainUiEvent
 }

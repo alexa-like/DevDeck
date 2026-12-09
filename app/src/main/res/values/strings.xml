@@ -80,4 +80,17 @@
     <string name="cd_attach_context">Attach workspace context</string>
     <string name="action_rollback_checkpoint">Rollback</string>
     <string name="cd_rollback_checkpoint">Roll back files to pre-edit checkpoint</string>
+    <string name="connectors_search_hint">Search skills, MCP servers, or plugins...</string>
+    <string name="connectors_tab_browse">Browse</string>
+    <string name="connectors_tab_installed">Installed</string>
+    <string name="action_add_custom_connector">+ Add Custom</string>
+    <string name="action_install_connector">Install</string>
+    <string name="action_uninstall_connector">Uninstall</string>
+    <string name="action_test_connector">Test Connection</string>
+    <string name="action_permissions">Permissions</string>
+    <string name="action_discover_tools">Connect &amp; Discover Tools</string>
+    <string name="action_connector_allow_once">Allow Once</string>
+    <string name="action_connector_allow_session">Allow for This Session</string>
+    <string name="action_connector_deny">Deny</string>
+    <string name="cd_clear_connector_search">Clear connector search</string>
 </resources>

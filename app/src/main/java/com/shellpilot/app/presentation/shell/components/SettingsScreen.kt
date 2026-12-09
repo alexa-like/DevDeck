@@ -442,7 +442,8 @@ private fun SettingsMenuList(
           SettingsSection.CONNECTORS -> {
             val gh = if (uiState.gitHubAuthState is GitHubAuthState.Connected) 1 else 0
             val others = uiState.externalConnectors.count { it.isConfigured }
-            "${gh + others} LINKED"
+            val installedConnectors = uiState.connectors.count { it.isInstalled && it.isEnabled }
+            "${gh + others + installedConnectors} ACTIVE"
           }
           SettingsSection.SECURITY ->
             if (uiState.isBiometricLockEnabled) {
@@ -804,26 +805,11 @@ private fun SettingsSectionContent(
     SettingsSection.ENVIRONMENT_VARIABLES -> EnvVarsPlaceholderPane()
 
     SettingsSection.CONNECTORS ->
-      ConnectorsSettingsDetailPane(
-        activity = activity,
-        gitHubAuthState = uiState.gitHubAuthState,
-        gitSyncState = uiState.gitSyncState,
-        connectors = uiState.externalConnectors,
+      ConnectorsScreen(
+        uiState = uiState,
         isKeyActionLocked = isKeyActionLocked,
         onRequestBiometricUnlock = requestBiometricUnlock,
-        onVaultStatusMessage = { msg -> onEvent(MainUiEvent.SetVaultStatusMessage(msg)) },
-        onSignInGitHub = { onEvent(MainUiEvent.SignInWithGitHub) },
-        onCancelGitHubSignIn = { onEvent(MainUiEvent.CancelGitHubSignIn) },
-        onSignOutGitHub = { onEvent(MainUiEvent.SignOutGitHub) },
-        onOpenRepoPicker = { onEvent(MainUiEvent.SetGitRepoSheetOpen(true)) },
-        onRequestGitPush = { msg -> onEvent(MainUiEvent.RequestGitPushApproval(msg)) },
-        onOpenBranchPrSheet = { onEvent(MainUiEvent.SetBranchPrSheetOpen(true)) },
-        onConnectExternalTool = { type, token ->
-          onEvent(MainUiEvent.ConnectExternalTool(type, token))
-        },
-        onDisconnectExternalTool = { type ->
-          onEvent(MainUiEvent.DisconnectExternalTool(type))
-        },
+        onEvent = onEvent,
       )
 
     SettingsSection.SECURITY ->

@@ -1205,7 +1205,8 @@ class SecureKeyVault(
     if (alias in KNOWN_ALIASES) return true
     return CUSTOM_ALIAS_REGEX.matches(alias) ||
       CUSTOM_SANDBOX_ALIAS_REGEX.matches(alias) ||
-      PROVIDER_MULTI_KEY_ALIAS_REGEX.matches(alias)
+      PROVIDER_MULTI_KEY_ALIAS_REGEX.matches(alias) ||
+      CONNECTOR_ENV_ALIAS_REGEX.matches(alias)
   }
 
   private fun generateUniqueMultiKeyAlias(providerId: String, existingAliases: Set<String>): String {
@@ -1307,6 +1308,17 @@ class SecureKeyVault(
     private val CUSTOM_ALIAS_REGEX = Regex("^byok_custom_[a-z0-9_]{2,48}$")
     private val CUSTOM_SANDBOX_ALIAS_REGEX = Regex("^byok_custom_sbx_[a-z0-9_]{2,48}$")
     private val PROVIDER_MULTI_KEY_ALIAS_REGEX = Regex("^byok_pkey_[a-z0-9_]{2,64}$")
+    private val CONNECTOR_ENV_ALIAS_REGEX = Regex("^byok_conn_[a-z0-9_]{2,110}$")
+
+    fun connectorEnvAlias(connectorId: String, envKey: String): String {
+      val cleanConn =
+        connectorId.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "_").trim('_').take(44)
+          .ifEmpty { "conn" }
+      val cleanKey =
+        envKey.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "_").trim('_').take(50)
+          .ifEmpty { "secret" }
+      return "byok_conn_${cleanConn}__${cleanKey}"
+    }
 
     private val KNOWN_ALIASES =
       (PRECONFIGURED_PROVIDERS.map { it.keystoreAlias } +

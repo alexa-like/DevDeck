@@ -1,5 +1,6 @@
 package com.shellpilot.app.domain.agent
 
+import com.shellpilot.app.data.connector.ConnectorRepository
 import com.shellpilot.app.domain.browser.BrowserAutomationPort
 import com.shellpilot.app.domain.diff.UnifiedDiffGenerator
 import com.shellpilot.app.domain.model.AgentEffort
@@ -9,12 +10,17 @@ import com.shellpilot.app.domain.model.AgentMode
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalRequest
 import com.shellpilot.app.domain.model.ApprovalStatus
+import com.shellpilot.app.domain.model.ConnectionStatus
+import com.shellpilot.app.domain.model.ConnectorApprovalRequest
+import com.shellpilot.app.domain.model.ConnectorApprovalScope
+import com.shellpilot.app.domain.model.ConnectorType
 import com.shellpilot.app.domain.model.ExecutionPlan
 import com.shellpilot.app.domain.model.ExecutionPlanStatus
 import com.shellpilot.app.domain.model.ExecutionPlanStep
 import com.shellpilot.app.domain.model.ExecutionPlanStepStatus
 import com.shellpilot.app.domain.model.GitSyncAction
 import com.shellpilot.app.domain.model.ProjectContext
+import com.shellpilot.app.domain.model.QuickSetupConnectorPrompt
 import com.shellpilot.app.domain.model.RoutingPreference
 import com.shellpilot.app.domain.model.ToolExecutionResult
 import com.shellpilot.app.domain.model.ToolRiskLevel
@@ -86,6 +92,8 @@ class AgentOrchestrator(
   private val sandboxTransport: SandboxTransport? = null,
   private val onWorkspaceFilesMutated: ((project: ProjectContext, paths: List<String>) -> Unit)? = null,
   private val browserPort: BrowserAutomationPort? = null,
+  private val permissionGateManager: PermissionGateManager = PermissionGateManager(),
+  private val connectorRepository: ConnectorRepository? = null,
 ) {
   private val uncaughtScopeHandler =
     CoroutineExceptionHandler { _, error ->
@@ -117,6 +125,9 @@ class AgentOrchestrator(
   private var activeJob: Job? = null
   private var pendingDeferred: CompletableDeferred<HitlDecision>? = null
   private var pendingToolId: String? = null
+  private var pendingConnectorDeferred: CompletableDeferred<ConnectorApprovalScope>? = null
+  private var pendingConnectorRequestId: String? = null
+  @Volatile private var currentSessionId: String = UUID.randomUUID().toString()
   @Volatile private var activeProjectForCallback: ProjectContext? = null
 
   fun setAutoAllowSession(enabled: Boolean) {
@@ -129,6 +140,8 @@ class AgentOrchestrator(
 
   fun resetSessionAutoAllow() {
     _autoAllowSession.value = false
+    permissionGateManager.resetSession(currentSessionId)
+    currentSessionId = UUID.randomUUID().toString()
   }
 
   suspend fun capturePreEditCheckpoint(
@@ -210,6 +223,8 @@ class AgentOrchestrator(
 
   fun replaceMessages(newMessages: List<AgentMessage>) {
     abortInternal(emitAbortedState = false)
+    permissionGateManager.resetSession(currentSessionId)
+    currentSessionId = UUID.randomUUID().toString()
     _loopState.value = AgentLoopState.Idle
     _messages.value = newMessages
     synchronized(checkpointLock) {
@@ -288,6 +303,16 @@ class AgentOrchestrator(
     }
   }
 
+  fun submitConnectorApproval(
+    requestId: String,
+    toolCallId: String,
+    scope: ConnectorApprovalScope,
+  ) {
+    if (pendingConnectorRequestId == requestId || pendingToolId == toolCallId) {
+      pendingConnectorDeferred?.complete(scope)
+    }
+  }
+
   fun requestHitlToolExecution(
     project: ProjectContext,
     toolCall: AgentToolCall,
@@ -313,13 +338,17 @@ class AgentOrchestrator(
   }
 
   fun abort() {
-    val wasRunning = activeJob?.isActive == true || pendingDeferred != null
+    val wasRunning =
+      activeJob?.isActive == true || pendingDeferred != null || pendingConnectorDeferred != null
     abortInternal(emitAbortedState = wasRunning)
   }
 
   private fun abortInternal(emitAbortedState: Boolean) {
     pendingDeferred?.cancel(CancellationException("Aborted by operator"))
     pendingDeferred = null
+    pendingConnectorDeferred?.cancel(CancellationException("Aborted by operator"))
+    pendingConnectorDeferred = null
+    pendingConnectorRequestId = null
     pendingToolId = null
     activeJob?.cancel()
     activeJob = null
@@ -1275,6 +1304,15 @@ class AgentOrchestrator(
   ): ToolExecutionResult {
     val msgId = nextId("hitl")
 
+    // Security invariant: External MCP_SERVER and PLUGIN connectors NEVER bypass consent via
+    // global AUTO_ALLOW / session auto-allow; they go through PermissionGateManager explicitly.
+    if (initialToolCall is AgentToolCall.Extension &&
+      !initialToolCall.connectorId.isNullOrBlank() &&
+      initialToolCall.connectorType in setOf(ConnectorType.MCP_SERVER, ConnectorType.PLUGIN)
+    ) {
+      return awaitAndRunConnectorTool(projectId, initialToolCall, msgId)
+    }
+
     if (_alwaysAllowGlobal.value || _autoAllowSession.value) {
       val autoReason = if (_alwaysAllowGlobal.value) "Always allow" else "Session auto-allow"
       val approvedCall = initialToolCall.withApprovalStatus(ApprovalStatus.APPROVED)
@@ -1432,6 +1470,119 @@ class AgentOrchestrator(
         result
       }
     }
+  }
+
+  private suspend fun awaitAndRunConnectorTool(
+    projectId: String,
+    call: AgentToolCall.Extension,
+    msgId: String,
+  ): ToolExecutionResult {
+    val connectorId = requireNotNull(call.connectorId)
+    val connectorName = call.connectorName?.takeIf { it.isNotBlank() } ?: connectorId
+    val connectorType = call.connectorType ?: ConnectorType.MCP_SERVER
+
+    val needsConsent =
+      permissionGateManager.requiresConsent(
+        connectorId = connectorId,
+        connectorType = connectorType,
+        sessionId = currentSessionId,
+        workspaceId = projectId,
+      )
+
+    if (!needsConsent) {
+      val approvedCall = call.withApprovalStatus(ApprovalStatus.APPROVED)
+      appendMessage(
+        AgentMessage(
+          id = msgId,
+          isAgent = true,
+          timestamp = "AUTO",
+          body = "Trusted connector '$connectorName' auto-approved '${approvedCall.toolName}'.",
+          toolCalls = listOf(approvedCall),
+        )
+      )
+      _loopState.value =
+        AgentLoopState.ExecutingTool(approvedCall.toolName, approvedCall.schemaPayloadJson)
+      pauseCheckpoint()
+      val result = dispatchToolCallTimed(projectId, approvedCall)
+      attachToolResult(msgId, approvedCall, result)
+      return result
+    }
+
+    val requestId = nextId("conn_req")
+    val consentRequest =
+      ConnectorApprovalRequest(
+        requestId = requestId,
+        toolCallId = call.id,
+        connectorId = connectorId,
+        connectorName = connectorName,
+        connectorType = connectorType,
+        toolName = call.toolName,
+        targetSummary = call.schemaPayloadJson,
+        argumentsJson = call.argumentsJson,
+        declaredPermissions = call.connectorPermissions,
+      )
+
+    appendMessage(
+      AgentMessage(
+        id = msgId,
+        isAgent = true,
+        timestamp = "CONNECTOR_CONSENT",
+        body = "$connectorName requests permission to execute external tool '${call.toolName}'.",
+        toolCalls = listOf(call),
+        connectorApprovalRequest = consentRequest,
+      )
+    )
+
+    val deferred = CompletableDeferred<ConnectorApprovalScope>()
+    pendingConnectorDeferred = deferred
+    pendingConnectorRequestId = requestId
+    pendingToolId = call.id
+    _loopState.value = AgentLoopState.AwaitingConnectorApproval(request = consentRequest, toolCall = call)
+
+    val decisionScope =
+      try {
+        deferred.await()
+      } finally {
+        pendingConnectorDeferred = null
+        pendingConnectorRequestId = null
+        pendingToolId = null
+      }
+
+    currentCoroutineContext().ensureActive()
+
+    permissionGateManager.recordDecision(
+      connectorId = connectorId,
+      sessionId = currentSessionId,
+      workspaceId = projectId,
+      scope = decisionScope,
+    )
+    updateConnectorApprovalDecision(msgId, consentRequest.copy(decision = decisionScope))
+
+    if (decisionScope == ConnectorApprovalScope.DENY) {
+      val rejectedCall = call.withApprovalStatus(ApprovalStatus.REJECTED)
+      updateToolCallInMessages(rejectedCall)
+      val refusalJson =
+        """{"tool":"${JsonUtils.escape(call.toolName)}","connector_id":"${JsonUtils.escape(connectorId)}","status":"denied_by_user","error":"User explicitly denied connector permission for '${JsonUtils.escape(connectorName)}' (${JsonUtils.escape(call.toolName)}). Respect this decision and do not retry without user consent."}"""
+      val result =
+        ToolExecutionResult(
+          toolCallId = rejectedCall.id,
+          toolName = rejectedCall.toolName,
+          success = false,
+          jsonPayload = refusalJson,
+          summary = "Denied external connector '$connectorName' (${call.toolName}).",
+        )
+      attachToolResult(msgId, rejectedCall, result)
+      return result
+    }
+
+    val approvedCall = call.withApprovalStatus(ApprovalStatus.APPROVED)
+    updateToolCallInMessages(approvedCall)
+    _loopState.value =
+      AgentLoopState.ExecutingTool(approvedCall.toolName, approvedCall.schemaPayloadJson)
+    pauseCheckpoint()
+    val result = dispatchToolCallTimed(projectId, approvedCall)
+    attachToolResult(msgId, approvedCall, result)
+    return result
   }
 
   private suspend fun dispatchToolCallTimed(
@@ -1781,20 +1932,57 @@ class AgentOrchestrator(
   private fun isBlockedResult(result: ToolExecutionResult): Boolean =
     runCatching {
       JSONObject(result.jsonPayload).optString("status") in
-        setOf("blocked", "blocked_in_plan_mode", "rejected_by_operator")
+        setOf("blocked", "blocked_in_plan_mode", "rejected_by_operator", "denied_by_user")
     }.getOrDefault(false)
+
+  private fun updateConnectorApprovalDecision(
+    messageId: String,
+    updatedRequest: ConnectorApprovalRequest,
+  ) {
+    _messages.update { current ->
+      current.map { msg ->
+        if (msg.id == messageId) msg.copy(connectorApprovalRequest = updatedRequest) else msg
+      }
+    }
+  }
+
+  private fun extractQuickSetupPrompt(jsonPayload: String): QuickSetupConnectorPrompt? {
+    val repo = connectorRepository ?: return null
+    val obj = runCatching { JSONObject(jsonPayload) }.getOrNull() ?: return null
+    val connectorId = obj.optString("quick_setup_connector_id").trim()
+    if (connectorId.isEmpty()) return null
+    val connector = repo.connectors.value.firstOrNull { it.id == connectorId } ?: return null
+    if (connector.isInstalled && connector.connectionStatus == ConnectionStatus.CONNECTED) return null
+    val reason =
+      when {
+        !connector.isInstalled -> "${connector.name} is not installed yet."
+        connector.missingRequiredEnvKeys.isNotEmpty() ->
+          "Missing credentials: ${connector.missingRequiredEnvKeys.joinToString(", ")}"
+        else -> "${connector.name} needs setup (${connector.connectionStatus.label})."
+      }
+    return QuickSetupConnectorPrompt(
+      connectorId = connector.id,
+      name = connector.name,
+      type = connector.type,
+      description = reason,
+      status = connector.connectionStatus,
+      requiredEnvKeys = connector.requiredEnvKeys,
+    )
+  }
 
   private fun attachToolResult(
     messageId: String,
     updatedCall: AgentToolCall,
     result: ToolExecutionResult,
   ) {
+    val quickSetupPrompt = extractQuickSetupPrompt(result.jsonPayload)
     _messages.update { current ->
       current.map { msg ->
         if (msg.id == messageId) {
           msg.copy(
             toolCalls = listOf(updatedCall),
             toolResults = msg.toolResults + result,
+            quickSetupPrompt = quickSetupPrompt ?: msg.quickSetupPrompt,
           )
         } else {
           msg

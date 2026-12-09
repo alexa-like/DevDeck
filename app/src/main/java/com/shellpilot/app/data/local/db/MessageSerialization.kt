@@ -61,6 +61,8 @@ internal object MessageSerialization {
           latencyMs = message.latencyMs,
           executionPlan = message.executionPlan,
           webSources = message.webSources,
+          connectorApprovalRequest = message.connectorApprovalRequest,
+          quickSetupPrompt = message.quickSetupPrompt,
         ),
     )
 
@@ -79,6 +81,8 @@ internal object MessageSerialization {
       latencyMs = meta.latencyMs,
       executionPlan = meta.executionPlan,
       webSources = meta.webSources,
+      connectorApprovalRequest = meta.connectorApprovalRequest,
+      quickSetupPrompt = meta.quickSetupPrompt,
     )
   }
 
@@ -144,6 +148,9 @@ internal object MessageSerialization {
             is AgentToolCall.Extension -> {
               put("argumentsJson", clampForDb(call.argumentsJson, MAX_TOOL_ARGS_CHARS))
               put("riskLevel", call.riskLevel.name)
+              if (call.connectorId != null) put("connectorId", call.connectorId)
+              if (call.connectorName != null) put("connectorName", call.connectorName)
+              if (call.connectorType != null) put("connectorType", call.connectorType.name)
             }
             is AgentToolCall.QueryMarketSnapshot -> {
               put("symbols", JSONArray(call.symbols))
@@ -330,6 +337,12 @@ internal object MessageSerialization {
               val risk =
                 ToolRiskLevel.entries.firstOrNull { it.name == obj.optString("riskLevel") }
                   ?: ToolRiskLevel.DESTRUCTIVE
+              val connId = obj.optString("connectorId", "").ifBlank { null }
+              val connName = obj.optString("connectorName", "").ifBlank { null }
+              val connType =
+                obj.optString("connectorType", "").takeIf { it.isNotBlank() }?.let { rawType ->
+                  com.shellpilot.app.domain.model.ConnectorType.entries.firstOrNull { it.name == rawType }
+                }
               add(
                 AgentToolCall.Extension(
                   id = id,
@@ -337,6 +350,9 @@ internal object MessageSerialization {
                   argumentsJson = obj.optString("argumentsJson", "{}"),
                   riskLevel = risk,
                   approvalStatus = status,
+                  connectorId = connId,
+                  connectorName = connName,
+                  connectorType = connType,
                 )
               )
             }
@@ -353,6 +369,8 @@ internal object MessageSerialization {
     val latencyMs: Long? = null,
     val executionPlan: ExecutionPlan? = null,
     val webSources: List<WebSearchResult> = emptyList(),
+    val connectorApprovalRequest: com.shellpilot.app.domain.model.ConnectorApprovalRequest? = null,
+    val quickSetupPrompt: com.shellpilot.app.domain.model.QuickSetupConnectorPrompt? = null,
   )
 
   private const val META_SENTINEL_ID = "__agent_meta__"
@@ -365,6 +383,8 @@ internal object MessageSerialization {
     latencyMs: Long? = null,
     executionPlan: ExecutionPlan? = null,
     webSources: List<WebSearchResult> = emptyList(),
+    connectorApprovalRequest: com.shellpilot.app.domain.model.ConnectorApprovalRequest? = null,
+    quickSetupPrompt: com.shellpilot.app.domain.model.QuickSetupConnectorPrompt? = null,
   ): String {
     val hasMeta =
       !reasoning.isNullOrBlank() ||
@@ -372,7 +392,9 @@ internal object MessageSerialization {
         contextPercent != null ||
         latencyMs != null ||
         executionPlan != null ||
-        webSources.isNotEmpty()
+        webSources.isNotEmpty() ||
+        connectorApprovalRequest != null ||
+        quickSetupPrompt != null
     if (results.isEmpty() && !hasMeta) return "[]"
     val array = JSONArray()
     for (res in results) {
@@ -397,7 +419,7 @@ internal object MessageSerialization {
           if (contextPercent != null) put("contextPercent", contextPercent)
           if (latencyMs != null) put("latencyMs", latencyMs)
           executionPlan?.let { put("executionPlan", serializeExecutionPlan(it)) }
-          if (webSources.isNotEmpty()) {
+            if (webSources.isNotEmpty()) {
             put(
               "webSources",
               JSONArray().apply {
@@ -410,6 +432,65 @@ internal object MessageSerialization {
                   )
                 }
               },
+            )
+          }
+          connectorApprovalRequest?.let { req ->
+            put(
+              "connectorApprovalRequest",
+              JSONObject()
+                .put("requestId", req.requestId)
+                .put("toolCallId", req.toolCallId)
+                .put("connectorId", req.connectorId)
+                .put("connectorName", req.connectorName)
+                .put("connectorType", req.connectorType.name)
+                .put("toolName", req.toolName)
+                .put("targetSummary", req.targetSummary)
+                .put("argumentsJson", clampForDb(req.argumentsJson, MAX_TOOL_ARGS_CHARS))
+                .apply {
+                  req.decision?.let { put("decision", it.name) }
+                  if (req.declaredPermissions.isNotEmpty()) {
+                    put(
+                      "declaredPermissions",
+                      JSONArray().apply {
+                        req.declaredPermissions.forEach { perm ->
+                          put(
+                            JSONObject()
+                              .put("permissionId", perm.permissionId)
+                              .put("label", perm.label)
+                              .put("riskLevel", perm.riskLevel.name)
+                              .put("granted", perm.granted)
+                          )
+                        }
+                      },
+                    )
+                  }
+                },
+            )
+          }
+          quickSetupPrompt?.let { prompt ->
+            put(
+              "quickSetupPrompt",
+              JSONObject()
+                .put("connectorId", prompt.connectorId)
+                .put("name", prompt.name)
+                .put("type", prompt.type.name)
+                .put("description", prompt.description)
+                .put("status", prompt.status.name)
+                .put(
+                  "requiredEnvKeys",
+                  JSONArray().apply {
+                    prompt.requiredEnvKeys.forEach { env ->
+                      put(
+                        JSONObject()
+                          .put("key", env.key)
+                          .put("label", env.label)
+                          .put("isSecret", env.isSecret)
+                          .put("required", env.required)
+                          .put("placeholder", env.placeholder)
+                      )
+                    }
+                  },
+                ),
             )
           }
         }
@@ -444,6 +525,10 @@ internal object MessageSerialization {
                   }
                 }
               }.orEmpty(),
+            connectorApprovalRequest =
+              obj.optJSONObject("connectorApprovalRequest")?.let(::deserializeConnectorApprovalRequest),
+            quickSetupPrompt =
+              obj.optJSONObject("quickSetupPrompt")?.let(::deserializeQuickSetupPrompt),
           )
         }
       }
@@ -521,6 +606,82 @@ internal object MessageSerialization {
         ExecutionPlanStatus.entries.firstOrNull { it.name == obj.optString("status") }
           ?: ExecutionPlanStatus.ACTIVE,
       updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis()),
+    )
+  }
+
+  private fun deserializeConnectorApprovalRequest(
+    obj: JSONObject,
+  ): com.shellpilot.app.domain.model.ConnectorApprovalRequest? {
+    val requestId = obj.optString("requestId").takeIf { it.isNotBlank() } ?: return null
+    val connType =
+      com.shellpilot.app.domain.model.ConnectorType.entries.firstOrNull {
+        it.name == obj.optString("connectorType")
+      } ?: com.shellpilot.app.domain.model.ConnectorType.MCP_SERVER
+    val decision =
+      obj.optString("decision").takeIf { it.isNotBlank() }?.let { raw ->
+        com.shellpilot.app.domain.model.ConnectorApprovalScope.entries.firstOrNull { it.name == raw }
+      }
+    val permsArray = obj.optJSONArray("declaredPermissions") ?: JSONArray()
+    val perms =
+      (0 until permsArray.length()).mapNotNull { idx ->
+        permsArray.optJSONObject(idx)?.let { p ->
+          com.shellpilot.app.domain.model.ConnectorPermission(
+            permissionId = p.optString("permissionId"),
+            label = p.optString("label"),
+            riskLevel =
+              com.shellpilot.app.domain.model.RiskLevel.entries.firstOrNull {
+                it.name == p.optString("riskLevel")
+              } ?: com.shellpilot.app.domain.model.RiskLevel.WRITE,
+            granted = p.optBoolean("granted", false),
+          )
+        }
+      }
+    return com.shellpilot.app.domain.model.ConnectorApprovalRequest(
+      requestId = requestId,
+      toolCallId = obj.optString("toolCallId"),
+      connectorId = obj.optString("connectorId"),
+      connectorName = obj.optString("connectorName"),
+      connectorType = connType,
+      toolName = obj.optString("toolName"),
+      targetSummary = obj.optString("targetSummary"),
+      argumentsJson = obj.optString("argumentsJson", "{}"),
+      declaredPermissions = perms,
+      decision = decision,
+    )
+  }
+
+  private fun deserializeQuickSetupPrompt(
+    obj: JSONObject,
+  ): com.shellpilot.app.domain.model.QuickSetupConnectorPrompt? {
+    val connectorId = obj.optString("connectorId").takeIf { it.isNotBlank() } ?: return null
+    val type =
+      com.shellpilot.app.domain.model.ConnectorType.entries.firstOrNull {
+        it.name == obj.optString("type")
+      } ?: com.shellpilot.app.domain.model.ConnectorType.MCP_SERVER
+    val status =
+      com.shellpilot.app.domain.model.ConnectionStatus.entries.firstOrNull {
+        it.name == obj.optString("status")
+      } ?: com.shellpilot.app.domain.model.ConnectionStatus.NOT_INSTALLED
+    val envArr = obj.optJSONArray("requiredEnvKeys") ?: JSONArray()
+    val envKeys =
+      (0 until envArr.length()).mapNotNull { idx ->
+        envArr.optJSONObject(idx)?.let { env ->
+          com.shellpilot.app.domain.model.ConnectorEnvRequirement(
+            key = env.optString("key"),
+            label = env.optString("label"),
+            isSecret = env.optBoolean("isSecret", true),
+            required = env.optBoolean("required", true),
+            placeholder = env.optString("placeholder"),
+          )
+        }
+      }
+    return com.shellpilot.app.domain.model.QuickSetupConnectorPrompt(
+      connectorId = connectorId,
+      name = obj.optString("name"),
+      type = type,
+      description = obj.optString("description"),
+      status = status,
+      requiredEnvKeys = envKeys,
     )
   }
 }

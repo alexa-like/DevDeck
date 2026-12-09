@@ -476,7 +476,7 @@ internal fun ConnectorsSettingsDetailPane(
 }
 
 @Composable
-private fun ExternalConnectorCard(
+internal fun ExternalConnectorCard(
   state: ExternalConnectorState,
   isKeyActionLocked: Boolean,
   onRequestBiometricUnlock: (() -> Unit) -> Unit,

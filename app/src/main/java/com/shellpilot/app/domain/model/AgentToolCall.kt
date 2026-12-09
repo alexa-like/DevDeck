@@ -242,14 +242,24 @@ sealed interface AgentToolCall {
     override val approvalStatus: ApprovalStatus =
       if (riskLevel == ToolRiskLevel.READ_ONLY) ApprovalStatus.AUTO_PERMITTED
       else ApprovalStatus.PENDING_APPROVAL,
+    val connectorId: String? = null,
+    val connectorName: String? = null,
+    val connectorType: ConnectorType? = null,
+    val connectorPermissions: List<ConnectorPermission> = emptyList(),
   ) : AgentToolCall {
-    override val requiresHitlApproval: Boolean = riskLevel != ToolRiskLevel.READ_ONLY
+    override val requiresHitlApproval: Boolean =
+      riskLevel != ToolRiskLevel.READ_ONLY ||
+        (connectorId != null &&
+          connectorType in setOf(ConnectorType.MCP_SERVER, ConnectorType.PLUGIN))
     override val schemaPayloadJson: String
       get() =
         runCatching {
           JSONObject()
             .put("tool", toolName)
             .put("args", JSONObject(argumentsJson))
+            .apply {
+              if (!connectorId.isNullOrBlank()) put("connectorId", connectorId)
+            }
             .toString()
         }.getOrElse {
           JSONObject().put("tool", toolName).put("args", JSONObject()).toString()

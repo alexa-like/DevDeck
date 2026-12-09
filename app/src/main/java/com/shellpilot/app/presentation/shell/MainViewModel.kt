@@ -7,10 +7,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.shellpilot.app.data.auth.GitHubAuthManager
 import com.shellpilot.app.data.auth.OpenRouterOAuthPkce
+import com.shellpilot.app.data.connector.ConnectorRepository
 import com.shellpilot.app.data.git.ExternalConnectorClient
 import com.shellpilot.app.data.web.BraveWebSearchClient
 import com.shellpilot.app.data.web.KeylessWebSearchClient
 import com.shellpilot.app.domain.agent.AgentToolRegistry
+import com.shellpilot.app.domain.agent.ConnectorToolPlugins
+import com.shellpilot.app.domain.agent.PermissionGateManager
 import com.shellpilot.app.data.git.GitHubRepositoryClient
 import com.shellpilot.app.data.llm.LiveAgentLlmClient
 import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
@@ -81,6 +84,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.launchIn
@@ -117,6 +121,10 @@ class MainViewModel(
     ),
   private val appUpdateClient: AppUpdateClient = AppUpdateClient(application),
   val browserControllerService: BrowserControllerService = BrowserControllerService(application),
+  private val connectorRepository: ConnectorRepository =
+    ConnectorRepository(application, keyVaultRepository),
+  private val permissionGateManager: PermissionGateManager =
+    PermissionGateManager(connectorRepository),
 ) : AndroidViewModel(application) {
 
   private val openRouterOAuthPkce = OpenRouterOAuthPkce()
@@ -146,6 +154,8 @@ class MainViewModel(
     val gitAuthManager = GitHubAuthManager(keyVault, gitClient)
     val sandboxProviderClient = SandboxProviderClient(keyVault)
     val externalConnectorClient = ExternalConnectorClient(keyVault)
+    val connectorRepository = ConnectorRepository(application, keyVault)
+    val permissionGateManager = PermissionGateManager(connectorRepository)
     val sandboxTransport: SandboxTransport =
       SandboxTerminalClient(
         fileRepository = fileRepository,
@@ -155,13 +165,19 @@ class MainViewModel(
     val marketStreamSource: MarketStreamSource = MarketStreamEngine()
     val browserControllerService = BrowserControllerService(application)
     val agentToolRegistry =
-      AgentToolRegistry(BrowserToolPlugins.createAll(browserControllerService))
+      AgentToolRegistry(
+        plugins =
+          BrowserToolPlugins.createAll(browserControllerService) +
+            ConnectorToolPlugins.createAll(connectorRepository),
+        connectorRepository = connectorRepository,
+      )
     val llmClient: AgentLlmClient =
       LiveAgentLlmClient(
         keyVault = keyVault,
         fileRepository = fileRepository,
         toolRegistry = agentToolRegistry,
         sandboxTransport = sandboxTransport,
+        connectorRepository = connectorRepository,
       )
     val keylessWebSearchClient = KeylessWebSearchClient()
     val workspaceRepository = PersistentWorkspaceRepository(workspaceDao, fileRepository)
@@ -208,6 +224,8 @@ class MainViewModel(
           livePreviewManager.onWorkspaceFilesChangedAsync(project, paths)
         },
         browserPort = browserControllerService,
+        permissionGateManager = permissionGateManager,
+        connectorRepository = connectorRepository,
       ).also { orchestratorRef.set(it) }
   }
 
@@ -227,6 +245,8 @@ class MainViewModel(
     externalConnectorClient = deps.externalConnectorClient,
     livePreviewManager = deps.livePreviewManager,
     browserControllerService = deps.browserControllerService,
+    connectorRepository = deps.connectorRepository,
+    permissionGateManager = deps.permissionGateManager,
   )
 
   private val initialProjects = workspaceRepository.getAvailableProjects()
@@ -606,8 +626,23 @@ class MainViewModel(
 
     keyVaultRepository
       .observeIsVaultUnlocked()
-      .onEach { unlocked -> _uiState.update { it.copy(isVaultUnlocked = unlocked) } }
+      .onEach { unlocked ->
+        _uiState.update { it.copy(isVaultUnlocked = unlocked) }
+        connectorRepository.hydrateInitialState()
+      }
       .launchIn(viewModelScope)
+
+    connectorRepository.connectors
+      .onEach { items -> _uiState.update { it.copy(connectors = items) } }
+      .launchIn(viewModelScope)
+
+    combine(activeProjectIdFlow, connectorRepository.workspaceAlwaysAllow) { projectId, trustMap ->
+      trustMap[projectId].orEmpty()
+    }.onEach { trustedIds ->
+      _uiState.update { it.copy(workspaceAlwaysAllowConnectors = trustedIds) }
+    }.launchIn(viewModelScope)
+
+    viewModelScope.launch { connectorRepository.hydrateInitialState() }
 
     keyVaultRepository
       .observeProviderConfigs()
@@ -647,6 +682,7 @@ class MainViewModel(
         if (authState is GitHubAuthState.Connected && _uiState.value.gitHubRepos.isEmpty()) {
           refreshGitHubReposInternal()
         }
+        viewModelScope.launch { connectorRepository.hydrateInitialState() }
       }
       .launchIn(viewModelScope)
 
@@ -3296,6 +3332,351 @@ class MainViewModel(
           state.copy(notes = remaining, selectedNoteId = nextSelection)
         }
         viewModelScope.launch { workspaceRepository.deleteNote(event.noteId) }
+      }
+
+      is MainUiEvent.InstallConnector -> {
+        _uiState.update {
+          it.copy(
+            connectorTestingIds = it.connectorTestingIds + event.connectorId,
+            connectorStatusMessage = "Installing connector...",
+            connectorStatusSuccess = null,
+          )
+        }
+        viewModelScope.launch {
+          connectorRepository.installConnector(event.connectorId)
+            .onSuccess { item ->
+              _uiState.update {
+                it.copy(
+                  connectorTestingIds = it.connectorTestingIds - event.connectorId,
+                  connectorStatusMessage = "Installed ${item.name} (${item.connectionStatus.label}).",
+                  connectorStatusSuccess = true,
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  connectorTestingIds = it.connectorTestingIds - event.connectorId,
+                  connectorStatusMessage = err.message ?: "Failed to install connector.",
+                  connectorStatusSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.UninstallConnector -> {
+        viewModelScope.launch {
+          connectorRepository.uninstallConnector(event.connectorId)
+            .onSuccess {
+              _uiState.update { state ->
+                state.copy(
+                  selectedConnectorDetailId =
+                    if (state.selectedConnectorDetailId == event.connectorId) null
+                    else state.selectedConnectorDetailId,
+                  connectorStatusMessage = "Connector uninstalled.",
+                  connectorStatusSuccess = true,
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  connectorStatusMessage = err.message ?: "Failed to uninstall connector.",
+                  connectorStatusSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.ToggleConnectorEnabled -> {
+        viewModelScope.launch {
+          connectorRepository.setConnectorEnabled(event.connectorId, event.enabled)
+            .onSuccess { item ->
+              _uiState.update {
+                it.copy(
+                  connectorStatusMessage =
+                    "${item.name} ${if (item.isEnabled) "enabled" else "disabled"}.",
+                  connectorStatusSuccess = true,
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  connectorStatusMessage = err.message ?: "Could not update connector state.",
+                  connectorStatusSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.TestConnectorConnection -> {
+        _uiState.update {
+          it.copy(
+            connectorTestingIds = it.connectorTestingIds + event.connectorId,
+            connectorStatusMessage = "Testing connector health...",
+            connectorStatusSuccess = null,
+          )
+        }
+        viewModelScope.launch {
+          connectorRepository.testConnection(event.connectorId)
+            .onSuccess { report ->
+              _uiState.update {
+                it.copy(
+                  connectorTestingIds = it.connectorTestingIds - event.connectorId,
+                  connectorStatusMessage = "${report.name}: ${report.detail}",
+                  connectorStatusSuccess = report.status == com.shellpilot.app.domain.model.ConnectionStatus.CONNECTED,
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  connectorTestingIds = it.connectorTestingIds - event.connectorId,
+                  connectorStatusMessage = err.message ?: "Connection check failed.",
+                  connectorStatusSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.SetConnectorPermission -> {
+        viewModelScope.launch {
+          connectorRepository.setPermissionGranted(
+            connectorId = event.connectorId,
+            permissionId = event.permissionId,
+            granted = event.granted,
+          )
+        }
+      }
+
+      is MainUiEvent.SaveConnectorEnvVars -> {
+        if (rejectLockedKeyAction()) return
+        viewModelScope.launch {
+          connectorRepository.updateEnvVars(event.connectorId, event.envVars)
+            .onSuccess { item ->
+              _uiState.update {
+                it.copy(
+                  connectorStatusMessage = "Saved credentials for ${item.name}.",
+                  connectorStatusSuccess = true,
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  connectorStatusMessage = err.message ?: "Failed to store connector credentials.",
+                  connectorStatusSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.SetConnectorWorkspaceAlwaysAllow -> {
+        val projectId = _uiState.value.activeProject.id
+        viewModelScope.launch {
+          permissionGateManager.setWorkspaceTrusted(
+            workspaceId = projectId,
+            connectorId = event.connectorId,
+            allowed = event.allowed,
+          )
+        }
+      }
+
+      is MainUiEvent.OpenConnectorDetail -> {
+        _uiState.update { it.copy(selectedConnectorDetailId = event.connectorId) }
+      }
+
+      is MainUiEvent.SetAddCustomConnectorOpen -> {
+        _uiState.update {
+          it.copy(
+            isAddCustomConnectorOpen = event.open,
+            discoveredMcpPreviewTools = if (!event.open) emptyList() else it.discoveredMcpPreviewTools,
+            mcpDiscoveryStatus = if (!event.open) null else it.mcpDiscoveryStatus,
+          )
+        }
+      }
+
+      is MainUiEvent.InstallCustomSkill -> {
+        viewModelScope.launch {
+          connectorRepository.installCustomSkill(
+            name = event.name,
+            description = event.description,
+            category = event.category,
+            markdownContent = event.markdownContent,
+            sourceUrl = event.sourceUrl,
+          ).onSuccess { item ->
+            _uiState.update {
+              it.copy(
+                isAddCustomConnectorOpen = false,
+                connectorStatusMessage = "Added custom skill '${item.name}'.",
+                connectorStatusSuccess = true,
+              )
+            }
+          }.onFailure { err ->
+            _uiState.update {
+              it.copy(
+                connectorStatusMessage = err.message ?: "Failed to add custom skill.",
+                connectorStatusSuccess = false,
+              )
+            }
+          }
+        }
+      }
+
+      is MainUiEvent.DiscoverCustomMcpTools -> {
+        if (event.envVars.values.any { it.isNotBlank() } && rejectLockedKeyAction()) return
+        _uiState.update {
+          it.copy(
+            isDiscoveringMcpTools = true,
+            mcpDiscoveryStatus = "Running MCP initialize + tools/list...",
+            discoveredMcpPreviewTools = emptyList(),
+          )
+        }
+        viewModelScope.launch {
+          connectorRepository.discoverMcpToolsPreview(
+            transport = event.transport,
+            url = event.url,
+            command = event.command,
+            args = event.args,
+            envVars = event.envVars,
+          ).onSuccess { res ->
+            _uiState.update {
+              it.copy(
+                isDiscoveringMcpTools = false,
+                discoveredMcpPreviewTools = res.tools,
+                mcpDiscoveryStatus = "Connected to ${res.serverName} — discovered ${res.tools.size} tool(s).",
+              )
+            }
+          }.onFailure { err ->
+            _uiState.update {
+              it.copy(
+                isDiscoveringMcpTools = false,
+                mcpDiscoveryStatus = "Discovery failed: ${err.message ?: "Could not reach MCP server"}",
+              )
+            }
+          }
+        }
+      }
+
+      is MainUiEvent.ClearMcpDiscoveryPreview -> {
+        _uiState.update {
+          it.copy(
+            discoveredMcpPreviewTools = emptyList(),
+            mcpDiscoveryStatus = null,
+          )
+        }
+      }
+
+      is MainUiEvent.InstallCustomMcpServer -> {
+        if (event.envVars.values.any { it.isNotBlank() } && rejectLockedKeyAction()) return
+        viewModelScope.launch {
+          connectorRepository.installCustomMcpServer(
+            name = event.name,
+            description = event.description,
+            transport = event.transport,
+            url = event.url,
+            command = event.command,
+            args = event.args,
+            envVars = event.envVars,
+            discoveredTools = event.discoveredTools,
+          ).onSuccess { item ->
+            _uiState.update {
+              it.copy(
+                isAddCustomConnectorOpen = false,
+                discoveredMcpPreviewTools = emptyList(),
+                mcpDiscoveryStatus = null,
+                connectorStatusMessage =
+                  "Added MCP server '${item.name}' (${item.effectiveTools.size} tool(s)).",
+                connectorStatusSuccess = true,
+              )
+            }
+          }.onFailure { err ->
+            _uiState.update {
+              it.copy(
+                connectorStatusMessage = err.message ?: "Failed to add MCP server.",
+                connectorStatusSuccess = false,
+              )
+            }
+          }
+        }
+      }
+
+      is MainUiEvent.InstallCustomPlugin -> {
+        viewModelScope.launch {
+          connectorRepository.installCustomPlugin(
+            manifestJson = event.manifestJson,
+            skillMarkdownOverride = event.skillMarkdownOverride,
+          ).onSuccess { item ->
+            _uiState.update {
+              it.copy(
+                isAddCustomConnectorOpen = false,
+                connectorStatusMessage = "Added custom plugin '${item.name}'.",
+                connectorStatusSuccess = true,
+              )
+            }
+          }.onFailure { err ->
+            _uiState.update {
+              it.copy(
+                connectorStatusMessage = err.message ?: "Failed to import plugin manifest.",
+                connectorStatusSuccess = false,
+              )
+            }
+          }
+        }
+      }
+
+      is MainUiEvent.SubmitConnectorApproval -> {
+        orchestrator.submitConnectorApproval(
+          requestId = event.requestId,
+          toolCallId = event.toolCallId,
+          scope = event.scope,
+        )
+      }
+
+      is MainUiEvent.QuickSetupInstallConnector -> {
+        viewModelScope.launch {
+          connectorRepository.installConnector(event.connectorId)
+            .onSuccess { item ->
+              _uiState.update {
+                it.copy(
+                  connectorStatusMessage = "Installed ${item.name}.",
+                  connectorStatusSuccess = true,
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  connectorStatusMessage = err.message ?: "Failed to install connector.",
+                  connectorStatusSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.QuickSetupSaveConnectorEnv -> {
+        if (rejectLockedKeyAction()) return
+        viewModelScope.launch {
+          connectorRepository.updateEnvVars(event.connectorId, event.envVars)
+            .onSuccess {
+              connectorRepository.testConnection(event.connectorId)
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  connectorStatusMessage = err.message ?: "Failed to save connector token.",
+                  connectorStatusSuccess = false,
+                )
+              }
+            }
+        }
       }
     }
   }

@@ -1,8 +1,12 @@
 package com.shellpilot.app.domain.agent
 
+import com.shellpilot.app.data.connector.ConnectorRepository
 import com.shellpilot.app.domain.model.AgentMode
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
+import com.shellpilot.app.domain.model.ConnectorItem
+import com.shellpilot.app.domain.model.ConnectorToolSchema
+import com.shellpilot.app.domain.model.RiskLevel
 import com.shellpilot.app.domain.model.ToolExecutionResult
 import com.shellpilot.app.domain.model.ToolRiskLevel
 import kotlinx.coroutines.CancellationException
@@ -24,6 +28,7 @@ data class AgentToolDefinition(
   val availableInPlanMode: Boolean = false,
   val propertySpecs: Map<String, ToolPropertySchema> =
     properties.mapValues { (_, type) -> ToolPropertySchema(type = type) },
+  val allowAdditionalProperties: Boolean = false,
 ) {
   constructor(
     name: String,
@@ -32,6 +37,7 @@ data class AgentToolDefinition(
     required: List<String>,
     riskLevel: ToolRiskLevel,
     availableInPlanMode: Boolean = false,
+    allowAdditionalProperties: Boolean = false,
   ) : this(
     name = name,
     description = description,
@@ -40,6 +46,7 @@ data class AgentToolDefinition(
     riskLevel = riskLevel,
     availableInPlanMode = availableInPlanMode,
     propertySpecs = propertySpecs,
+    allowAdditionalProperties = allowAdditionalProperties,
   )
 
   fun toJsonSchemaObject(uppercaseTypes: Boolean = false): JSONObject {
@@ -62,7 +69,9 @@ data class AgentToolDefinition(
       put("type", if (uppercaseTypes) "OBJECT" else "object")
       put("properties", propertySchemas)
       if (required.isNotEmpty()) put("required", JSONArray(required))
-      put("additionalProperties", false)
+      if (!allowAdditionalProperties) {
+        put("additionalProperties", false)
+      }
     }
   }
 }
@@ -75,9 +84,12 @@ interface AgentToolPlugin {
 
 /**
  * Shared catalog for model-visible JSON schemas and optional typed tool plugins.
- * Built-in tool calls remain strongly typed; plugins use [AgentToolCall.Extension].
+ * Built-in tool calls remain strongly typed; plugins and external connectors use [AgentToolCall.Extension].
  */
-class AgentToolRegistry(plugins: Iterable<AgentToolPlugin> = emptyList()) {
+class AgentToolRegistry(
+  plugins: Iterable<AgentToolPlugin> = emptyList(),
+  private val connectorRepository: ConnectorRepository? = null,
+) {
   private val pluginByName = linkedMapOf<String, AgentToolPlugin>()
 
   init {
@@ -107,7 +119,7 @@ class AgentToolRegistry(plugins: Iterable<AgentToolPlugin> = emptyList()) {
 
   @Synchronized
   fun definitionsFor(mode: AgentMode): List<AgentToolDefinition> =
-    (builtInDefinitions + pluginByName.values.map { it.definition })
+    (builtInDefinitions + pluginByName.values.map { it.definition } + dynamicConnectorDefinitions())
       .filter {
         if (mode == AgentMode.PLAN) {
           it.name !in PLAN_EXCLUDED_MUTATING_TOOLS &&
@@ -120,35 +132,147 @@ class AgentToolRegistry(plugins: Iterable<AgentToolPlugin> = emptyList()) {
 
   @Synchronized
   fun definition(name: String): AgentToolDefinition? =
-    builtInDefinitions.firstOrNull { it.name == name } ?: pluginByName[name]?.definition
+    builtInDefinitions.firstOrNull { it.name == name }
+      ?: pluginByName[name]?.definition
+      ?: dynamicConnectorDefinitions().firstOrNull { it.name == name }
+
+  fun findConnectorToolBinding(toolName: String): Pair<ConnectorItem, ConnectorToolSchema>? =
+    connectorRepository?.findToolBinding(toolName)
 
   suspend fun execute(projectId: String, call: AgentToolCall.Extension): ToolExecutionResult {
-    val plugin =
-      synchronized(this) { pluginByName[call.toolName] }
-        ?: return failure(call, "Tool is not registered.")
-    val definition = plugin.definition
-    if (definition.riskLevel != call.riskLevel) {
-      return failure(call, "Tool risk classification changed; request a new approval.")
-    }
-    if (definition.riskLevel != ToolRiskLevel.READ_ONLY &&
-      call.approvalStatus != ApprovalStatus.APPROVED
-    ) {
-      return failure(call, "HITL_APPROVAL_REQUIRED")
-    }
-    if (definition.riskLevel == ToolRiskLevel.READ_ONLY &&
-      call.approvalStatus !in setOf(ApprovalStatus.AUTO_PERMITTED, ApprovalStatus.APPROVED)
-    ) {
-      return failure(call, "Read-only tool has an invalid approval state.")
+    val plugin = synchronized(this) { pluginByName[call.toolName] }
+    if (plugin != null) {
+      val definition = plugin.definition
+      if (definition.riskLevel != call.riskLevel) {
+        return failure(call, "Tool risk classification changed; request a new approval.")
+      }
+      if (definition.riskLevel != ToolRiskLevel.READ_ONLY &&
+        call.approvalStatus != ApprovalStatus.APPROVED
+      ) {
+        return failure(call, "HITL_APPROVAL_REQUIRED")
+      }
+      if (definition.riskLevel == ToolRiskLevel.READ_ONLY &&
+        call.approvalStatus !in setOf(ApprovalStatus.AUTO_PERMITTED, ApprovalStatus.APPROVED)
+      ) {
+        return failure(call, "Read-only tool has an invalid approval state.")
+      }
+
+      return try {
+        val arguments = validateArguments(definition, call.argumentsJson)
+        plugin.execute(projectId, arguments).copy(toolCallId = call.id, toolName = call.toolName)
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Exception) {
+        failure(call, error.message ?: "Tool execution failed.")
+      }
     }
 
+    val connectorBinding = connectorRepository?.findToolBinding(call.toolName)
+      ?: return failure(call, "Tool is not registered.")
+    val (connector, schema) = connectorBinding
+    if (call.approvalStatus != ApprovalStatus.APPROVED) {
+      return failure(call, "CONNECTOR_CONSENT_REQUIRED")
+    }
+    val definition = toAgentToolDefinition(connector, schema)
+
     return try {
-      val arguments = validateArguments(definition, call.argumentsJson)
-      plugin.execute(projectId, arguments).copy(toolCallId = call.id, toolName = call.toolName)
+      validateArguments(definition, call.argumentsJson)
+      connectorRepository
+        .executeConnectorTool(
+          connectorId = connector.id,
+          toolCallId = call.id,
+          toolName = call.toolName,
+          argumentsJson = call.argumentsJson,
+        )
+        .copy(toolCallId = call.id, toolName = call.toolName)
     } catch (error: CancellationException) {
       throw error
     } catch (error: Exception) {
-      failure(call, error.message ?: "Tool execution failed.")
+      failure(call, error.message ?: "Connector tool execution failed.")
     }
+  }
+
+  private fun dynamicConnectorDefinitions(): List<AgentToolDefinition> {
+    val repo = connectorRepository ?: return emptyList()
+    val reservedNames =
+      builtInDefinitions.mapTo(mutableSetOf()) { it.name }.apply {
+        addAll(pluginByName.keys)
+      }
+    val seenNames = mutableSetOf<String>()
+    val result = mutableListOf<AgentToolDefinition>()
+    for (connector in repo.enabledExternalConnectors()) {
+      for (tool in connector.effectiveTools) {
+        if (!TOOL_NAME_PATTERN.matches(tool.name)) continue
+        if (tool.name in reservedNames || !seenNames.add(tool.name)) continue
+        result.add(toAgentToolDefinition(connector, tool))
+      }
+    }
+    return result
+  }
+
+  private fun toAgentToolDefinition(
+    connector: ConnectorItem,
+    schema: ConnectorToolSchema,
+  ): AgentToolDefinition {
+    val schemaObj = runCatching { JSONObject(schema.inputSchemaJson) }.getOrNull() ?: JSONObject()
+    val propsObj = schemaObj.optJSONObject("properties") ?: JSONObject()
+    val parsedSpecs = linkedMapOf<String, ToolPropertySchema>()
+    val propKeys = propsObj.keys()
+    while (propKeys.hasNext()) {
+      val key = propKeys.next()
+      val propDef = propsObj.optJSONObject(key) ?: continue
+      val rawType = propDef.optString("type", "string").lowercase()
+      val cleanType = if (rawType in SUPPORTED_JSON_TYPES) rawType else "string"
+      val enumArr = propDef.optJSONArray("enum")
+      val enumVals =
+        buildList {
+          if (enumArr != null) {
+            for (i in 0 until enumArr.length()) {
+              val v = enumArr.optString(i).trim()
+              if (v.isNotEmpty()) add(v)
+            }
+          }
+        }
+      parsedSpecs[key] =
+        ToolPropertySchema(
+          type = cleanType,
+          description = propDef.optString("description", ""),
+          enumValues = enumVals,
+        )
+    }
+    val requiredArr = schemaObj.optJSONArray("required")
+    val requiredList =
+      buildList {
+        if (requiredArr != null) {
+          for (i in 0 until requiredArr.length()) {
+            val r = requiredArr.optString(i).trim()
+            if (r.isNotEmpty() && r in parsedSpecs) add(r)
+          }
+        }
+      }
+    val mappedRisk =
+      when (schema.riskLevel) {
+        RiskLevel.READ -> ToolRiskLevel.READ_ONLY
+        RiskLevel.WRITE,
+        RiskLevel.NETWORK -> ToolRiskLevel.MUTATING
+        RiskLevel.SYSTEM_EXEC -> ToolRiskLevel.DESTRUCTIVE
+      }
+    val allowAdditional = parsedSpecs.isEmpty() || schemaObj.optBoolean("additionalProperties", false)
+    val prefix = "[Connector: ${connector.name}] "
+    val desc =
+      if (schema.description.isBlank()) "${prefix}${schema.name}"
+      else if (schema.description.startsWith("[Connector:")) schema.description
+      else "$prefix${schema.description}"
+
+    return AgentToolDefinition(
+      name = schema.name,
+      description = desc,
+      propertySpecs = parsedSpecs,
+      required = requiredList,
+      riskLevel = mappedRisk,
+      availableInPlanMode = schema.riskLevel == RiskLevel.READ,
+      allowAdditionalProperties = allowAdditional,
+    )
   }
 
   private fun validateArguments(definition: AgentToolDefinition, rawJson: String): JSONObject {
@@ -156,7 +280,9 @@ class AgentToolRegistry(plugins: Iterable<AgentToolPlugin> = emptyList()) {
     val arguments = JSONObject(rawJson)
     val keys = arguments.keys().asSequence().toSet()
     require(definition.required.all(arguments::has)) { "Missing required tool argument." }
-    require(keys.all { it in definition.properties }) { "Unknown tool argument." }
+    if (!definition.allowAdditionalProperties) {
+      require(keys.all { it in definition.properties }) { "Unknown tool argument." }
+    }
     definition.properties.forEach { (name, type) ->
       if (!arguments.has(name)) return@forEach
       val value = arguments.opt(name)

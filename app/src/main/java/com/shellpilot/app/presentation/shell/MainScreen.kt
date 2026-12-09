@@ -99,6 +99,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import com.shellpilot.app.R
 import com.shellpilot.app.data.browser.BrowserControllerService
+import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
 import com.shellpilot.app.domain.model.ProjectContext
@@ -201,7 +202,9 @@ fun MainScreen(
       uiState.messages
         .flatMap { it.toolCalls }
         .firstOrNull {
-          it.requiresHitlApproval && it.approvalStatus == ApprovalStatus.PENDING_APPROVAL
+          it.requiresHitlApproval &&
+            it.approvalStatus == ApprovalStatus.PENDING_APPROVAL &&
+            (it !is AgentToolCall.Extension || it.connectorId == null)
         }
     if (firstPending != null) {
       onEvent(MainUiEvent.OpenToolApproval(firstPending))
@@ -436,6 +439,19 @@ fun MainScreen(
                         latestCheckpoint = uiState.latestCheckpoint,
                         onRollbackCheckpoint = {
                           onEvent(MainUiEvent.RollbackAgentCheckpoint)
+                        },
+                        connectors = uiState.connectors,
+                        onSubmitConnectorApproval = { requestId, toolCallId, scope ->
+                          onEvent(MainUiEvent.SubmitConnectorApproval(requestId, toolCallId, scope))
+                        },
+                        onQuickSetupInstallConnector = { connectorId ->
+                          onEvent(MainUiEvent.QuickSetupInstallConnector(connectorId))
+                        },
+                        onQuickSetupSaveConnectorEnv = { connectorId, envVars ->
+                          onEvent(MainUiEvent.QuickSetupSaveConnectorEnv(connectorId, envVars))
+                        },
+                        onOpenConnectorsSettings = {
+                          onEvent(MainUiEvent.OpenSettings(SettingsSection.CONNECTORS))
                         },
                         projectName = uiState.activeProject.name,
                         projectBranch = uiState.activeProject.branch,
