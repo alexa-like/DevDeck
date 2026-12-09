@@ -138,6 +138,10 @@ data class MainUiState(
   val prootEnvironment: ProotEnvironmentSnapshot = ProotEnvironmentSnapshot(),
   val prootSetupProgress: ProotSetupProgress = ProotSetupProgress(),
   val prootPackageUpdateState: ProotPackageUpdateState = ProotPackageUpdateState(),
+  val jarvisConfig: JarvisConfig = JarvisConfig(),
+  val jarvisState: JarvisState = JarvisState.IDLE,
+  val jarvisMessages: List<JarvisMessage> = emptyList(),
+  val isJarvisChatOpen: Boolean = false,
   val prootDiagnosticReport: ProotDiagnosticReport = ProotDiagnosticReport(),
   val isRuntimeDiagnosticOpen: Boolean = false,
   val appUpdateState: AppUpdateState = AppUpdateState(),
@@ -484,4 +488,7 @@ sealed interface MainUiEvent {
     val connectorId: String,
     val envVars: Map<String, String>,
   ) : MainUiEvent
+  data class UpdateJarvisConfig(val config: JarvisConfig) : MainUiEvent
+  data class SendJarvisQuery(val query: String) : MainUiEvent
+  data class SetJarvisChatOpen(val isOpen: Boolean) : MainUiEvent
 }

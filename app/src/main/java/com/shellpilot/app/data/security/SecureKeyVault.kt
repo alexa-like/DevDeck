@@ -58,6 +58,19 @@ class SecureKeyVault(
   private val prefs: SharedPreferences =
     preferencesOverride ?: createEncryptedPrefs(appContext)
 
+  override val clientInstanceId: String by lazy {
+    synchronized(this) {
+      val existing = prefs.getString(PREF_CLIENT_INSTANCE_ID, null)
+      if (!existing.isNullOrBlank()) {
+        existing
+      } else {
+        val newId = "sp_" + java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        prefs.edit().putString(PREF_CLIENT_INSTANCE_ID, newId).commit()
+        newId
+      }
+    }
+  }
+
   private val _biometricLockEnabled =
     MutableStateFlow(prefs.getBoolean(PREF_BIOMETRIC_ENABLED, false))
   private val _isVaultUnlocked =
@@ -1304,6 +1317,7 @@ class SecureKeyVault(
     private const val PREF_CHAT_MODEL_SELECTION = "llm_chat_model_selection"
     private const val PREF_CUSTOM_SANDBOXES_JSON = "sandbox_custom_providers_json"
     private const val PREF_ACTIVE_SANDBOX_PROVIDER = "sandbox_active_provider_id"
+    private const val PREF_CLIENT_INSTANCE_ID = "shellpilot_client_instance_id"
 
     private val CUSTOM_ALIAS_REGEX = Regex("^byok_custom_[a-z0-9_]{2,48}$")
     private val CUSTOM_SANDBOX_ALIAS_REGEX = Regex("^byok_custom_sbx_[a-z0-9_]{2,48}$")

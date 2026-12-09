@@ -434,6 +434,8 @@ private fun SettingsMenuList(
           SettingsSection.APPEARANCE -> uiState.themeMode.name
           SettingsSection.PROVIDERS ->
             "${uiState.providerConfigs.count { !it.requiresApiKey || it.isKeyConfigured }} READY"
+          SettingsSection.LLM_USAGE ->
+            "${uiState.providerConfigs.count { it.isKeyConfigured }} KEYS"
           SettingsSection.SANDBOX ->
             uiState.sandboxProviders
               .firstOrNull { it.providerId == uiState.activeSandboxProviderId }
@@ -533,6 +535,7 @@ private fun sectionIcon(section: SettingsSection): ImageVector =
     SettingsSection.ACCOUNT -> Icons.Outlined.AccountCircle
     SettingsSection.APPEARANCE -> Icons.Outlined.Palette
     SettingsSection.PROVIDERS -> Icons.Outlined.Hub
+    SettingsSection.LLM_USAGE -> Icons.Outlined.Tune
     SettingsSection.SANDBOX -> Icons.Outlined.Dns
     SettingsSection.ENVIRONMENT_VARIABLES -> Icons.Outlined.Tune
     SettingsSection.CONNECTORS -> Icons.Outlined.Extension
@@ -624,6 +627,39 @@ private fun SettingsSectionContent(
         onSetMarketTelemetryEnabled = { enabled ->
           onEvent(MainUiEvent.SetMarketTelemetryEnabled(enabled))
         },
+      )
+
+    SettingsSection.LLM_USAGE ->
+      LlmProvidersAndUsagePane(
+        providerConfigs = uiState.providerConfigs,
+        isTestingKey = uiState.isTestingProviderKey,
+        keyValidationMessage = uiState.keyValidationMessage,
+        keyValidationSuccess = uiState.keyValidationSuccess,
+        revealedKeySecretsByAlias = uiState.revealedKeySecretsByAlias,
+        onTestProviderKey = { protocol, baseUrl, keyInput, existingAlias, fallbackModel ->
+          onEvent(
+            MainUiEvent.TestProviderKey(
+              protocol = protocol,
+              baseUrl = baseUrl,
+              apiKeyInput = keyInput,
+              existingAlias = existingAlias,
+              fallbackModel = fallbackModel,
+            )
+          )
+        },
+        onSavePreconfiguredKey = { providerId, apiKey ->
+          onEvent(MainUiEvent.SaveProviderKey(providerId, apiKey))
+        },
+        onRevokeApiKey = { alias ->
+          onEvent(MainUiEvent.RevokeByokKey(alias))
+        },
+        onSetKeyRoutingMode = { providerId, mode ->
+          onEvent(MainUiEvent.SetProviderKeyRoutingMode(providerId, mode))
+        },
+        onRequestSecretRevealAuth = requestSecretRevealAuth,
+        onRevealProviderKey = { alias -> onEvent(MainUiEvent.RevealProviderKey(alias)) },
+        onHideProviderKey = { alias -> onEvent(MainUiEvent.HideProviderKey(alias)) },
+        onStatusMessage = { msg -> onEvent(MainUiEvent.SetVaultStatusMessage(msg)) },
       )
 
     SettingsSection.PROVIDERS ->

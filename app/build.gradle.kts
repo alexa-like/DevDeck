@@ -59,10 +59,11 @@ android {
 
   signingConfigs {
     create("release") {
-      storeFile = System.getenv("KEYSTORE_PATH")?.takeIf { it.isNotBlank() }?.let(::file)
-      storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-      keyAlias = System.getenv("ANDROID_KEY_ALIAS")
-      keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+      storeFile =
+        providers.environmentVariable("KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }?.let(::file)
+      storePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
+      keyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
+      keyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -81,6 +82,7 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      isCrunchPngs = false
       signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
@@ -108,6 +110,18 @@ android {
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
+}
+
+ksp {
+  arg("room.incremental", "true")
+  arg("room.generateKotlin", "true")
+  excludedSources.from(fileTree("src/main/java/androidx/compose/material/icons"))
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+  compilerOptions {
+    freeCompilerArgs.add("-Xbackend-threads=0")
+  }
 }
 
 // Some unused dependencies are commented out below instead of being removed.

@@ -83,6 +83,12 @@ class LiveAgentLlmClient(
 
   private val callCounter = AtomicInteger(500)
 
+  private val instanceId: String
+    get() = keyVault.clientInstanceId
+
+  private val userAgentString: String
+    get() = "ShellPilot/1.0 (Android; Device $instanceId)"
+
   private val redirectControlledClient: OkHttpClient by lazy {
     okHttpClient.newBuilder()
       .followRedirects(false)
@@ -125,6 +131,7 @@ class LiveAgentLlmClient(
             val errBody = readBoundedUtf8(response.body, MAX_ERROR_BODY_BYTES)
             throw IllegalStateException(formatHttpStatus("HTTP", response.code, response.message, errBody))
           }
+          healthTracker.resetKeyHealth(config.activeProvider.slotAlias, config.activeProvider.slotAlias)
           "Verified ${config.activeProvider.displayName} ($modelId) · HTTP ${response.code}"
         }
       }
@@ -149,6 +156,7 @@ class LiveAgentLlmClient(
         executeCancellable(modelsRequest) { response ->
           when {
             response.isSuccessful -> {
+              healthTracker.resetKeyHealth(protocol.name.lowercase(), protocol.slotAlias)
               "API key verified · HTTP ${response.code}"
             }
             response.code == 401 || response.code == 403 -> {
@@ -163,6 +171,7 @@ class LiveAgentLlmClient(
                   val err = readBoundedUtf8(pingResp.body, MAX_ERROR_BODY_BYTES)
                   throw IllegalStateException(formatHttpStatus("HTTP", pingResp.code, pingResp.message, err))
                 }
+                healthTracker.resetKeyHealth(protocol.name.lowercase(), protocol.slotAlias)
                 "API key verified ($pingModel) · HTTP ${pingResp.code}"
               }
             }
@@ -190,7 +199,7 @@ class LiveAgentLlmClient(
           )
 
         var lastError: Throwable? = null
-        for ((_, apiKey) in keys) {
+        for ((keyAlias, apiKey) in keys) {
           val request =
             buildModelsListRequest(
               protocol = provider.protocol,
@@ -224,6 +233,7 @@ class LiveAgentLlmClient(
               }
             }
           if (result.isSuccess) {
+            healthTracker.resetKeyHealth(provider.providerId, keyAlias)
             return@runCatching result.getOrThrow()
           } else {
             val err = result.exceptionOrNull()
@@ -253,7 +263,7 @@ class LiveAgentLlmClient(
           )
 
         var lastError: Throwable? = null
-        for ((_, apiKey) in keys) {
+        for ((keyAlias, apiKey) in keys) {
           val request =
             if (provider.providerId == AI_HORDE_PROVIDER_ID) {
               buildModelsListRequest(
@@ -287,6 +297,7 @@ class LiveAgentLlmClient(
               }
             }
           if (result.isSuccess) {
+            healthTracker.resetKeyHealth(provider.providerId, keyAlias)
             return@runCatching result.getOrThrow()
           } else {
             val err = result.exceptionOrNull()
@@ -393,6 +404,7 @@ class LiveAgentLlmClient(
         val turns = buildNormalizedTurns(conversation)
 
         var lastError: Throwable? = null
+        val candidateFailures = mutableListOf<Pair<RoutedCandidate, Throwable>>()
         var winningCandidate: RoutedCandidate? = null
         var winningRaw: RawLlmResult? = null
 
@@ -431,7 +443,9 @@ class LiveAgentLlmClient(
             winningRaw = attemptResult.getOrThrow()
             break
           } else {
-            lastError = attemptResult.exceptionOrNull()
+            val err = attemptResult.exceptionOrNull() ?: IllegalStateException("Provider request failed.")
+            candidateFailures.add(candidate to err)
+            lastError = err
             if (streamedInAttempt.isNotEmpty() || toolCallStarted) {
               throw LlmStreamInterruptedException(
                 partialText = streamedInAttempt.toString(),
@@ -444,7 +458,23 @@ class LiveAgentLlmClient(
 
         val resolvedCandidate =
           winningCandidate
-            ?: throw (lastError ?: IllegalStateException("All routed LLM providers failed."))
+            ?: run {
+              val byokFailure = candidateFailures.firstOrNull { it.first.provider.requiresApiKey || it.first.apiKey.isNotBlank() }
+              val keylessFailure = candidateFailures.firstOrNull { !it.first.provider.requiresApiKey && it.first.apiKey.isBlank() }
+              val aggregated = when {
+                byokFailure != null && keylessFailure != null -> {
+                  val byokMsg = "${byokFailure.first.provider.displayName} (${byokFailure.first.modelId}) failed: ${byokFailure.second.message ?: "request failed"}"
+                  val keylessMsg = "Free fallback (${keylessFailure.first.provider.displayName}) also failed: ${keylessFailure.second.message ?: "timed out"}"
+                  IllegalStateException("$byokMsg. $keylessMsg", byokFailure.second)
+                }
+                byokFailure != null -> {
+                  val byokMsg = "${byokFailure.first.provider.displayName} (${byokFailure.first.modelId}) failed: ${byokFailure.second.message ?: "request failed"}"
+                  IllegalStateException(byokMsg, byokFailure.second)
+                }
+                else -> lastError ?: IllegalStateException("All routed LLM providers failed.")
+              }
+              throw aggregated
+            }
         val rawResult = winningRaw!!
 
         val materializedCalls =
@@ -541,10 +571,13 @@ class LiveAgentLlmClient(
       } catch (timeout: TimeoutCancellationException) {
         result.cancelAndJoin()
         if (candidate.provider.requiresApiKey) {
-          throw ProviderTransportException("No first response event within ${firstTokenTimeoutMs}ms.", timeout)
+          throw ProviderTransportException(
+            "No first response event within ${firstTokenTimeoutMs}ms from ${candidate.provider.displayName} (${candidate.modelId}).",
+            timeout,
+          )
         } else {
           throw ProviderTimeoutException(
-            "No keyless provider response within ${timeoutMs}ms.",
+            "No keyless provider response within ${timeoutMs}ms from ${candidate.provider.displayName} (${candidate.modelId}).",
             timeout,
           )
         }
@@ -558,28 +591,31 @@ class LiveAgentLlmClient(
     apiKey: String,
     providerId: String = "",
   ): Request {
+    val cleanApiKey = apiKey.trim()
     val url = ProviderModelRouter.modelsEndpointUrl(protocol, baseUrl, providerId)
     val builder =
       Request.Builder()
         .url(url)
-        .header("User-Agent", SHELLPILOT_USER_AGENT)
+        .header("User-Agent", userAgentString)
+        .header("X-Client-ID", instanceId)
+        .header("X-Session-ID", instanceId)
         .get()
     if (providerId == AI_HORDE_PROVIDER_ID) {
       return builder
-        .header("apikey", apiKey.ifBlank { AI_HORDE_ANONYMOUS_KEY })
-        .header("Client-Agent", AI_HORDE_CLIENT_AGENT)
+        .header("apikey", cleanApiKey.ifBlank { AI_HORDE_ANONYMOUS_KEY })
+        .header("Client-Agent", "ShellPilot:1.0.0:$instanceId")
         .build()
     }
     return when (protocol) {
       LlmProviderType.GEMINI ->
-        if (apiKey.isNotBlank()) builder.header("x-goog-api-key", apiKey).build()
+        if (cleanApiKey.isNotBlank()) builder.header("x-goog-api-key", cleanApiKey).build()
         else builder.build()
       LlmProviderType.ANTHROPIC -> {
-        if (apiKey.isNotBlank()) builder.header("x-api-key", apiKey)
+        if (cleanApiKey.isNotBlank()) builder.header("x-api-key", cleanApiKey)
         builder.header("anthropic-version", "2023-06-01").build()
       }
       LlmProviderType.OPENAI_COMPATIBLE ->
-        if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer $apiKey").build()
+        if (cleanApiKey.isNotBlank()) builder.header("Authorization", "Bearer $cleanApiKey").build()
         else builder.build()
     }
   }
@@ -589,8 +625,9 @@ class LiveAgentLlmClient(
     baseUrl: String,
     apiKey: String,
     modelId: String,
-  ): Request =
-    when (protocol) {
+  ): Request {
+    val cleanApiKey = apiKey.trim()
+    return when (protocol) {
       LlmProviderType.GEMINI -> {
         val payload =
           JSONObject().apply {
@@ -608,9 +645,11 @@ class LiveAgentLlmClient(
         val builder =
           Request.Builder()
             .url(ProviderModelRouter.geminiGenerateUrl(baseUrl, modelId))
-            .header("User-Agent", SHELLPILOT_USER_AGENT)
+            .header("User-Agent", userAgentString)
+            .header("X-Client-ID", instanceId)
+            .header("X-Session-ID", instanceId)
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-        if (apiKey.isNotBlank()) builder.header("x-goog-api-key", apiKey)
+        if (cleanApiKey.isNotBlank()) builder.header("x-goog-api-key", cleanApiKey)
         builder.build()
       }
 
@@ -627,10 +666,12 @@ class LiveAgentLlmClient(
         val builder =
           Request.Builder()
             .url(ProviderModelRouter.anthropicMessagesUrl(baseUrl))
-            .header("User-Agent", SHELLPILOT_USER_AGENT)
+            .header("User-Agent", userAgentString)
+            .header("X-Client-ID", instanceId)
+            .header("X-Session-ID", instanceId)
             .header("anthropic-version", "2023-06-01")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-        if (apiKey.isNotBlank()) builder.header("x-api-key", apiKey)
+        if (cleanApiKey.isNotBlank()) builder.header("x-api-key", cleanApiKey)
         builder.build()
       }
 
@@ -648,12 +689,15 @@ class LiveAgentLlmClient(
         val builder =
           Request.Builder()
             .url(chatUrl)
-            .header("User-Agent", SHELLPILOT_USER_AGENT)
+            .header("User-Agent", userAgentString)
+            .header("X-Client-ID", instanceId)
+            .header("X-Session-ID", instanceId)
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-        if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer $apiKey")
+        if (cleanApiKey.isNotBlank()) builder.header("Authorization", "Bearer $cleanApiKey")
         builder.build()
       }
     }
+  }
 
   private suspend fun callGeminiSse(
     baseUrl: String,
@@ -701,13 +745,16 @@ class LiveAgentLlmClient(
         )
       }
 
+    val cleanApiKey = apiKey.trim()
     val url = ProviderModelRouter.geminiStreamUrl(baseUrl, modelId)
     val requestBuilder =
       Request.Builder()
         .url(url)
-        .header("User-Agent", SHELLPILOT_USER_AGENT)
+        .header("User-Agent", userAgentString)
+        .header("X-Client-ID", instanceId)
+        .header("X-Session-ID", instanceId)
         .header("Accept", "text/event-stream")
-    if (apiKey.isNotBlank()) requestBuilder.header("x-goog-api-key", apiKey)
+    if (cleanApiKey.isNotBlank()) requestBuilder.header("x-goog-api-key", cleanApiKey)
     val request =
       requestBuilder
         .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
@@ -774,7 +821,8 @@ class LiveAgentLlmClient(
     turns: List<NormalizedTurn>,
     onEvent: (LlmStreamEvent) -> Unit,
   ): RawLlmResult {
-    val effectiveApiKey = apiKey.ifBlank { AI_HORDE_ANONYMOUS_KEY }
+    val cleanApiKey = apiKey.trim()
+    val effectiveApiKey = cleanApiKey.ifBlank { AI_HORDE_ANONYMOUS_KEY }
     val prompt =
       buildString {
         append("System:\n")
@@ -804,9 +852,10 @@ class LiveAgentLlmClient(
     val request =
       Request.Builder()
         .url("$cleanBaseUrl/api/v2/generate/text/async")
-        .header("User-Agent", SHELLPILOT_USER_AGENT)
+        .header("User-Agent", userAgentString)
+        .header("X-Client-ID", instanceId)
         .header("apikey", effectiveApiKey)
-        .header("Client-Agent", AI_HORDE_CLIENT_AGENT)
+        .header("Client-Agent", "ShellPilot:1.0.0:$instanceId")
         .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
         .build()
     val generationId =
@@ -832,9 +881,10 @@ class LiveAgentLlmClient(
       val statusRequest =
         Request.Builder()
           .url("$cleanBaseUrl/api/v2/generate/text/status/$generationId")
-          .header("User-Agent", SHELLPILOT_USER_AGENT)
+          .header("User-Agent", userAgentString)
+          .header("X-Client-ID", instanceId)
           .header("apikey", effectiveApiKey)
-          .header("Client-Agent", AI_HORDE_CLIENT_AGENT)
+          .header("Client-Agent", "ShellPilot:1.0.0:$instanceId")
           .get()
           .build()
       val status =
@@ -914,13 +964,16 @@ class LiveAgentLlmClient(
         put("tools", buildAnthropicTools(mode))
       }
 
+    val cleanApiKey = apiKey.trim()
     val requestBuilder =
       Request.Builder()
         .url(ProviderModelRouter.anthropicMessagesUrl(baseUrl))
-        .header("User-Agent", SHELLPILOT_USER_AGENT)
+        .header("User-Agent", userAgentString)
+        .header("X-Client-ID", instanceId)
+        .header("X-Session-ID", instanceId)
         .header("anthropic-version", "2023-06-01")
         .header("Accept", "text/event-stream")
-    if (apiKey.isNotBlank()) requestBuilder.header("x-api-key", apiKey)
+    if (cleanApiKey.isNotBlank()) requestBuilder.header("x-api-key", cleanApiKey)
     val request =
       requestBuilder
         .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
@@ -1017,6 +1070,7 @@ class LiveAgentLlmClient(
     supportsTools: Boolean,
     onEvent: (LlmStreamEvent) -> Unit,
   ): RawLlmResult {
+    val cleanApiKey = apiKey.trim()
     fun buildOpenAiMessages(includeImages: Boolean): JSONArray {
       val messages = JSONArray()
       messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
@@ -1059,9 +1113,11 @@ class LiveAgentLlmClient(
       val requestBuilder =
         Request.Builder()
           .url(chatUrl)
-          .header("User-Agent", SHELLPILOT_USER_AGENT)
+          .header("User-Agent", userAgentString)
+          .header("X-Client-ID", instanceId)
+          .header("X-Session-ID", instanceId)
           .header("Accept", "text/event-stream")
-      if (apiKey.isNotBlank()) requestBuilder.header("Authorization", "Bearer $apiKey")
+      if (cleanApiKey.isNotBlank()) requestBuilder.header("Authorization", "Bearer $cleanApiKey")
       return requestBuilder.post(payload.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
     }
 
@@ -1897,9 +1953,9 @@ class LiveAgentLlmClient(
   )
 
   companion object {
-    const val FIRST_TOKEN_TIMEOUT_MS = 3_000L
-    const val KEYLESS_PROVIDER_TIMEOUT_MS = 15_000L
-    const val AI_HORDE_TIMEOUT_MS = 45_000L
+    const val FIRST_TOKEN_TIMEOUT_MS = 25_000L
+    const val KEYLESS_PROVIDER_TIMEOUT_MS = 30_000L
+    const val AI_HORDE_TIMEOUT_MS = 60_000L
     private const val MAX_IMAGES_PER_TURN = 2
     private const val DEFAULT_PROJECT_RULES_MAX_CHARS = 3_000
     private val SCREENSHOT_BASE64_FIELD_REGEX = Regex("\"screenshot_base64\"\\s*:\\s*\"[^\"]*\"")

@@ -78,6 +78,23 @@ data class ProviderCatalogEntry(
 val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
   listOf(
     ProviderCatalogEntry(
+      id = "ollama",
+      slug = "ollama",
+      displayName = "Ollama (Local)",
+      protocol = LlmProviderType.OPENAI_COMPATIBLE,
+      defaultBaseUrl = "http://localhost:11434/v1",
+      defaultModel = "llama3",
+      keystoreAlias = "byok_ollama_api_key",
+      requiresApiKey = false,
+      defaultModels =
+        listOf(
+          ProviderModelInfo("llama3", "Llama 3", tier = ModelTier.FREE, pricingLabel = "Local Free"),
+          ProviderModelInfo("deepseek-r1", "DeepSeek R1", tier = ModelTier.FREE, pricingLabel = "Local Free"),
+          ProviderModelInfo("qwen2.5-coder", "Qwen 2.5 Coder", tier = ModelTier.FREE, pricingLabel = "Local Free"),
+          ProviderModelInfo("mistral", "Mistral", tier = ModelTier.FREE, pricingLabel = "Local Free"),
+        ),
+    ),
+    ProviderCatalogEntry(
       id = "openai",
       slug = "openai",
       displayName = "OpenAI",

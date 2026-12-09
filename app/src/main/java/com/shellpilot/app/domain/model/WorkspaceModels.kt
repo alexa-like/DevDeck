@@ -16,6 +16,8 @@ enum class SettingsSection(
   ACCOUNT("Account", "Operator username, avatar & bio"),
   APPEARANCE("Appearance", "Theme mode, accent color, font size & chat style"),
   PROVIDERS("AI Providers & Keys", "Connect providers, securely manage API keys & select models"),
+  LLM_USAGE("LLM Providers & Usage", "Secure API keys, live token quotas & fallback routing"),
+  JARVIS("JARVIS Assistant", "Iron Man voice assistant, planning & permission tiers"),
   SANDBOX("Sandbox", "Execution sandboxes, disconnect & usage limits"),
   ENVIRONMENT_VARIABLES("Environmental Variables", "Workspace .env & secret injection"),
   CONNECTORS("Connectors", "Skills, MCP servers, plugins & developer integrations"),

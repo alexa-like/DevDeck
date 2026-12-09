@@ -44,6 +44,8 @@ import kotlinx.coroutines.flow.StateFlow
  * and EncryptedSharedPreferences (AES256-SIV / AES256-GCM).
  */
 interface KeyVaultRepository {
+  val clientInstanceId: String
+    get() = "sp_default_instance"
   fun observeKeySlots(): Flow<List<ProviderKeySlot>>
   fun observeLlmConfig(): StateFlow<LlmConfig>
   fun observeBiometricLockEnabled(): StateFlow<Boolean>

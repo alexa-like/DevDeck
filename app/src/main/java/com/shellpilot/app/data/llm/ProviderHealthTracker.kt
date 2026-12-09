@@ -44,6 +44,13 @@ class ProviderHealthTracker(
   @Synchronized
   internal fun recordSuccess(candidate: RoutedCandidate) {
     cooldowns.remove(candidate.identity(fingerprint(candidate.apiKey)))
+    disabledKeys.remove(KeyIdentity(candidate.provider.providerId, candidate.keyAlias))
+  }
+
+  @Synchronized
+  internal fun resetKeyHealth(providerId: String, keyAlias: String) {
+    disabledKeys.remove(KeyIdentity(providerId, keyAlias))
+    cooldowns.entries.removeIf { it.key.providerId == providerId && it.key.keyAlias == keyAlias }
   }
 
   @Synchronized
