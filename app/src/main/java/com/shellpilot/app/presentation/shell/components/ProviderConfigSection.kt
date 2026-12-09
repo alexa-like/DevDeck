@@ -102,12 +102,11 @@ fun ProviderConfigSection(
   modifier: Modifier = Modifier,
 ) {
   val isCreatingCustom = selectedProviderId == CUSTOM_PROVIDER_SELECTION_ID
-  val keyBasedProviders = providers.filter { it.requiresApiKey }
   val activeProvider =
     if (isCreatingCustom) null
     else {
-      keyBasedProviders.firstOrNull { it.providerId == selectedProviderId }
-        ?: keyBasedProviders.firstOrNull()
+      providers.firstOrNull { it.providerId == selectedProviderId }
+        ?: providers.firstOrNull()
     }
 
   Surface(
@@ -125,7 +124,7 @@ fun ProviderConfigSection(
     ) { detailVisible ->
       if (!detailVisible) {
         ProviderDirectoryView(
-          providers = keyBasedProviders,
+          providers = providers,
           viewMode = viewMode,
           isKeyActionLocked = isKeyActionLocked,
           onRequestBiometricUnlock = onRequestBiometricUnlock,
@@ -208,9 +207,9 @@ private fun ProviderDirectoryView(
             color = MaterialTheme.colorScheme.onSurface,
           )
         }
-        val activeCount = providers.count { it.isKeyConfigured }
+        val readyCount = providers.count { !it.requiresApiKey || it.isKeyConfigured }
         Text(
-          text = "$activeCount of ${providers.size} configured · tap to manage keys & models",
+          text = "$readyCount of ${providers.size} ready · tap to manage keys & models",
           style = MaterialTheme.typography.bodySmall,
           color = ShellTheme.colors.secondaryText,
         )
@@ -343,15 +342,16 @@ private fun ProviderListRowCard(
   provider: SavedProviderConfig,
   onClick: () -> Unit,
 ) {
+  val isReady = !provider.requiresApiKey || provider.isKeyConfigured
   Surface(
     shape = MaterialTheme.shapes.extraSmall,
     color =
-      if (provider.isKeyConfigured) ShellTheme.colors.surfaceSubtle
+      if (isReady) ShellTheme.colors.surfaceSubtle
       else MaterialTheme.colorScheme.surface,
     border =
       BorderStroke(
         1.dp,
-        if (provider.isKeyConfigured) ShellTheme.colors.diffAddedText else ShellTheme.colors.border,
+        if (isReady) ShellTheme.colors.diffAddedText else ShellTheme.colors.border,
       ),
     tonalElevation = 0.dp,
     shadowElevation = 0.dp,
@@ -390,11 +390,20 @@ private fun ProviderListRowCard(
               style = ShellCodeTextStyles.toolBadge,
               color = ShellTheme.colors.secondaryText,
             )
+          } else if (!provider.requiresApiKey) {
+            Text(
+              text = "FREE",
+              style = ShellCodeTextStyles.toolBadge,
+              color = ShellTheme.colors.diffAddedText,
+            )
           }
         }
         val keyLabel =
-          if (provider.apiKeys.isEmpty()) "No API key"
-          else "${provider.apiKeys.size} key(s)"
+          when {
+            provider.apiKeys.isNotEmpty() -> "${provider.apiKeys.size} key(s)"
+            !provider.requiresApiKey -> "Keyless"
+            else -> "No API key"
+          }
         Text(
           text =
             "$keyLabel · ${provider.enabledModelIds.size} enabled · ${provider.fetchedModels.size} models",
@@ -405,10 +414,10 @@ private fun ProviderListRowCard(
         )
       }
 
-      if (provider.isKeyConfigured) {
+      if (isReady) {
         Icon(
           imageVector = Icons.Outlined.CheckCircle,
-          contentDescription = "Configured",
+          contentDescription = if (provider.requiresApiKey) "Configured" else "Ready",
           tint = ShellTheme.colors.diffAddedText,
           modifier = Modifier.size(16.dp),
         )
@@ -429,15 +438,16 @@ private fun ProviderGridCard(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val isReady = !provider.requiresApiKey || provider.isKeyConfigured
   Surface(
     shape = MaterialTheme.shapes.extraSmall,
     color =
-      if (provider.isKeyConfigured) ShellTheme.colors.surfaceSubtle
+      if (isReady) ShellTheme.colors.surfaceSubtle
       else MaterialTheme.colorScheme.surface,
     border =
       BorderStroke(
         1.dp,
-        if (provider.isKeyConfigured) ShellTheme.colors.diffAddedText else ShellTheme.colors.border,
+        if (isReady) ShellTheme.colors.diffAddedText else ShellTheme.colors.border,
       ),
     tonalElevation = 0.dp,
     shadowElevation = 0.dp,
@@ -467,17 +477,22 @@ private fun ProviderGridCard(
           border =
             BorderStroke(
               1.dp,
-              if (provider.isKeyConfigured) ShellTheme.colors.diffAddedText
+              if (isReady) ShellTheme.colors.diffAddedText
               else ShellTheme.colors.border,
             ),
           tonalElevation = 0.dp,
           shadowElevation = 0.dp,
         ) {
           Text(
-            text = if (provider.isKeyConfigured) "READY" else "SETUP",
+            text =
+              when {
+                provider.isKeyConfigured -> "READY"
+                !provider.requiresApiKey -> "FREE"
+                else -> "SETUP"
+              },
             style = ShellCodeTextStyles.toolBadge,
             color =
-              if (provider.isKeyConfigured) ShellTheme.colors.diffAddedText
+              if (isReady) ShellTheme.colors.diffAddedText
               else ShellTheme.colors.secondaryText,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
           )
@@ -493,7 +508,12 @@ private fun ProviderGridCard(
           overflow = TextOverflow.Ellipsis,
         )
         Text(
-          text = "${provider.apiKeys.size} keys · ${provider.fetchedModels.size} models",
+          text =
+            if (!provider.requiresApiKey && provider.apiKeys.isEmpty()) {
+              "Keyless · ${provider.fetchedModels.size} models"
+            } else {
+              "${provider.apiKeys.size} keys · ${provider.fetchedModels.size} models"
+            },
           style = MaterialTheme.typography.labelSmall,
           color = ShellTheme.colors.secondaryText,
           maxLines = 1,

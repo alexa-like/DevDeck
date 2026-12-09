@@ -347,7 +347,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       slug = "pollinations",
       displayName = "Pollinations AI",
       protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://pollinations.ai",
+      defaultBaseUrl = "https://gen.pollinations.ai/v1",
       defaultModel = "openai",
       keystoreAlias = "byok_pollinations_keyless",
       requiresApiKey = false,
@@ -358,6 +358,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
             displayName = "OpenAI (Pollinations)",
             tier = ModelTier.FREE,
             pricingLabel = "Free · no API key",
+            contextWindowTokens = 128_000,
             supportsToolCalling = true,
           )
         ),
@@ -367,17 +368,18 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       slug = "kilo-free",
       displayName = "Kilo Gateway Free",
       protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://kilo.ai",
-      defaultModel = "kilo/auto-free",
+      defaultBaseUrl = "https://ai-gateway.kilo.ai/api/v1",
+      defaultModel = "kilo-auto/free",
       keystoreAlias = "byok_kilo_gateway_keyless",
       requiresApiKey = false,
       defaultModels =
         listOf(
           ProviderModelInfo(
-            id = "kilo/auto-free",
+            id = "kilo-auto/free",
             displayName = "Kilo Auto Free",
             tier = ModelTier.FREE,
             pricingLabel = "Free · no API key",
+            contextWindowTokens = 128_000,
             supportsToolCalling = true,
           )
         ),
@@ -387,7 +389,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       slug = "ai-horde",
       displayName = "AI Horde",
       protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://stablehorde.net",
+      defaultBaseUrl = "https://aihorde.net",
       defaultModel = "horde",
       keystoreAlias = "byok_ai_horde_keyless",
       requiresApiKey = false,
@@ -398,6 +400,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
             displayName = "AI Horde (Anonymous)",
             tier = ModelTier.FREE,
             pricingLabel = "Free · anonymous access",
+            contextWindowTokens = 8_192,
             supportsToolCalling = false,
             supportsVision = false,
           )
@@ -436,6 +439,8 @@ object ModelTierClassifier {
 
     return when (providerId) {
       "groq" -> ModelTier.FREE to "Free Tier"
+      "pollinations", "kilo-gateway-free" -> ModelTier.FREE to "Free · no API key"
+      "ai-horde" -> ModelTier.FREE to "Free · anonymous access"
       "google" ->
         if (lowerId.contains("flash") || lowerId.contains("gemma")) {
           ModelTier.FREE to "Free Tier"
@@ -489,7 +494,6 @@ data class SavedProviderConfig(
 
 sealed interface ChatModelSelection {
   data object GlobalAuto : ChatModelSelection
-  data object FreeKeylessAuto : ChatModelSelection
 
   data class ProviderAuto(
     val providerId: String,
@@ -506,7 +510,6 @@ sealed interface ChatModelSelection {
   fun displayLabel(): String =
     when (this) {
       is GlobalAuto -> "Auto"
-      is FreeKeylessAuto -> "Auto (Free Keyless)"
       is ProviderAuto -> "Auto"
       is SpecificModel -> modelId.substringAfterLast('/')
     }
@@ -514,7 +517,6 @@ sealed interface ChatModelSelection {
   fun compactLabel(): String =
     when (this) {
       is GlobalAuto -> "Auto"
-      is FreeKeylessAuto -> "Free Keyless"
       is ProviderAuto -> "Auto"
       is SpecificModel -> modelId.substringAfterLast('/')
     }
@@ -522,7 +524,6 @@ sealed interface ChatModelSelection {
   fun serialize(): String =
     when (this) {
       is GlobalAuto -> "global_auto"
-      is FreeKeylessAuto -> "free_keyless_auto"
       is ProviderAuto -> "provider_auto:$providerId"
       is SpecificModel -> "specific:$providerId:$modelId"
     }
@@ -541,8 +542,9 @@ sealed interface ChatModelSelection {
       raw: String?,
       providers: List<SavedProviderConfig>,
     ): ChatModelSelection {
-      if (raw.isNullOrBlank() || raw == "global_auto") return GlobalAuto
-      if (raw == "free_keyless_auto") return FreeKeylessAuto
+      if (raw.isNullOrBlank() || raw == "global_auto" || raw == "free_keyless_auto") {
+        return GlobalAuto
+      }
       if (raw.startsWith("provider_auto:")) {
         val id = raw.removePrefix("provider_auto:")
         val provider = providers.firstOrNull { it.providerId == id }

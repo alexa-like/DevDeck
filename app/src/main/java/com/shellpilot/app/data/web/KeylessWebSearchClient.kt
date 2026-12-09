@@ -8,14 +8,17 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Response
+import okhttp3.ResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -59,7 +62,7 @@ class KeylessWebSearchClient(
       }
     }
 
-  private fun searchKeenable(
+  private suspend fun searchKeenable(
     query: String,
     maxResults: Int,
   ): List<WebSearchResult> {
@@ -72,15 +75,17 @@ class KeylessWebSearchClient(
       Request.Builder()
         .url(keenableSearchUrl)
         .header("Accept", "application/json")
+        .header("User-Agent", USER_AGENT)
         .header("X-Keenable-Title", APP_TITLE)
         .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
         .build()
 
-    return keenableClient.newCall(request).execute().use { response ->
+    return executeCancellable(keenableClient, request) { response ->
       if (!response.isSuccessful) {
         throw IOException("Keenable search failed (HTTP ${response.code}).")
       }
-      val results = JSONObject(response.body?.string().orEmpty()).optJSONArray("results")
+      val rawBody = readBoundedUtf8(response.body, MAX_RESPONSE_BYTES)
+      val results = runCatching { JSONObject(rawBody).optJSONArray("results") }.getOrNull()
       mapResults(results, maxResults) { result ->
         result.optString("snippet").take(MAX_FIELD_LENGTH)
       }
@@ -166,7 +171,7 @@ class KeylessWebSearchClient(
     }
   }
 
-  private fun postMcp(
+  private suspend fun postMcp(
     payload: JSONObject,
     sessionId: String?,
     protocolNegotiated: Boolean,
@@ -175,21 +180,55 @@ class KeylessWebSearchClient(
       Request.Builder()
         .url(parallelMcpUrl)
         .header("Accept", "application/json, text/event-stream")
+        .header("User-Agent", USER_AGENT)
         .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
     sessionId?.let { requestBuilder.header(MCP_SESSION_HEADER, it) }
     if (protocolNegotiated) {
       requestBuilder.header(MCP_PROTOCOL_HEADER, MCP_PROTOCOL_VERSION)
     }
 
-    return parallelClient.newCall(requestBuilder.build()).execute().use { response ->
+    return executeCancellable(parallelClient, requestBuilder.build()) { response ->
       if (!response.isSuccessful) {
         throw IOException("Parallel MCP request failed (HTTP ${response.code}).")
       }
       McpResponse(
-        body = response.body?.string().orEmpty(),
+        body = readBoundedUtf8(response.body, MAX_RESPONSE_BYTES),
         sessionId = response.header(MCP_SESSION_HEADER) ?: sessionId,
       )
     }
+  }
+
+  private suspend fun <T> executeCancellable(
+    client: OkHttpClient,
+    request: Request,
+    block: (Response) -> T,
+  ): T {
+    val call = client.newCall(request)
+    val registration = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+    return try {
+      call.execute().use(block)
+    } finally {
+      registration?.dispose()
+    }
+  }
+
+  private fun readBoundedUtf8(body: ResponseBody?, maxBytes: Long): String {
+    if (body == null) return ""
+    return runCatching {
+      body.byteStream().use { stream ->
+        val buffer = ByteArray(4096)
+        val out = StringBuilder()
+        var total = 0L
+        while (total < maxBytes) {
+          val remaining = (maxBytes - total).toInt().coerceAtMost(buffer.size)
+          val read = stream.read(buffer, 0, remaining)
+          if (read <= 0) break
+          out.append(String(buffer, 0, read, Charsets.UTF_8))
+          total += read
+        }
+        out.toString()
+      }
+    }.getOrDefault("")
   }
 
   private fun parseRpcResponse(
@@ -297,6 +336,8 @@ class KeylessWebSearchClient(
     private const val MAX_TITLE_LENGTH = 240
     private const val MAX_URL_LENGTH = 2_048
     private const val MAX_FIELD_LENGTH = 1_200
+    private const val MAX_RESPONSE_BYTES = 524_288L
+    private const val USER_AGENT = "ShellPilot-Android/1.0"
     private const val KEENABLE_TIMEOUT_SECONDS = 8L
     private const val PARALLEL_TIMEOUT_SECONDS = 12L
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -313,6 +354,8 @@ class KeylessWebSearchClient(
         .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
         .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
         .callTimeout(timeoutSeconds, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
   }
 }

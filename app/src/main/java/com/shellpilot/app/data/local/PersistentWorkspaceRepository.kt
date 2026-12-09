@@ -397,10 +397,13 @@ class PersistentWorkspaceRepository(
 
   suspend fun loadRecentChatSummaries(projects: List<ProjectContext>): List<com.shellpilot.app.domain.model.RecentChatSummary> =
     withContext(ioDispatcher) {
-      val dbProjectsById = workspaceDao.getProjectsOnce().associateBy { it.id }
+      val dbProjectsById =
+        runCatching { workspaceDao.getProjectsOnce() }.getOrDefault(emptyList()).associateBy { it.id }
       projects
         .map { project ->
-          val msgs = workspaceDao.getMessagesForProjectOnce(project.id)
+          val msgs =
+            runCatching { workspaceDao.getMessagesForProjectOnce(project.id) }
+              .getOrDefault(emptyList())
           val firstUserPrompt = msgs.firstOrNull { !it.isAgent }?.body?.trim()
           val lastMessage = msgs.lastOrNull()
           val updatedAtMs = dbProjectsById[project.id]?.updatedAtMs ?: 0L

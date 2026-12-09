@@ -52,7 +52,7 @@ internal object RoutingTaskClassifier {
     val latestPrompt = conversation.lastOrNull { !it.isAgent }?.body.orEmpty()
     val prompt = latestPrompt.lowercase(Locale.US)
     val estimatedTokens =
-      ((conversation.sumOf { it.body.length } + workspaceFiles.sumOf { it.length }) / 4 + 2_000)
+      ((conversation.sumOf { it.body.length } + workspaceFiles.take(40).sumOf { it.length }) / 4 + 2_000)
         .coerceAtLeast(1)
     return RoutingTaskProfile(
       isComplex = estimatedTokens >= 12_000 || complexTerms.any(prompt::contains),
@@ -156,15 +156,17 @@ internal object ProviderModelRouter {
     return resolved
   }
 
-  private suspend fun resolveCandidateKeys(
+  internal suspend fun resolveCandidateKeys(
     provider: SavedProviderConfig,
     keyVault: KeyVaultRepository,
-  ): List<Pair<String, String>> =
-    if (provider.requiresApiKey) {
-      resolveOrderedKeys(provider, keyVault)
+  ): List<Pair<String, String>> {
+    val configured = resolveOrderedKeys(provider, keyVault)
+    return if (provider.requiresApiKey) {
+      configured
     } else {
-      listOf(provider.keystoreAlias to "")
+      configured.ifEmpty { listOf(provider.keystoreAlias to "") }
     }
+  }
 
   suspend fun resolveCandidates(
     keyVault: KeyVaultRepository,
@@ -189,12 +191,14 @@ internal object ProviderModelRouter {
         if (keys.isEmpty()) {
           emptyList()
         } else {
+          val isLegacyDirectProvider =
+            !provider.isCustom &&
+              provider.requiresApiKey &&
+              provider.providerId == legacyProviderId(legacyConfig.activeProvider)
           val effectiveBaseUrl =
             resolveCandidateBaseUrl(
               providerBaseUrl =
-                if (legacyConfig.customBaseUrl.isNotBlank() &&
-                  provider.protocol == legacyConfig.activeProvider
-                ) {
+                if (isLegacyDirectProvider && legacyConfig.customBaseUrl.isNotBlank()) {
                   legacyConfig.customBaseUrl
                 } else {
                   provider.baseUrl
@@ -219,7 +223,15 @@ internal object ProviderModelRouter {
         val keys = resolveCandidateKeys(provider, keyVault)
         if (keys.isEmpty()) return emptyList()
         val baseUrl = resolveCandidateBaseUrl(provider.baseUrl, baseUrlOverride)
-        val rankedModels = rankModelsForProvider(provider, task, routingPreference)
+        val rankedModels =
+          rankModelsForProvider(provider, task, routingPreference)
+            .ifEmpty {
+              if (!provider.requiresApiKey) {
+                provider.enabledModelIds.ifEmpty { listOf(provider.defaultModel) }
+              } else {
+                emptyList()
+              }
+            }
         buildList {
           for ((alias, secret) in keys) {
             for (modelId in rankedModels) {
@@ -237,30 +249,14 @@ internal object ProviderModelRouter {
         }
       }
 
-      is ChatModelSelection.FreeKeylessAuto -> {
-        buildList {
-          listOf("pollinations", "kilo-gateway-free", "ai-horde").forEach { providerId ->
-            val provider = providers.firstOrNull { it.providerId == providerId } ?: return@forEach
-            add(
-              RoutedCandidate(
-                provider = provider,
-                modelId = provider.defaultModel,
-                apiKey = "",
-                baseUrl = resolveCandidateBaseUrl(provider.baseUrl, baseUrlOverride),
-              )
-            )
-          }
-        }
-      }
-
       is ChatModelSelection.GlobalAuto -> {
-        val configuredQueues = mutableListOf<List<RoutedCandidate>>()
-        for (provider in providers) {
+        val byokQueues = mutableListOf<List<RoutedCandidate>>()
+        for (provider in providers.filter { it.requiresApiKey }) {
           val keys = resolveOrderedKeys(provider, keyVault)
           if (keys.isEmpty()) continue
           val baseUrl = resolveCandidateBaseUrl(provider.baseUrl, baseUrlOverride)
           val rankedModels = rankModelsForProvider(provider, task, routingPreference)
-          val candidates =
+          val providerCandidates =
             buildList {
               for ((alias, secret) in keys) {
                 for (modelId in rankedModels) {
@@ -276,65 +272,168 @@ internal object ProviderModelRouter {
                 }
               }
             }
-          if (candidates.isNotEmpty()) {
-            configuredQueues.add(candidates)
+          if (providerCandidates.isNotEmpty()) {
+            byokQueues.add(providerCandidates)
           }
         }
 
-        if (configuredQueues.isEmpty()) {
-          val key = keyVault.readSecret(legacyConfig.activeProvider.slotAlias)
-          if (!key.isNullOrBlank()) {
+        if (byokQueues.isEmpty()) {
+          val legacyKey = keyVault.readSecret(legacyConfig.activeProvider.slotAlias)
+          if (!legacyKey.isNullOrBlank()) {
             val provider = synthesizeLegacyProvider(legacyConfig)
             val baseUrl =
               resolveCandidateBaseUrl(
                 legacyConfig.customBaseUrl.ifBlank { provider.baseUrl },
                 baseUrlOverride,
               )
-            listOf(
-              RoutedCandidate(
-                provider = provider,
-                modelId = legacyConfig.modelId.ifBlank { provider.defaultModel },
-                apiKey = key,
-                baseUrl = baseUrl,
-                keyAlias = legacyConfig.activeProvider.slotAlias,
+            byokQueues.add(
+              listOf(
+                RoutedCandidate(
+                  provider = provider,
+                  modelId = legacyConfig.modelId.ifBlank { provider.defaultModel },
+                  apiKey = legacyKey,
+                  baseUrl = baseUrl,
+                  keyAlias = legacyConfig.activeProvider.slotAlias,
+                )
               )
             )
-          } else {
-            emptyList()
           }
-        } else {
-          val interleaved = mutableListOf<RoutedCandidate>()
-          val maxDepth = configuredQueues.maxOf { it.size }
-          for (depth in 0 until maxDepth) {
-            for (queue in configuredQueues) {
-              if (depth < queue.size) {
-                interleaved.add(queue[depth])
-              }
-            }
-          }
-          interleaved
         }
+
+        val orderedKeylessIds = listOf("pollinations", "kilo-gateway-free", "ai-horde")
+        val orderedKeylessProviders =
+          buildList {
+            listOf("pollinations", "kilo-gateway-free").forEach { id ->
+              providers.firstOrNull { it.providerId == id }?.let(::add)
+            }
+            providers
+              .filter { !it.requiresApiKey && it.providerId !in orderedKeylessIds }
+              .forEach(::add)
+            providers.firstOrNull { it.providerId == "ai-horde" }?.let(::add)
+          }
+
+        val keylessQueues =
+          orderedKeylessProviders.mapNotNull { provider ->
+            val keys = resolveCandidateKeys(provider, keyVault)
+            val baseUrl = resolveCandidateBaseUrl(provider.baseUrl, baseUrlOverride)
+            val eligibleModels = rankModelsForProvider(provider, task, routingPreference)
+            val fallbackModels =
+              provider.enabledModelIds.ifEmpty { listOf(provider.defaultModel) }
+            val orderedModels = (eligibleModels + fallbackModels).distinct()
+            val primaryKey = keys.firstOrNull() ?: (provider.keystoreAlias to "")
+            orderedModels
+              .map { modelId ->
+                RoutedCandidate(
+                  provider = provider,
+                  modelId = modelId,
+                  apiKey = primaryKey.second,
+                  baseUrl = baseUrl,
+                  keyAlias = primaryKey.first,
+                )
+              }
+              .takeIf { it.isNotEmpty() }
+          }
+
+        val interleavedByok = interleaveQueues(byokQueues)
+        val interleavedKeyless = interleaveQueues(keylessQueues)
+        interleavedByok + interleavedKeyless
       }
     }
 
-    val eligible =
-      candidates
-        .filter { candidate ->
-          (healthTracker?.isAvailable(candidate) != false) &&
-            isEligible(candidate.provider, candidate.modelId, task)
-        }
-    if (selection is ChatModelSelection.FreeKeylessAuto) {
-      return eligible.take(MAX_CANDIDATES_PER_TURN)
+    if (selection is ChatModelSelection.SpecificModel) {
+      return candidates
+        .filter { candidate -> healthTracker?.isAvailable(candidate) != false }
+        .ifEmpty { candidates }
+        .take(MAX_SPECIFIC_MODEL_CANDIDATES)
     }
-    return eligible
-      .withIndex()
-      .sortedWith(
-        compareBy<IndexedValue<RoutedCandidate>> {
-          candidatePriority(it.value, task, routingPreference)
-        }.thenBy { it.index }
-      )
-      .take(MAX_CANDIDATES_PER_TURN)
-      .map { it.value }
+
+    val healthy =
+      candidates.filter { candidate ->
+        healthTracker?.isAvailable(candidate) != false
+      }
+    val healthyEligible =
+      healthy.filter { candidate ->
+        isEligible(candidate.provider, candidate.modelId, task)
+      }
+    val eligibleIds = healthyEligible.mapTo(HashSet()) { candidateIdentityKey(it) }
+    val healthyByokEligible = healthyEligible.filter { it.provider.requiresApiKey }
+    val healthyKeylessEligible = healthyEligible.filterNot { it.provider.requiresApiKey }
+    val healthyKeylessFallback =
+      healthy.filter { !it.provider.requiresApiKey && candidateIdentityKey(it) !in eligibleIds }
+
+    val sortedByok =
+      healthyByokEligible
+        .withIndex()
+        .sortedWith(
+          compareBy<IndexedValue<RoutedCandidate>> {
+            candidatePriority(it.value, task, routingPreference)
+          }.thenBy { it.index }
+        )
+        .map { it.value }
+
+    val sortedKeylessRaw =
+      healthyKeylessEligible
+        .withIndex()
+        .sortedWith(
+          compareBy<IndexedValue<RoutedCandidate>> {
+            candidatePriority(it.value, task, routingPreference)
+          }.thenBy { it.index }
+        )
+        .map { it.value }
+    val sortedKeyless =
+      sortedKeylessRaw.filterNot { it.provider.providerId == "ai-horde" } +
+        sortedKeylessRaw.filter { it.provider.providerId == "ai-horde" }
+
+    val merged =
+      if (selection is ChatModelSelection.GlobalAuto && routingPreference == RoutingPreference.LOW_COST) {
+        val freeByok =
+          sortedByok.filter { modelInfo(it.provider, it.modelId)?.tier == ModelTier.FREE }
+        val otherByok =
+          sortedByok.filterNot { modelInfo(it.provider, it.modelId)?.tier == ModelTier.FREE }
+        (freeByok + sortedKeyless + otherByok + healthyKeylessFallback).distinctBy(::candidateIdentityKey)
+      } else {
+        (sortedByok + sortedKeyless + healthyKeylessFallback).distinctBy(::candidateIdentityKey)
+      }
+
+    return enforceProviderDiversity(merged, MAX_CANDIDATES_PER_PROVIDER)
+      .take(MAX_AUTO_CANDIDATES_PER_TURN)
+  }
+
+  private fun interleaveQueues(queues: List<List<RoutedCandidate>>): List<RoutedCandidate> {
+    if (queues.isEmpty()) return emptyList()
+    val interleaved = mutableListOf<RoutedCandidate>()
+    val maxDepth = queues.maxOf { it.size }
+    for (depth in 0 until maxDepth) {
+      for (queue in queues) {
+        if (depth < queue.size) {
+          interleaved.add(queue[depth])
+        }
+      }
+    }
+    return interleaved
+  }
+
+  private fun candidateIdentityKey(candidate: RoutedCandidate): String =
+    "${candidate.provider.providerId}::${candidate.modelId}::${candidate.keyAlias}"
+
+  private fun enforceProviderDiversity(
+    candidates: List<RoutedCandidate>,
+    maxPerProvider: Int,
+  ): List<RoutedCandidate> {
+    if (candidates.size <= 1) return candidates
+    val counts = mutableMapOf<String, Int>()
+    val primaryPass = mutableListOf<RoutedCandidate>()
+    val deferredPass = mutableListOf<RoutedCandidate>()
+    for (candidate in candidates) {
+      val count = counts[candidate.provider.providerId] ?: 0
+      if (count < maxPerProvider) {
+        counts[candidate.provider.providerId] = count + 1
+        primaryPass.add(candidate)
+      } else {
+        deferredPass.add(candidate)
+      }
+    }
+    return primaryPass + deferredPass
   }
 
   internal fun rankModelsForProvider(
@@ -437,7 +536,7 @@ internal object ProviderModelRouter {
     }
   }
 
-  private fun supportsToolCalling(provider: SavedProviderConfig, modelId: String): Boolean {
+  internal fun supportsToolCalling(provider: SavedProviderConfig, modelId: String): Boolean {
     modelInfo(provider, modelId)?.supportsToolCalling?.let { return it }
     val lower = modelId.lowercase(Locale.US)
     if (listOf("embedding", "embed-", "whisper", "moderation", "rerank", "tts", "image-").any(lower::contains)) {
@@ -482,7 +581,9 @@ internal object ProviderModelRouter {
     ).any { lower.contains(it) }
   }
 
-  private const val MAX_CANDIDATES_PER_TURN = 3
+  private const val MAX_SPECIFIC_MODEL_CANDIDATES = 3
+  private const val MAX_AUTO_CANDIDATES_PER_TURN = 8
+  private const val MAX_CANDIDATES_PER_PROVIDER = 2
 
   private val PRECONFIGURED_MODELS =
     com.shellpilot.app.domain.model.PRECONFIGURED_PROVIDERS.associate { it.id to it.defaultModels }
@@ -505,21 +606,72 @@ internal object ProviderModelRouter {
     return resolveValidatedUrl(raw)
   }
 
-  fun modelsEndpointUrl(protocol: LlmProviderType, baseUrl: String): String {
+  fun modelsEndpointUrl(
+    protocol: LlmProviderType,
+    baseUrl: String,
+    providerId: String = "",
+  ): String {
     val clean = baseUrl.trim().trimEnd('/')
+    if (providerId == "ai-horde") {
+      return if (clean.endsWith("/api/v2/status/models")) "$clean?type=text"
+      else "$clean/api/v2/status/models?type=text"
+    }
     return when (protocol) {
       LlmProviderType.GEMINI ->
-        if (clean.endsWith("/v1beta")) "$clean/models" else "$clean/v1beta/models"
+        when {
+          clean.endsWith("/models") -> clean
+          clean.endsWith("/v1beta") || clean.endsWith("/v1") -> "$clean/models"
+          else -> "$clean/v1beta/models"
+        }
       LlmProviderType.ANTHROPIC ->
-        if (clean.endsWith("/v1")) "$clean/models" else "$clean/v1/models"
-      LlmProviderType.OPENAI_COMPATIBLE ->
-        clean.removeSuffix("/chat/completions").trimEnd('/') + "/models"
+        when {
+          clean.endsWith("/models") -> clean
+          clean.endsWith("/v1") -> "$clean/models"
+          else -> "$clean/v1/models"
+        }
+      LlmProviderType.OPENAI_COMPATIBLE -> {
+        val base = clean.removeSuffix("/chat/completions").trimEnd('/')
+        if (base.endsWith("/models")) base else "$base/models"
+      }
     }
   }
 
   fun chatCompletionsUrl(baseUrl: String): String {
     val clean = baseUrl.trim().trimEnd('/')
     return if (clean.endsWith("/chat/completions")) clean else "$clean/chat/completions"
+  }
+
+  fun geminiGenerateUrl(baseUrl: String, modelId: String): String {
+    val clean = baseUrl.trim().trimEnd('/')
+    val normalizedModel = modelId.removePrefix("models/")
+    return when {
+      clean.endsWith("/v1beta/models") || clean.endsWith("/v1/models") ->
+        "$clean/$normalizedModel:generateContent"
+      clean.endsWith("/v1beta") || clean.endsWith("/v1") ->
+        "$clean/models/$normalizedModel:generateContent"
+      else -> "$clean/v1beta/models/$normalizedModel:generateContent"
+    }
+  }
+
+  fun geminiStreamUrl(baseUrl: String, modelId: String): String {
+    val clean = baseUrl.trim().trimEnd('/')
+    val normalizedModel = modelId.removePrefix("models/")
+    return when {
+      clean.endsWith("/v1beta/models") || clean.endsWith("/v1/models") ->
+        "$clean/$normalizedModel:streamGenerateContent?alt=sse"
+      clean.endsWith("/v1beta") || clean.endsWith("/v1") ->
+        "$clean/models/$normalizedModel:streamGenerateContent?alt=sse"
+      else -> "$clean/v1beta/models/$normalizedModel:streamGenerateContent?alt=sse"
+    }
+  }
+
+  fun anthropicMessagesUrl(baseUrl: String): String {
+    val clean = baseUrl.trim().trimEnd('/')
+    return when {
+      clean.endsWith("/messages") -> clean
+      clean.endsWith("/v1") -> "$clean/messages"
+      else -> "$clean/v1/messages"
+    }
   }
 
   fun parseModelsResponse(
@@ -658,6 +810,13 @@ internal object ProviderModelRouter {
       }
     }
   }
+
+  private fun legacyProviderId(protocol: LlmProviderType): String =
+    when (protocol) {
+      LlmProviderType.GEMINI -> "google"
+      LlmProviderType.ANTHROPIC -> "anthropic"
+      LlmProviderType.OPENAI_COMPATIBLE -> "openai"
+    }
 
   private fun synthesizeLegacyProvider(config: LlmConfig): SavedProviderConfig =
     SavedProviderConfig(

@@ -271,7 +271,6 @@ class SecureKeyVault(
         is ChatModelSelection.ProviderAuto -> currentSel.providerId
         is ChatModelSelection.SpecificModel -> currentSel.providerId
         is ChatModelSelection.GlobalAuto -> null
-        is ChatModelSelection.FreeKeylessAuto -> null
       }
     if (selectedProviderId != null) {
       val affectedProvider =
@@ -542,7 +541,6 @@ class SecureKeyVault(
               }
             }
             is ChatModelSelection.GlobalAuto -> Unit
-            is ChatModelSelection.FreeKeylessAuto -> Unit
           }
         }
       }

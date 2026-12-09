@@ -148,9 +148,11 @@ class Phase5StreamingAndConnectionTest {
             AgentMessage(id = "welcome-proj-api", isAgent = true, timestamp = "READY", body = "Welcome"),
             AgentMessage(id = "llm_stream-1", isAgent = true, timestamp = "LLM", body = "Orphan leading assistant"),
             AgentMessage(id = "err-1", isAgent = true, timestamp = "ERR", body = "Ignore error banner"),
+            AgentMessage(id = "err_key-1", isAgent = true, timestamp = "SETUP", body = "Missing key banner"),
+            AgentMessage(id = "plan_msg-1", isAgent = true, timestamp = "PLAN", body = "Approved plan"),
             AgentMessage(id = "abort-2", isAgent = true, timestamp = "STOP", body = "Ignore abort banner"),
             AgentMessage(id = "u-1", isAgent = false, timestamp = "10:00", body = "Audit repo"),
-            AgentMessage(id = "m-1", isAgent = true, timestamp = "ANTHROPIC", body = "Checking files"),
+            AgentMessage(id = "m-1", isAgent = true, timestamp = "ANTHROPIC", body = "Checking files\n[Stream interrupted]"),
             AgentMessage(
               id = "tool-1",
               isAgent = true,
@@ -178,10 +180,11 @@ class Phase5StreamingAndConnectionTest {
         assertEquals(3, normalized.size)
         assertFalse(normalized[0].isModel)
         assertTrue(normalized[1].isModel)
+        assertEquals("Checking files", normalized[1].text)
         assertFalse(normalized[2].isModel)
         assertTrue(normalized[2].text.contains("[Tool Observations]"))
         assertTrue(normalized[2].text.contains("Proceed"))
-        assertFalse(normalized.any { it.text.contains("Welcome") || it.text.contains("Ignore") })
+        assertFalse(normalized.any { it.text.contains("Welcome") || it.text.contains("Ignore") || it.text.contains("Approved plan") || it.text.contains("Missing key") })
 
         val result =
           client.planNextTurn(sampleProject, conversation, listOf("README.md")).getOrThrow()
@@ -258,6 +261,9 @@ class Phase5StreamingAndConnectionTest {
     val dispatcher = UnconfinedTestDispatcher(testScheduler)
     val app = ApplicationProvider.getApplicationContext<Application>()
     val vault = createIsolatedVault(app, "missing_key_gate", dispatcher)
+    vault
+      .setChatModelSelection(ChatModelSelection.SpecificModel("openai", "OpenAI", "gpt-4o-mini"))
+      .getOrThrow()
     val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_gate"), dispatcher)
     repo.ensureProjectInitialized(sampleProject.id)
     val beforeFiles = repo.listDir(sampleProject.id, ".", 5).getOrThrow().map { it.path }
@@ -688,7 +694,16 @@ class Phase5StreamingAndConnectionTest {
           )
 
         waitUntil { vm.uiState.value.keySlots.isNotEmpty() }
-        assertFalse(vm.uiState.value.isActiveLlmConfigured)
+        // Unified Auto includes keyless providers, so Auto is ready out-of-the-box without a BYOK key.
+        assertTrue(vm.uiState.value.isActiveLlmConfigured)
+
+        // When pinned to a keyed provider model, isActiveLlmConfigured tracks key storage/revocation.
+        vm.onEvent(
+          MainUiEvent.SelectChatModel(
+            ChatModelSelection.SpecificModel("google", "Google Gemini", "gemini-2.5-flash")
+          )
+        )
+        waitUntil { !vm.uiState.value.isActiveLlmConfigured }
 
         vm.onEvent(MainUiEvent.StoreByokKey(SecureKeyVault.ALIAS_GEMINI, "AIzaValidTestKey9876"))
         waitUntil { vm.uiState.value.isActiveLlmConfigured }
@@ -704,11 +719,96 @@ class Phase5StreamingAndConnectionTest {
         assertTrue(vm.uiState.value.vaultStatusMessage?.contains("HTTP 200") == true)
 
         vm.onEvent(MainUiEvent.RevokeByokKey(SecureKeyVault.ALIAS_GEMINI))
+        waitUntil {
+          vm.uiState.value.keySlots.firstOrNull { it.alias == SecureKeyVault.ALIAS_GEMINI }?.isConfigured == false &&
+            vm.uiState.value.chatModelSelection == ChatModelSelection.GlobalAuto
+        }
+        assertTrue(vm.uiState.value.isActiveLlmConfigured)
+
+        vm.onEvent(
+          MainUiEvent.SelectChatModel(
+            ChatModelSelection.SpecificModel("google", "Google Gemini", "gemini-2.5-flash")
+          )
+        )
         waitUntil { !vm.uiState.value.isActiveLlmConfigured }
         assertFalse(vm.uiState.value.isActiveLlmConfigured)
       } finally {
         server.shutdown()
         db.close()
+      }
+    }
+
+  @Test
+  fun `orchestrator generates collision-free IDs across stop and restored sessions and cancellation preserves health`() =
+    runBlocking {
+      val app = ApplicationProvider.getApplicationContext<Application>()
+      val vault = createIsolatedVault(app, "resume_ids_cancel_health", Dispatchers.IO)
+      vault.setChatModelSelection(ChatModelSelection.GlobalAuto).getOrThrow()
+      val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_resume_ids"), Dispatchers.IO)
+      repo.ensureProjectInitialized(sampleProject.id)
+
+      val server = MockWebServer()
+      server.start()
+      try {
+        val healthTracker = com.shellpilot.app.data.llm.ProviderHealthTracker()
+        val client =
+          LiveAgentLlmClient(
+            keyVault = vault,
+            fileRepository = repo,
+            okHttpClient = OkHttpClient(),
+            ioDispatcher = Dispatchers.IO,
+            baseUrlOverride = server.url("/").toString(),
+            healthTracker = healthTracker,
+          )
+        val orchestrator =
+          AgentOrchestrator(
+            fileRepository = repo,
+            toolExecutor = FileToolExecutor(repo),
+            stepDelayMs = 0L,
+            dispatcher = Dispatchers.Default,
+            llmClient = client,
+          )
+
+        // Simulate restored chat history containing legacy-style IDs and stopped turn banners
+        val restored =
+          listOf(
+            AgentMessage(id = "user-101", isAgent = false, timestamp = "10:00", body = "First question"),
+            AgentMessage(id = "llm_stream-102", isAgent = true, timestamp = "LLM", body = "Partial reply"),
+            AgentMessage(id = "abort-103", isAgent = true, timestamp = "STOP", body = "Agent run cancelled by operator."),
+          )
+        orchestrator.replaceMessages(restored)
+
+        // 1. Mid-request abort must NOT mark Pollinations unhealthy
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        orchestrator.startTask(sampleProject, "Second turn before abort")
+        assertTrue(server.takeRequest(3, TimeUnit.SECONDS) != null)
+        orchestrator.abort()
+        withTimeout(3000) {
+          orchestrator.loopState.first { it is AgentLoopState.Aborted }
+        }
+
+        // 2. Resuming conversation immediately hits Pollinations (not blacklisted) and produces unique IDs
+        server.enqueue(
+          MockResponse()
+            .setResponseCode(200)
+            .addHeader("Content-Type", "text/event-stream")
+            .setBody("""data: {"choices":[{"delta":{"content":"Resumed cleanly."}}]}""" + "\n\ndata: [DONE]\n\n")
+        )
+        orchestrator.startTask(sampleProject, "Continue now")
+        val completed =
+          withTimeout(3000) {
+            orchestrator.loopState.first {
+              it is AgentLoopState.Completed || it is AgentLoopState.Error
+            }
+          }
+        assertTrue("Expected Completed after resume, got $completed", completed is AgentLoopState.Completed)
+        val allIds = orchestrator.messages.value.map { it.id }
+        assertEquals("Message IDs must be strictly unique across restored + resumed turns", allIds.size, allIds.toSet().size)
+        val resumedReq = server.takeRequest(2, TimeUnit.SECONDS)
+        assertTrue(resumedReq != null)
+        assertEquals("openai", JSONObject(resumedReq!!.body.readUtf8()).optString("model"))
+      } finally {
+        server.shutdown()
       }
     }
 

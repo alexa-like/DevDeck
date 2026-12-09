@@ -53,10 +53,16 @@ class ProviderHealthTracker(
     val httpError = error as? ProviderHttpException
     val statusCode = httpError?.statusCode
     if (statusCode == 401 || statusCode == 403) {
-      disabledKeys[KeyIdentity(candidate.provider.providerId, candidate.keyAlias)] = fingerprint
+      if (candidate.apiKey.isNotBlank()) {
+        disabledKeys[KeyIdentity(candidate.provider.providerId, candidate.keyAlias)] = fingerprint
+      } else {
+        cooldowns[identity] = cooldownDeadline(RATE_LIMIT_COOLDOWN_MS)
+      }
     } else if (statusCode == 429) {
       val cooldown = httpError.retryAfterMillis ?: RATE_LIMIT_COOLDOWN_MS
       cooldowns[identity] = cooldownDeadline(cooldown)
+    } else if (statusCode in listOf(402, 404, 405, 408, 422)) {
+      cooldowns[identity] = cooldownDeadline(UNAVAILABLE_COOLDOWN_MS)
     } else if (statusCode != null && statusCode in 500..599) {
       cooldowns[identity] = cooldownDeadline(SERVER_COOLDOWN_MS)
     } else if (httpError == null && (error is IOException || error is ProviderTransportException)) {
@@ -80,6 +86,7 @@ class ProviderHealthTracker(
 
   companion object {
     const val RATE_LIMIT_COOLDOWN_MS = 60_000L
+    const val UNAVAILABLE_COOLDOWN_MS = 60_000L
     const val SERVER_COOLDOWN_MS = 30_000L
   }
 }

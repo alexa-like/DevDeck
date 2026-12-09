@@ -67,6 +67,9 @@ fun ProviderBrandAvatar(
         "cohere" -> Canvas(modifier = Modifier.fillMaxSize()) { drawCohereMark(style.glyphColor) }
         "perplexity" -> Canvas(modifier = Modifier.fillMaxSize()) { drawPerplexityMark(style.glyphColor) }
         "together" -> Canvas(modifier = Modifier.fillMaxSize()) { drawTogetherMark(style.glyphColor) }
+        "pollinations" -> Canvas(modifier = Modifier.fillMaxSize()) { drawPollinationsMark(style.glyphColor) }
+        "kilo-gateway-free" -> Canvas(modifier = Modifier.fillMaxSize()) { drawKiloMark(style.glyphColor) }
+        "ai-horde" -> Canvas(modifier = Modifier.fillMaxSize()) { drawAiHordeMark(style.glyphColor) }
         else -> {
           val initials =
             displayName
@@ -158,6 +161,24 @@ private fun resolveBrandStyle(providerId: String): BrandVisualStyle =
         containerColor = Color(0xFF0F4C81),
         borderColor = Color(0xFF38BDF8),
         glyphColor = Color.White,
+      )
+    "pollinations" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF14532D),
+        borderColor = Color(0xFF4ADE80),
+        glyphColor = Color(0xFFDCFCE7),
+      )
+    "kilo-gateway-free" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF3B0764),
+        borderColor = Color(0xFFC084FC),
+        glyphColor = Color(0xFFF3E8FF),
+      )
+    "ai-horde" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF7C2D12),
+        borderColor = Color(0xFFFB923C),
+        glyphColor = Color(0xFFFFEDD5),
       )
     else ->
       BrandVisualStyle(
@@ -361,4 +382,45 @@ private fun DrawScope.drawTogetherMark(color: Color) {
   drawCircle(color = color, radius = r, center = top)
   drawCircle(color = color, radius = r, center = left)
   drawCircle(color = color, radius = r, center = right)
+}
+
+private fun DrawScope.drawPollinationsMark(color: Color) {
+  val cx = size.width / 2f
+  val cy = size.height / 2f
+  val petalRadius = size.minDimension * 0.16f
+  val orbit = size.minDimension * 0.25f
+  for (i in 0 until 6) {
+    val angle = (i * 60.0) * (PI / 180.0)
+    val px = cx + (cos(angle) * orbit).toFloat()
+    val py = cy + (sin(angle) * orbit).toFloat()
+    drawCircle(color = color, radius = petalRadius, center = Offset(px, py))
+  }
+  drawCircle(color = color.copy(alpha = 0.55f), radius = petalRadius * 0.9f, center = Offset(cx, cy))
+}
+
+private fun DrawScope.drawKiloMark(color: Color) {
+  val w = size.width
+  val h = size.height
+  val stroke = size.minDimension * 0.14f
+  drawLine(color, Offset(w * 0.24f, h * 0.16f), Offset(w * 0.24f, h * 0.84f), stroke, StrokeCap.Round)
+  drawLine(color, Offset(w * 0.78f, h * 0.16f), Offset(w * 0.30f, h * 0.50f), stroke, StrokeCap.Round)
+  drawLine(color, Offset(w * 0.30f, h * 0.50f), Offset(w * 0.78f, h * 0.84f), stroke, StrokeCap.Round)
+}
+
+private fun DrawScope.drawAiHordeMark(color: Color) {
+  val w = size.width
+  val h = size.height
+  val r = size.minDimension * 0.13f
+  val stroke = size.minDimension * 0.09f
+  val p1 = Offset(w * 0.5f, h * 0.18f)
+  val p2 = Offset(w * 0.2f, h * 0.48f)
+  val p3 = Offset(w * 0.8f, h * 0.48f)
+  val p4 = Offset(w * 0.32f, h * 0.82f)
+  val p5 = Offset(w * 0.68f, h * 0.82f)
+  listOf(p1 to p2, p1 to p3, p2 to p4, p3 to p5, p2 to p3, p4 to p5).forEach { (a, b) ->
+    drawLine(color = color, start = a, end = b, strokeWidth = stroke, cap = StrokeCap.Round)
+  }
+  listOf(p1, p2, p3, p4, p5).forEach { pt ->
+    drawCircle(color = color, radius = r, center = pt)
+  }
 }

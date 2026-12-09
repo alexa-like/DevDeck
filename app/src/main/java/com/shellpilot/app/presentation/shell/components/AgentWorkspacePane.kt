@@ -38,7 +38,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
@@ -198,7 +197,9 @@ fun AgentWorkspacePane(
   val context = LocalContext.current
   val visibleMessages =
     remember(messages) {
-      messages.filterNot { it.id.startsWith("welcome-") || it.id.startsWith("ready-") }
+      messages
+        .filterNot { it.id.startsWith("welcome-") || it.id.startsWith("ready-") }
+        .distinctBy { it.id }
     }
   val isEmptyChat = visibleMessages.isEmpty() && !isAgentRunning
   var webSearchEnabled by remember(workspaceId) { mutableStateOf(false) }
@@ -231,14 +232,14 @@ fun AgentWorkspacePane(
   }
 
   LaunchedEffect(newestMessageId) {
-    if (newestMessageId != null && wasNearBottom) {
-      listState.animateScrollToItem(0)
+    if (newestMessageId != null && wasNearBottom && !listState.isScrollInProgress) {
+      runCatching { listState.animateScrollToItem(0) }
     }
   }
 
   LaunchedEffect(lastBodyLength) {
-    if (visibleMessages.isNotEmpty() && wasNearBottom) {
-      listState.scrollToItem(0)
+    if (visibleMessages.isNotEmpty() && wasNearBottom && !listState.isScrollInProgress) {
+      runCatching { listState.scrollToItem(0) }
     }
   }
 
@@ -319,13 +320,7 @@ fun AgentWorkspacePane(
               LivePreviewChatCard(
                 previewState = livePreviewState,
                 theme = activeTheme,
-                onOpenPreview = {
-                  val targetUrl = livePreviewState.fullPreviewUrl
-                  if (targetUrl.isNotBlank()) {
-                    launchExternalBrowser(context, targetUrl)
-                  }
-                  onOpenLivePreview()
-                },
+                onOpenPreview = { onOpenLivePreview() },
                 onResumePreview = onStartOrResumeLivePreview,
                 onStopPreview = onStopLivePreview,
               )
@@ -1311,7 +1306,7 @@ private fun ChatInputModelSelector(
                 color = MaterialTheme.colorScheme.onSurface,
               )
               Text(
-                text = "Route across all active providers",
+                text = "Route across configured & free keyless models",
                 style = MaterialTheme.typography.labelSmall,
                 color = ShellTheme.colors.secondaryText,
               )
@@ -1344,41 +1339,6 @@ private fun ChatInputModelSelector(
             }
           },
           modifier = Modifier.testTag("model_option_global_auto"),
-        )
-
-        val isFreeKeylessAutoSelected = currentSelection is ChatModelSelection.FreeKeylessAuto
-        DropdownMenuItem(
-          text = {
-            Column {
-              Text(
-                text = "Auto (Free Keyless)",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-              Text(
-                text = "Pollinations → Kilo → AI Horde · no API key",
-                style = MaterialTheme.typography.labelSmall,
-                color = ShellTheme.colors.secondaryText,
-              )
-            }
-          },
-          leadingIcon = {
-            Icon(
-              imageVector = Icons.Outlined.AutoAwesome,
-              contentDescription = null,
-              tint =
-                if (isFreeKeylessAutoSelected) theme.accent
-                else MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.size(18.dp),
-            )
-          },
-          onClick = {
-            if (!isFreeKeylessAutoSelected) {
-              onSelectModel(ChatModelSelection.FreeKeylessAuto)
-              expanded = false
-            }
-          },
-          modifier = Modifier.testTag("model_option_free_keyless_auto"),
         )
 
         if (groupedProviders.isEmpty()) {
@@ -1589,7 +1549,6 @@ private fun AgentStatusHeader(
         if (isActiveLlmConfigured) {
           when (chatModelSelection) {
             is ChatModelSelection.GlobalAuto -> "AUTO · MULTI-PROVIDER"
-            is ChatModelSelection.FreeKeylessAuto -> "AUTO · FREE KEYLESS"
             is ChatModelSelection.ProviderAuto -> chatModelSelection.displayLabel().uppercase()
             is ChatModelSelection.SpecificModel ->
               "${chatModelSelection.providerName.uppercase()} · ${chatModelSelection.modelId}"
@@ -1977,12 +1936,13 @@ private sealed interface MessageSegment {
   data class CodeBlock(val language: String, val code: String) : MessageSegment
 }
 
+private val CODE_FENCE_REGEX = Regex("```([a-zA-Z0-9_-]*)[\\r\\n]([\\s\\S]*?)(?:```|\$)")
+
 private fun parseMessageSegments(rawText: String): List<MessageSegment> {
   val segments = mutableListOf<MessageSegment>()
-  val pattern = Regex("```([a-zA-Z0-9_-]*)[\\r\\n]([\\s\\S]*?)(?:```|\$)")
   var lastIndex = 0
 
-  for (match in pattern.findAll(rawText)) {
+  for (match in CODE_FENCE_REGEX.findAll(rawText)) {
     val start = match.range.first
     if (start > lastIndex) {
       val textBefore = rawText.substring(lastIndex, start)
@@ -2011,6 +1971,7 @@ private fun CodeBlockCard(
   language: String,
   code: String,
   theme: AppThemeSpec,
+  isStreaming: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   val clipboardManager = LocalClipboardManager.current
@@ -2031,15 +1992,19 @@ private fun CodeBlockCard(
     }
   }
 
-  val highlighted = remember(code, codeLang, isDark, theme) {
-    SyntaxHighlighter.highlight(
-      code = code,
-      language = codeLang,
-      isDarkTheme = isDark,
-      syntaxColors = theme.syntax,
-      textPrimary = theme.textPrimary,
-      textMuted = theme.textMuted,
-    )
+  val highlighted = remember(code, codeLang, isDark, theme, isStreaming) {
+    if (isStreaming) {
+      AnnotatedString(code)
+    } else {
+      SyntaxHighlighter.highlight(
+        code = code,
+        language = codeLang,
+        isDarkTheme = isDark,
+        syntaxColors = theme.syntax,
+        textPrimary = theme.textPrimary,
+        textMuted = theme.textMuted,
+      )
+    }
   }
 
   Surface(
@@ -2117,12 +2082,10 @@ private fun CodeBlockCard(
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 10.dp),
           ) {
-            SelectionContainer {
-              Text(
-                text = highlighted,
-                style = ShellCodeTextStyles.codeSnippet,
-              )
-            }
+            Text(
+              text = highlighted,
+              style = ShellCodeTextStyles.codeSnippet,
+            )
           }
         }
       }
@@ -2156,14 +2119,12 @@ private fun AgentMessageBlock(
         shadowElevation = 0.dp,
         modifier = Modifier.widthIn(max = 310.dp),
       ) {
-        SelectionContainer {
-          Text(
-            text = message.body,
-            style = MaterialTheme.typography.bodyMedium,
-            color = theme.textPrimary,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-          )
-        }
+        Text(
+          text = message.body,
+          style = MaterialTheme.typography.bodyMedium,
+          color = theme.textPrimary,
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        )
       }
     }
     return
@@ -2243,19 +2204,18 @@ private fun AgentMessageBlock(
         segments.forEach { segment ->
           when (segment) {
             is MessageSegment.Text -> {
-              SelectionContainer {
-                Text(
-                  text = segment.content,
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = if (isErrorMsg) theme.danger else theme.textPrimary,
-                )
-              }
+              Text(
+                text = segment.content,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (isErrorMsg) theme.danger else theme.textPrimary,
+              )
             }
             is MessageSegment.CodeBlock -> {
               CodeBlockCard(
                 language = segment.language,
                 code = segment.code,
                 theme = theme,
+                isStreaming = isStreaming,
               )
             }
           }

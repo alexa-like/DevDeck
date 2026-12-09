@@ -28,6 +28,15 @@ internal object MessageSerialization {
       boundRepoFullName = boundRepoFullName,
     )
 
+  private const val MAX_MESSAGE_BODY_CHARS = 120_000
+  private const val MAX_FILE_SNAPSHOT_CHARS = 48_000
+  private const val MAX_TOOL_ARGS_CHARS = 24_000
+  private const val MAX_TOOL_RESULT_JSON_CHARS = 32_000
+
+  private fun clampForDb(value: String, maxChars: Int): String =
+    if (value.length <= maxChars) value
+    else value.take(maxChars) + "\n... [truncated for persistence]"
+
   fun toEntity(
     projectId: String,
     chatId: String,
@@ -41,12 +50,12 @@ internal object MessageSerialization {
       sequenceOrder = index.toLong(),
       isAgent = message.isAgent,
       timestampLabel = message.timestamp,
-      body = message.body,
+      body = clampForDb(message.body, MAX_MESSAGE_BODY_CHARS),
       toolCallsJson = serializeToolCalls(message.toolCalls),
       toolResultsJson =
         serializeToolResults(
           results = message.toolResults,
-          reasoning = message.reasoning,
+          reasoning = message.reasoning?.let { clampForDb(it, MAX_TOOL_RESULT_JSON_CHARS) },
           totalTokens = message.totalTokens,
           contextPercent = message.contextPercent,
           latencyMs = message.latencyMs,
@@ -90,8 +99,8 @@ internal object MessageSerialization {
             }
             is AgentToolCall.WriteFile -> {
               put("path", call.path)
-              put("originalContent", call.originalContent)
-              put("proposedContent", call.proposedContent)
+              put("originalContent", clampForDb(call.originalContent, MAX_FILE_SNAPSHOT_CHARS))
+              put("proposedContent", clampForDb(call.proposedContent, MAX_FILE_SNAPSHOT_CHARS))
               put("summary", call.summary)
               put("editedByUser", call.editedByUser)
               if (call.rejectionFeedback != null) put("rejectionFeedback", call.rejectionFeedback)
@@ -99,7 +108,9 @@ internal object MessageSerialization {
             is AgentToolCall.DeleteFile -> {
               put("path", call.path)
               put("reason", call.reason)
-              if (call.originalContent.isNotEmpty()) put("originalContent", call.originalContent)
+              if (call.originalContent.isNotEmpty()) {
+                put("originalContent", clampForDb(call.originalContent, MAX_FILE_SNAPSHOT_CHARS))
+              }
               if (call.rejectionFeedback != null) put("rejectionFeedback", call.rejectionFeedback)
             }
             is AgentToolCall.CreateDir -> {
@@ -121,7 +132,7 @@ internal object MessageSerialization {
               put("limit", call.limit)
             }
             is AgentToolCall.Extension -> {
-              put("argumentsJson", call.argumentsJson)
+              put("argumentsJson", clampForDb(call.argumentsJson, MAX_TOOL_ARGS_CHARS))
               put("riskLevel", call.riskLevel.name)
             }
             is AgentToolCall.QueryMarketSnapshot -> {
@@ -342,7 +353,7 @@ internal object MessageSerialization {
           put("toolCallId", res.toolCallId)
           put("toolName", res.toolName)
           put("success", res.success)
-          put("jsonPayload", res.jsonPayload)
+          put("jsonPayload", clampForDb(res.jsonPayload, MAX_TOOL_RESULT_JSON_CHARS))
           put("summary", res.summary)
           if (res.exitCode != null) put("exitCode", res.exitCode)
           if (res.durationMs != null) put("durationMs", res.durationMs)

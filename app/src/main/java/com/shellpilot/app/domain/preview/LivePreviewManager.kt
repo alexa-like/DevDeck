@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,7 +57,14 @@ class LivePreviewManager(
   private val inactivityTimeoutMs: Long = DEFAULT_INACTIVITY_TIMEOUT_MS,
   dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-  private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+  private val scope =
+    CoroutineScope(
+      SupervisorJob() +
+        dispatcher +
+        CoroutineExceptionHandler { _, error ->
+          android.util.Log.e("LivePreviewManager", "Uncaught live preview coroutine error", error)
+        }
+    )
   private val transitionMutex = Mutex()
   private val logCounter = AtomicLong(0L)
 

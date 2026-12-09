@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,19 +54,31 @@ class SandboxTerminalClient(
   private val context: android.content.Context? = null,
 ) : SandboxTransport {
 
-  private val prootRunner = context?.let { ProotProcessRunner(it) }
+  private val prootRunner =
+    context?.let { ProotProcessRunner(it, ProotLinuxManager(it, eagerInit = false)) }
 
-  private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+  private val scope =
+    CoroutineScope(
+      SupervisorJob() +
+        dispatcher +
+        CoroutineExceptionHandler { _, error ->
+          android.util.Log.e("SandboxTerminalClient", "Uncaught terminal coroutine error", error)
+        }
+    )
   private val lineIdCounter = AtomicLong(0)
 
-  private val _connectionState =
-    MutableStateFlow(
-      if (prootRunner?.isReadyForExecution() == true) {
-        SandboxConnectionState.LOCAL_PROOT
-      } else {
-        SandboxConnectionState.DISCONNECTED
+  private val _connectionState = MutableStateFlow(SandboxConnectionState.DISCONNECTED)
+
+  init {
+    prootRunner?.let { runner ->
+      scope.launch {
+        runner.initializeIfNeeded()
+        if (_connectionState.value == SandboxConnectionState.DISCONNECTED && runner.isReadyForExecution()) {
+          _connectionState.value = SandboxConnectionState.LOCAL_PROOT
+        }
       }
-    )
+    }
+  }
   private val _terminalLines = MutableStateFlow<List<TerminalLine>>(emptyList())
   private val _lastExitCode = MutableStateFlow<Int?>(null)
   private val _commandHistory = MutableStateFlow<List<String>>(emptyList())

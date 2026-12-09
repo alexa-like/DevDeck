@@ -333,10 +333,10 @@ class MultiProviderAndModelSelectorTest {
     }
 
   @Test
-  fun `free keyless auto omits auth headers and polls AI Horde after retryable failures`() = runTest {
+  fun `global auto omits auth headers preserves POST across redirects and fails over on 405`() = runTest {
     val dispatcher = UnconfinedTestDispatcher(testScheduler)
     val app = ApplicationProvider.getApplicationContext<Application>()
-    val vault = createIsolatedVault(app, "free_keyless_auto", dispatcher)
+    val vault = createIsolatedVault(app, "global_keyless_auto", dispatcher)
     val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_free_keyless"), dispatcher)
     repo.ensureProjectInitialized(sampleProject.id)
 
@@ -351,7 +351,7 @@ class MultiProviderAndModelSelectorTest {
           ioDispatcher = dispatcher,
           baseUrlOverride = server.url("/").toString(),
         )
-      vault.setChatModelSelection(ChatModelSelection.FreeKeylessAuto).getOrThrow()
+      vault.setChatModelSelection(ChatModelSelection.GlobalAuto).getOrThrow()
       assertTrue(client.isConfigured())
       server.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":"rate limited"}"""))
       server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"unavailable"}"""))
@@ -377,17 +377,18 @@ class MultiProviderAndModelSelectorTest {
       assertEquals(null, pollinations.getHeader("Authorization"))
       val kilo = server.takeRequest()
       assertEquals("/chat/completions", kilo.path)
-      assertEquals("kilo/auto-free", kilo.body.readUtf8().let { org.json.JSONObject(it).optString("model") })
+      assertEquals("kilo-auto/free", kilo.body.readUtf8().let { org.json.JSONObject(it).optString("model") })
       assertEquals(null, kilo.getHeader("Authorization"))
       val hordeSubmit = server.takeRequest()
-      assertEquals("/api/v2/generate/async", hordeSubmit.path)
+      assertEquals("/api/v2/generate/text/async", hordeSubmit.path)
       assertEquals("0000000000", hordeSubmit.getHeader("apikey"))
       assertEquals(null, hordeSubmit.getHeader("Authorization"))
       val hordeStatus = server.takeRequest()
-      assertEquals("/api/v2/generate/status/horde-job-123", hordeStatus.path)
+      assertEquals("/api/v2/generate/text/status/horde-job-123", hordeStatus.path)
       assertEquals("0000000000", hordeStatus.getHeader("apikey"))
 
-      val strictClient =
+      // Fresh client: verify 301 redirect preserves POST (prevents 405), and actual 405 fails over cleanly
+      val freshClient =
         LiveAgentLlmClient(
           keyVault = vault,
           fileRepository = repo,
@@ -395,25 +396,38 @@ class MultiProviderAndModelSelectorTest {
           ioDispatcher = dispatcher,
           baseUrlOverride = server.url("/").toString(),
         )
-      server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"invalid request"}"""))
-      assertTrue(
-        strictClient
+      server.enqueue(MockResponse().setResponseCode(301).addHeader("Location", "/v2/chat/completions"))
+      server.enqueue(MockResponse().setResponseCode(405).setBody(""))
+      server.enqueue(
+        MockResponse()
+          .setResponseCode(200)
+          .addHeader("Content-Type", "text/event-stream")
+          .setBody("""data: {"choices":[{"delta":{"content":"Recovered after 301 POST + 405 failover."}}]}""" + "\n\ndata: [DONE]\n\n")
+      )
+      val failover405 =
+        freshClient
           .planNextTurn(
             project = sampleProject,
-            conversation = listOf(AgentMessage("u-keyless-400", false, "NOW", "Say hello.")),
+            conversation = listOf(AgentMessage("u-keyless-405", false, "NOW", "Say hello.")),
             workspaceFiles = emptyList(),
           )
-          .isFailure
-      )
-      assertEquals(1, server.requestCount - 4)
-      assertEquals("/chat/completions", server.takeRequest().path)
+          .getOrThrow()
+      assertEquals("Recovered after 301 POST + 405 failover.", failover405.assistantMessage)
+      assertEquals("kilo-auto/free", failover405.modelUsed)
+      val firstReq = server.takeRequest()
+      assertEquals("POST", firstReq.method)
+      val redirectedReq = server.takeRequest()
+      assertEquals("POST", redirectedReq.method)
+      assertEquals("/v2/chat/completions", redirectedReq.path)
+      val kiloReq = server.takeRequest()
+      assertEquals("POST", kiloReq.method)
     } finally {
       server.shutdown()
     }
   }
 
   @Test
-  fun `free keyless auto falls back after a provider read timeout`() = runTest {
+  fun `global auto falls back after a provider read timeout`() = runTest {
     val dispatcher = UnconfinedTestDispatcher(testScheduler)
     val app = ApplicationProvider.getApplicationContext<Application>()
     val vault = createIsolatedVault(app, "free_keyless_timeout", dispatcher)
@@ -434,7 +448,7 @@ class MultiProviderAndModelSelectorTest {
           ioDispatcher = dispatcher,
           baseUrlOverride = server.url("/").toString(),
         )
-      vault.setChatModelSelection(ChatModelSelection.FreeKeylessAuto).getOrThrow()
+      vault.setChatModelSelection(ChatModelSelection.GlobalAuto).getOrThrow()
       server.enqueue(
         MockResponse()
           .setResponseCode(200)
@@ -462,13 +476,113 @@ class MultiProviderAndModelSelectorTest {
         ).getOrThrow()
 
       assertEquals("Kilo recovered.", result.assistantMessage)
-      assertEquals("kilo/auto-free", result.modelUsed)
+      assertEquals("kilo-auto/free", result.modelUsed)
       assertEquals("/chat/completions", server.takeRequest().path)
-      assertEquals("kilo/auto-free", org.json.JSONObject(server.takeRequest().body.readUtf8()).optString("model"))
+      assertEquals("kilo-auto/free", org.json.JSONObject(server.takeRequest().body.readUtf8()).optString("model"))
     } finally {
       server.shutdown()
     }
   }
+
+  @Test
+  fun `global auto fails over on 401 403 404 and supports keyless model fetch and optional keys`() =
+    runTest {
+      val dispatcher = UnconfinedTestDispatcher(testScheduler)
+      val app = ApplicationProvider.getApplicationContext<Application>()
+      val vault = createIsolatedVault(app, "keyless_fetch_failover", dispatcher)
+      val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_keyless_fetch_failover"), dispatcher)
+      repo.ensureProjectInitialized(sampleProject.id)
+
+      val server = MockWebServer()
+      server.start()
+      try {
+        val client =
+          LiveAgentLlmClient(
+            keyVault = vault,
+            fileRepository = repo,
+            okHttpClient = OkHttpClient(),
+            ioDispatcher = dispatcher,
+            baseUrlOverride = server.url("/").toString(),
+          )
+
+        // 1. Keyless fetchProviderModels & testSingleModel for AI Horde & Kilo with zero keys
+        val aiHorde = vault.observeProviderConfigs().value.first { it.providerId == "ai-horde" }
+        server.enqueue(
+          MockResponse()
+            .setResponseCode(200)
+            .setBody("""[{"name":"aphrodite/llama-3.1-8b","count":3},{"name":"koboldcpp/mistral","count":1}]""")
+        )
+        val hordeModels = client.fetchProviderModels(aiHorde).getOrThrow()
+        assertEquals(listOf("aphrodite/llama-3.1-8b", "koboldcpp/mistral"), hordeModels.map { it.id })
+        assertTrue(hordeModels.all { it.tier == com.shellpilot.app.domain.model.ModelTier.FREE })
+        val hordeListReq = server.takeRequest()
+        assertEquals("/api/v2/status/models?type=text", hordeListReq.path)
+        assertEquals(null, hordeListReq.getHeader("Authorization"))
+
+        server.enqueue(
+          MockResponse()
+            .setResponseCode(200)
+            .setBody("""[{"name":"aphrodite/llama-3.1-8b","count":3}]""")
+        )
+        val hordePing = client.testSingleModel(aiHorde, "aphrodite/llama-3.1-8b").getOrThrow()
+        assertTrue(hordePing.contains("aphrodite/llama-3.1-8b"))
+        server.takeRequest()
+
+        // 2. Failover across 401 (pollinations) -> 404 (kilo) -> 200 (ai-horde)
+        vault.setChatModelSelection(ChatModelSelection.GlobalAuto).getOrThrow()
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"anon limit"}"""))
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"model route changed"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"horde-401-404"}"""))
+        server.enqueue(
+          MockResponse()
+            .setResponseCode(200)
+            .setBody("""{"done":true,"faulted":false,"generations":[{"text":"Recovered after 401 and 404."}]}""")
+        )
+        val failoverRes =
+          client.planNextTurn(
+            project = sampleProject,
+            conversation = listOf(AgentMessage("u-401", false, "NOW", "Refactor MainActivity.kt")),
+            workspaceFiles = emptyList(),
+          ).getOrThrow()
+        assertEquals("Recovered after 401 and 404.", failoverRes.assistantMessage)
+        assertEquals("horde", failoverRes.modelUsed)
+        repeat(4) { server.takeRequest() }
+
+        // 3. Optional key stored on Pollinations is sent as Bearer token on requests
+        vault.storeKey("byok_pollinations_keyless", "pk_user_tier_123".toCharArray()).getOrThrow()
+        val freshClient =
+          LiveAgentLlmClient(
+            keyVault = vault,
+            fileRepository = repo,
+            okHttpClient = OkHttpClient(),
+            ioDispatcher = dispatcher,
+            baseUrlOverride = server.url("/").toString(),
+          )
+        server.enqueue(
+          MockResponse()
+            .setResponseCode(200)
+            .addHeader("Content-Type", "text/event-stream")
+            .setBody(
+              """
+              data: {"choices":[{"delta":{"content":"Pollinations optional key worked."}}]}
+
+              data: [DONE]
+              """.trimIndent()
+            )
+        )
+        val optRes =
+          freshClient.planNextTurn(
+            project = sampleProject,
+            conversation = listOf(AgentMessage("u-opt", false, "NOW", "Hello")),
+            workspaceFiles = emptyList(),
+          ).getOrThrow()
+        assertEquals("Pollinations optional key worked.", optRes.assistantMessage)
+        val authedPollinations = server.takeRequest()
+        assertEquals("Bearer pk_user_tier_123", authedPollinations.getHeader("Authorization"))
+      } finally {
+        server.shutdown()
+      }
+    }
 
   @Test
   fun `providerConfigSection renders directory list grid and dedicated detail controls`() {
@@ -638,7 +752,7 @@ class MultiProviderAndModelSelectorTest {
         displayName = "Pollinations AI",
         slug = "pollinations",
         protocol = LlmProviderType.OPENAI_COMPATIBLE,
-        baseUrl = "https://pollinations.ai",
+        baseUrl = "https://gen.pollinations.ai/v1",
         keystoreAlias = "byok_pollinations_keyless",
         enabledModelIds = listOf("openai"),
         requiresApiKey = false,
@@ -670,7 +784,7 @@ class MultiProviderAndModelSelectorTest {
     composeRule.onNodeWithTag("chat_model_selector_button").performClick()
     composeRule.onNodeWithTag("chat_model_dropdown").assertIsDisplayed()
     composeRule.onNodeWithTag("model_option_global_auto").assertIsDisplayed()
-    composeRule.onNodeWithTag("model_option_free_keyless_auto").assertIsDisplayed()
+    composeRule.onNodeWithTag("model_option_free_keyless_auto").assertDoesNotExist()
     composeRule.onNodeWithTag("model_option_pollinations_openai").assertIsDisplayed()
 
     // Google has 2 models -> google/auto must appear at top of Google Gemini group
@@ -685,8 +799,8 @@ class MultiProviderAndModelSelectorTest {
     composeRule.onNodeWithTag("model_option_provider_auto_openai").assertDoesNotExist()
     composeRule.onNodeWithTag("model_option_openai_gpt-4o-mini").assertIsDisplayed()
 
-    composeRule.onNodeWithTag("model_option_free_keyless_auto").performClick()
-    assertEquals(ChatModelSelection.FreeKeylessAuto, selectedModel)
+    composeRule.onNodeWithTag("model_option_global_auto").performClick()
+    assertEquals(ChatModelSelection.GlobalAuto, selectedModel)
     composeRule.onNodeWithTag("chat_model_selector_button").performClick()
 
     // Select google/auto
@@ -743,5 +857,82 @@ class MultiProviderAndModelSelectorTest {
     composeRule.onNodeWithText("1.2s").assertIsDisplayed()
     composeRule.onNodeWithTag("tool_call_card_read-1").assertDoesNotExist()
     composeRule.onNodeWithTag("tool_result_card_read-1").assertDoesNotExist()
+  }
+
+  @Test
+  fun `providerConfigSection displays keyless providers and allows fetch and test without a key`() {
+    var fetchedProviderId: String? = null
+    var pingedModel: String? = null
+    val providers =
+      PRECONFIGURED_PROVIDERS.map { entry ->
+        SavedProviderConfig(
+          providerId = entry.id,
+          displayName = entry.displayName,
+          slug = entry.slug,
+          protocol = entry.protocol,
+          baseUrl = entry.defaultBaseUrl,
+          keystoreAlias = entry.keystoreAlias,
+          defaultModel = entry.defaultModel,
+          fetchedModels = entry.defaultModels,
+          enabledModelIds =
+            if (entry.requiresApiKey) emptyList() else entry.defaultModels.map { it.id },
+          requiresApiKey = entry.requiresApiKey,
+        )
+      }
+
+    composeRule.setContent {
+      val selectedState = androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf("pollinations")
+      }
+      val detailOpenState = androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(false)
+      }
+      ShellPilotTheme(darkTheme = true) {
+        androidx.compose.foundation.layout.Column(
+          modifier =
+            androidx.compose.ui.Modifier.verticalScroll(
+              androidx.compose.foundation.rememberScrollState()
+            )
+        ) {
+          ProviderConfigSection(
+            providers = providers,
+            selectedProviderId = selectedState.value,
+            isDetailOpen = detailOpenState.value,
+            viewMode = com.shellpilot.app.presentation.shell.ProviderViewMode.LIST,
+            isTestingKey = false,
+            keyValidationMessage = null,
+            keyValidationSuccess = null,
+            isFetchingModels = false,
+            testingModelIds = emptySet(),
+            onChangeViewMode = {},
+            onOpenProviderDetail = {
+              selectedState.value = it
+              detailOpenState.value = true
+            },
+            onSelectProvider = { selectedState.value = it },
+            onTestProviderKey = { _, _, _, _, _ -> },
+            onSavePreconfiguredKey = { _, _ -> },
+            onSaveCustomProvider = { _, _, _, _, _ -> },
+            onRevokeProviderKey = {},
+            onDeleteCustomProvider = {},
+            onFetchModels = { fetchedProviderId = it },
+            onTestSingleModel = { _, m -> pingedModel = m },
+            onTestAllModels = { _, _ -> },
+            onSaveEnabledModels = { _, _ -> },
+          )
+        }
+      }
+    }
+
+    composeRule.onNodeWithTag("provider_card_pollinations").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("provider_card_kilo-gateway-free").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("provider_card_ai-horde").performScrollTo().assertIsDisplayed()
+
+    composeRule.onNodeWithTag("provider_card_pollinations").performScrollTo().performClick()
+    composeRule.onNodeWithText("KEYLESS FREE").assertIsDisplayed()
+    composeRule.onNodeWithTag("provider_fetch_models_button").performScrollTo().performClick()
+    assertEquals("pollinations", fetchedProviderId)
+    composeRule.onNodeWithTag("test_model_button_openai").performScrollTo().performClick()
+    assertEquals("openai", pingedModel)
   }
 }

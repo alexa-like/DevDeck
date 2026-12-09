@@ -334,7 +334,12 @@ class LocalWorkspaceFileRepository(
     val canonicalRoot = root.canonicalFile
     for (child in children) {
       if (out.size >= MAX_TREE_NODES) break
-      val rel = child.canonicalFile.relativeTo(canonicalRoot).invariantSeparatorsPath
+      val canonicalChild = runCatching { child.canonicalFile }.getOrNull() ?: continue
+      val rel =
+        runCatching { canonicalChild.relativeTo(canonicalRoot).invariantSeparatorsPath }
+          .getOrNull()
+          ?: continue
+      if (rel.startsWith("..")) continue
       out.add(
         FileNode(
           path = rel,

@@ -25,11 +25,13 @@ import com.shellpilot.app.domain.repository.SandboxTransport
 import com.shellpilot.app.domain.repository.ToolExecutor
 import com.shellpilot.app.domain.repository.WebSearchPort
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,7 +75,11 @@ class AgentOrchestrator(
   private val sandboxTransport: SandboxTransport? = null,
   private val onWorkspaceFilesMutated: ((project: ProjectContext, paths: List<String>) -> Unit)? = null,
 ) {
-  private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+  private val uncaughtScopeHandler =
+    CoroutineExceptionHandler { _, error ->
+      _loopState.value = AgentLoopState.Error(error.message ?: "Unexpected agent failure")
+    }
+  private val scope = CoroutineScope(SupervisorJob() + dispatcher + uncaughtScopeHandler)
   private val idCounter = AtomicInteger(100)
 
   private val _loopState = MutableStateFlow<AgentLoopState>(AgentLoopState.Idle)
@@ -244,7 +250,7 @@ class AgentOrchestrator(
         )
       } else {
         val msg =
-          "No API key is bound for the active LLM provider. Open the Keys tab to bind a Gemini, Anthropic, or OpenAI key before running tasks."
+          "No API key is bound for the active LLM provider. Open the Keys tab to bind a key, or switch the model selector to Auto to route across free keyless and configured providers."
         _loopState.value = AgentLoopState.Error("BYOK API key required for active LLM provider.")
         appendMessage(
           AgentMessage(
@@ -515,7 +521,7 @@ class AgentOrchestrator(
         throw error
       }
       _loopState.value =
-        AgentLoopState.Thinking(step, "Streaming plan from active BYOK LLM provider...")
+        AgentLoopState.Thinking(step, "Streaming plan from active LLM provider...")
 
       val workspaceFiles =
         fileRepository
@@ -534,6 +540,11 @@ class AgentOrchestrator(
       val conversationForTurn = _messages.value + listOfNotNull(webSearchContext)
       val toolCallStarted = AtomicBoolean(false)
       val onStreamEvent: (LlmStreamEvent) -> Unit = streamEvent@{ event ->
+        if (event is LlmStreamEvent.ProviderSelected) {
+          _loopState.value =
+            AgentLoopState.Thinking(step, "Connected to ${event.providerId} · ${event.modelId}...")
+          return@streamEvent
+        }
         if (event is LlmStreamEvent.ToolCallStarted) {
           toolCallStarted.set(true)
           return@streamEvent
@@ -1507,11 +1518,14 @@ class AgentOrchestrator(
         }
       if (mutatedPaths.isNotEmpty()) {
         activeProjectForCallback?.let { proj ->
-          onWorkspaceFilesMutated?.invoke(proj, mutatedPaths)
+          runCatching { onWorkspaceFilesMutated?.invoke(proj, mutatedPaths) }
         }
       }
     }
   }
 
-  private fun nextId(prefix: String): String = "$prefix-${idCounter.incrementAndGet()}"
+  private fun nextId(prefix: String): String {
+    val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+    return "$prefix-$suffix-${idCounter.incrementAndGet()}"
+  }
 }

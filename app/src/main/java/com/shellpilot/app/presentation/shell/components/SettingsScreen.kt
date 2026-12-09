@@ -433,7 +433,7 @@ private fun SettingsMenuList(
           SettingsSection.ACCOUNT -> uiState.accountProfile.username
           SettingsSection.APPEARANCE -> uiState.themeMode.name
           SettingsSection.PROVIDERS ->
-            "${uiState.providerConfigs.count { it.isKeyConfigured }} READY"
+            "${uiState.providerConfigs.count { !it.requiresApiKey || it.isKeyConfigured }} READY"
           SettingsSection.SANDBOX ->
             uiState.sandboxProviders
               .firstOrNull { it.providerId == uiState.activeSandboxProviderId }

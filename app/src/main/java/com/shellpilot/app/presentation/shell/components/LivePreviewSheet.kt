@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -959,6 +960,24 @@ private fun PreviewWebViewHost(
                   "Preview load error: ${error?.description ?: "Failed to load $url"}",
                 )
               }
+            }
+
+            override fun onRenderProcessGone(
+              view: WebView?,
+              detail: RenderProcessGoneDetail?,
+            ): Boolean {
+              onWebConsoleMessage(
+                true,
+                "Preview renderer stopped cleanly; tap Reload to restart.",
+              )
+              if (view === webViewRef) {
+                webViewRef = null
+              }
+              runCatching {
+                (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                view?.destroy()
+              }
+              return true
             }
 
             override fun onReceivedHttpError(

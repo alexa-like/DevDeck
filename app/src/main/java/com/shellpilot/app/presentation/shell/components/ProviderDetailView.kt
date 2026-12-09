@@ -219,13 +219,14 @@ internal fun ProviderDetailView(
             )
           }
           if (!isCreatingCustom && activeProvider != null) {
+            val isReady = !activeProvider.requiresApiKey || activeProvider.isKeyConfigured
             Surface(
               shape = MaterialTheme.shapes.extraSmall,
               color = MaterialTheme.colorScheme.surface,
               border =
                 BorderStroke(
                   1.dp,
-                  if (activeProvider.isKeyConfigured) ShellTheme.colors.diffAddedText
+                  if (isReady) ShellTheme.colors.diffAddedText
                   else ShellTheme.colors.border,
                 ),
               tonalElevation = 0.dp,
@@ -233,14 +234,15 @@ internal fun ProviderDetailView(
             ) {
               Text(
                 text =
-                  if (activeProvider.isKeyConfigured) {
-                    "${activeProvider.apiKeys.size.coerceAtLeast(1)} KEY(S)"
-                  } else {
-                    "NO KEY"
+                  when {
+                    activeProvider.isKeyConfigured ->
+                      "${activeProvider.apiKeys.size.coerceAtLeast(1)} KEY(S)"
+                    !activeProvider.requiresApiKey -> "KEYLESS FREE"
+                    else -> "NO KEY"
                   },
                 style = ShellCodeTextStyles.toolBadge,
                 color =
-                  if (activeProvider.isKeyConfigured) ShellTheme.colors.diffAddedText
+                  if (isReady) ShellTheme.colors.diffAddedText
                   else ShellTheme.colors.secondaryText,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
               )
@@ -544,6 +546,7 @@ internal fun ProviderDetailView(
             when {
               isCreatingCustom -> "INITIAL API KEY"
               activeProvider?.apiKeys?.isNotEmpty() == true -> "ADD ANOTHER API KEY"
+              activeProvider?.requiresApiKey == false -> "ADD OPTIONAL API KEY"
               else -> "ADD API KEY"
             },
           style = ShellCodeTextStyles.toolBadge,
@@ -582,10 +585,10 @@ internal fun ProviderDetailView(
             },
             label = {
               Text(
-                if (activeProvider?.isKeyConfigured == true && !isCreatingCustom) {
-                  "New API Key"
-                } else {
-                  "API Key"
+                when {
+                  activeProvider?.isKeyConfigured == true && !isCreatingCustom -> "New API Key"
+                  activeProvider?.requiresApiKey == false && !isCreatingCustom -> "Optional API Key"
+                  else -> "API Key"
                 }
               )
             },
@@ -809,6 +812,7 @@ internal fun ProviderDetailView(
     if (!isCreatingCustom && activeProvider != null) {
       HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
 
+      val canUseModelsWithoutSavedKey = !activeProvider.requiresApiKey || activeProvider.isKeyConfigured
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -822,10 +826,13 @@ internal fun ProviderDetailView(
           )
           Text(
             text =
-              if (activeProvider.isKeyConfigured) {
-                "${activeProvider.fetchedModels.size} available · shared across ${activeProvider.apiKeys.size.coerceAtLeast(1)} key(s)"
-              } else {
-                "${activeProvider.fetchedModels.size} defaults · add an API key to fetch or test"
+              when {
+                activeProvider.isKeyConfigured ->
+                  "${activeProvider.fetchedModels.size} available · shared across ${activeProvider.apiKeys.size.coerceAtLeast(1)} key(s)"
+                !activeProvider.requiresApiKey ->
+                  "${activeProvider.fetchedModels.size} available · keyless ready (optional key supported)"
+                else ->
+                  "${activeProvider.fetchedModels.size} defaults · add an API key to fetch or test"
               },
             style = MaterialTheme.typography.bodySmall,
             color = ShellTheme.colors.secondaryText,
@@ -836,7 +843,7 @@ internal fun ProviderDetailView(
 
         OutlinedButton(
           onClick = { onFetchModels(activeProvider.providerId) },
-          enabled = activeProvider.isKeyConfigured && !isFetchingModels,
+          enabled = canUseModelsWithoutSavedKey && !isFetchingModels,
           shape = MaterialTheme.shapes.small,
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface),
           modifier = Modifier.heightIn(min = 48.dp).testTag("provider_fetch_models_button"),
@@ -956,7 +963,7 @@ internal fun ProviderDetailView(
                 onTestAllModels(activeProvider.providerId, filteredModels.map { it.id })
               }
             },
-            enabled = activeProvider.isKeyConfigured && (filteredModels.isNotEmpty() || isBatchTestingModels),
+            enabled = canUseModelsWithoutSavedKey && (filteredModels.isNotEmpty() || isBatchTestingModels),
             shape = MaterialTheme.shapes.small,
             border =
               BorderStroke(
@@ -1130,7 +1137,7 @@ internal fun ProviderDetailView(
 
                 OutlinedButton(
                   onClick = { onTestSingleModel(activeProvider.providerId, model.id) },
-                  enabled = activeProvider.isKeyConfigured && !isTestingThis,
+                  enabled = canUseModelsWithoutSavedKey && !isTestingThis,
                   shape = MaterialTheme.shapes.extraSmall,
                   border = BorderStroke(1.dp, ShellTheme.colors.border),
                   contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
@@ -1188,7 +1195,11 @@ internal fun ProviderDetailView(
           Text(
             text =
               if (activeProvider.fetchedModels.isEmpty()) {
-                "No models listed yet. Save an API key and tap Fetch Models."
+                if (!activeProvider.requiresApiKey) {
+                  "No models listed yet. Tap Fetch Models to load available models."
+                } else {
+                  "No models listed yet. Save an API key and tap Fetch Models."
+                }
               } else {
                 "No models match the current Free/Paid filter or search query."
               },

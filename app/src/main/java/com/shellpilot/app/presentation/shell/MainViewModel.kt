@@ -453,17 +453,9 @@ class MainViewModel(
     livePreviewManager.previewState
       .onEach { preview ->
         _uiState.update { state ->
-          val prev = state.livePreviewState
-          val becameRunning =
-            preview.status == LivePreviewStatus.RUNNING &&
-              preview.fullPreviewUrl.isNotBlank() &&
-              (prev.status != LivePreviewStatus.RUNNING ||
-                prev.fullPreviewUrl != preview.fullPreviewUrl)
           state.copy(
             livePreviewState = preview,
             isPreviewViewerOpen = false,
-            pendingExternalPreviewUrl =
-              if (becameRunning) preview.fullPreviewUrl else state.pendingExternalPreviewUrl,
           )
         }
       }
@@ -3616,8 +3608,14 @@ class MainViewModel(
 
   private suspend fun refreshRecentChatsInternal(projects: List<ProjectContext>) {
     if (projects.isEmpty()) return
-    val summaries = workspaceRepository.loadRecentChatSummaries(projects)
-    _uiState.update { it.copy(recentChats = summaries) }
+    try {
+      val summaries = workspaceRepository.loadRecentChatSummaries(projects)
+      _uiState.update { it.copy(recentChats = summaries) }
+    } catch (error: CancellationException) {
+      throw error
+    } catch (error: Exception) {
+      Log.e("MainViewModel", "Failed to load recent chat summaries.", error)
+    }
   }
 
   private suspend fun refreshChatsInternal(projectId: String) {

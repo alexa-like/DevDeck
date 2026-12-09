@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Message
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -856,6 +857,18 @@ private fun RealEmbeddedBrowserWebView(
                 view?.canGoForward() == true,
                 null,
               )
+            }
+
+            override fun onRenderProcessGone(
+              view: WebView?,
+              detail: RenderProcessGoneDetail?,
+            ): Boolean {
+              onSecurityWarning("Browser renderer restarted after memory pressure; reload page.")
+              runCatching {
+                (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                view?.destroy()
+              }
+              return true
             }
 
             override fun onReceivedError(

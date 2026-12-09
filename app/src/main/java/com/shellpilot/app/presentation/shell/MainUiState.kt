@@ -166,10 +166,7 @@ data class MainUiState(
   val isActiveLlmConfigured: Boolean
     get() =
       when (val sel = chatModelSelection) {
-        is ChatModelSelection.GlobalAuto ->
-          providerConfigs.any { it.isKeyConfigured } ||
-            keySlots.firstOrNull { it.alias == llmConfig.activeProvider.slotAlias }?.isConfigured == true
-        is ChatModelSelection.FreeKeylessAuto -> true
+        is ChatModelSelection.GlobalAuto -> true
         is ChatModelSelection.ProviderAuto ->
           providerConfigs.firstOrNull { it.providerId == sel.providerId }
             ?.let { !it.requiresApiKey || it.isKeyConfigured } == true

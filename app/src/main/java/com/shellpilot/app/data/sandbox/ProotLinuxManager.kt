@@ -34,6 +34,7 @@ import okhttp3.Request
 class ProotLinuxManager(
   private val context: Context,
   private val ubuntuProvisioner: UbuntuProvisioner = UbuntuProvisioner(),
+  eagerInit: Boolean = true,
 ) {
 
   private val TAG = "ProotLinuxManager"
@@ -57,6 +58,13 @@ class ProotLinuxManager(
     get() = ubuntuProvisioner.progress
 
   init {
+    if (eagerInit) {
+      ensureEnvironmentInitialized()
+      refreshEnvironmentSnapshot()
+    }
+  }
+
+  fun initializeIfNeeded() {
     ensureEnvironmentInitialized()
     refreshEnvironmentSnapshot()
   }

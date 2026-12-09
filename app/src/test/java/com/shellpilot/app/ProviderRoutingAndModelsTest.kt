@@ -65,6 +65,9 @@ class ProviderRoutingAndModelsTest {
       keylessProviders.map { it.id }.toSet(),
     )
     assertTrue(keylessProviders.all { it.defaultModels.any { model -> model.tier == ModelTier.FREE } })
+    assertEquals("https://gen.pollinations.ai/v1", PRECONFIGURED_PROVIDERS.first { it.id == "pollinations" }.defaultBaseUrl)
+    assertEquals("https://ai-gateway.kilo.ai/api/v1", PRECONFIGURED_PROVIDERS.first { it.id == "kilo-gateway-free" }.defaultBaseUrl)
+    assertEquals("https://aihorde.net", PRECONFIGURED_PROVIDERS.first { it.id == "ai-horde" }.defaultBaseUrl)
     val openRouter = PRECONFIGURED_PROVIDERS.first { it.id == "openrouter" }
     assertTrue(openRouter.defaultModels.any { it.tier == ModelTier.FREE })
     assertTrue(openRouter.defaultModels.any { it.tier == ModelTier.PAID })
@@ -75,7 +78,7 @@ class ProviderRoutingAndModelsTest {
   }
 
   @Test
-  fun `free keyless auto resolves providers in fallback order without credentials`() = runTest {
+  fun `global auto resolves keyless providers in fallback order without credentials`() = runTest {
     val providers =
       PRECONFIGURED_PROVIDERS
         .filterNot { it.requiresApiKey }
@@ -96,7 +99,7 @@ class ProviderRoutingAndModelsTest {
     val vault =
       FakeKeyVaultRepository(
         providers = providers,
-        selection = ChatModelSelection.FreeKeylessAuto,
+        selection = ChatModelSelection.GlobalAuto,
         secrets = emptyMap(),
       )
 
@@ -113,10 +116,160 @@ class ProviderRoutingAndModelsTest {
     )
     assertTrue(candidates.all { it.apiKey.isEmpty() })
     assertEquals(
-      listOf("openai", "kilo/auto-free", "horde"),
+      listOf("openai", "kilo-auto/free", "horde"),
       candidates.map { it.modelId },
     )
+    assertEquals(
+      ChatModelSelection.GlobalAuto,
+      ChatModelSelection.deserialize("free_keyless_auto", providers),
+    )
   }
+
+  @Test
+  fun `global auto unifies BYOK and keyless providers and honors low cost preference`() = runTest {
+    val openaiEntry = PRECONFIGURED_PROVIDERS.first { it.id == "openai" }
+    val openaiConfig =
+      SavedProviderConfig(
+        providerId = openaiEntry.id,
+        displayName = openaiEntry.displayName,
+        slug = openaiEntry.slug,
+        protocol = openaiEntry.protocol,
+        baseUrl = openaiEntry.defaultBaseUrl,
+        keystoreAlias = openaiEntry.keystoreAlias,
+        isKeyConfigured = true,
+        apiKeys = listOf(ProviderApiKeyEntry("k1", openaiEntry.keystoreAlias, "Primary")),
+        defaultModel = openaiEntry.defaultModel,
+        fetchedModels = openaiEntry.defaultModels,
+        enabledModelIds = listOf("gpt-4o"),
+        requiresApiKey = true,
+      )
+    val keylessConfigs =
+      PRECONFIGURED_PROVIDERS
+        .filterNot { it.requiresApiKey }
+        .map { entry ->
+          SavedProviderConfig(
+            providerId = entry.id,
+            displayName = entry.displayName,
+            slug = entry.slug,
+            protocol = entry.protocol,
+            baseUrl = entry.defaultBaseUrl,
+            keystoreAlias = entry.keystoreAlias,
+            defaultModel = entry.defaultModel,
+            fetchedModels = entry.defaultModels,
+            enabledModelIds = entry.defaultModels.map { it.id },
+            requiresApiKey = false,
+          )
+        }
+    val vault =
+      FakeKeyVaultRepository(
+        providers = listOf(openaiConfig) + keylessConfigs,
+        selection = ChatModelSelection.GlobalAuto,
+        secrets = mapOf(openaiEntry.keystoreAlias to "sk-openai-test"),
+      )
+
+    val balanced =
+      ProviderModelRouter.resolveCandidates(
+        keyVault = vault,
+        conversation = listOf(AgentMessage("user", false, "NOW", "hello")),
+        routingPreference = RoutingPreference.BALANCED,
+        baseUrlOverride = null,
+      )
+    assertEquals("openai", balanced.first().provider.providerId)
+    assertTrue(balanced.any { it.provider.providerId == "pollinations" })
+    assertTrue(balanced.any { it.provider.providerId == "kilo-gateway-free" })
+
+    val lowCost =
+      ProviderModelRouter.resolveCandidates(
+        keyVault = vault,
+        conversation = listOf(AgentMessage("user", false, "NOW", "hello")),
+        routingPreference = RoutingPreference.LOW_COST,
+        baseUrlOverride = null,
+      )
+    val firstKeylessIdx = lowCost.indexOfFirst { !it.provider.requiresApiKey }
+    val firstPaidByokIdx = lowCost.indexOfFirst { it.provider.providerId == "openai" }
+    assertTrue(firstKeylessIdx in 0 until firstPaidByokIdx)
+  }
+
+  @Test
+  fun `global auto and pinned ai-horde remain routable on coding prompts and support optional keys`() =
+    runTest {
+      val providers =
+        PRECONFIGURED_PROVIDERS
+          .filterNot { it.requiresApiKey }
+          .map { entry ->
+            if (entry.id == "pollinations") {
+              SavedProviderConfig(
+                providerId = entry.id,
+                displayName = entry.displayName,
+                slug = entry.slug,
+                protocol = entry.protocol,
+                baseUrl = entry.defaultBaseUrl,
+                keystoreAlias = entry.keystoreAlias,
+                isKeyConfigured = true,
+                apiKeys = listOf(ProviderApiKeyEntry("pk1", entry.keystoreAlias, "Optional")),
+                defaultModel = entry.defaultModel,
+                fetchedModels = entry.defaultModels,
+                enabledModelIds = entry.defaultModels.map { it.id },
+                requiresApiKey = false,
+              )
+            } else {
+              SavedProviderConfig(
+                providerId = entry.id,
+                displayName = entry.displayName,
+                slug = entry.slug,
+                protocol = entry.protocol,
+                baseUrl = entry.defaultBaseUrl,
+                keystoreAlias = entry.keystoreAlias,
+                defaultModel = entry.defaultModel,
+                fetchedModels = entry.defaultModels,
+                enabledModelIds = entry.defaultModels.map { it.id },
+                requiresApiKey = false,
+              )
+            }
+          }
+      val manyFiles = (1..80).map { "src/module_$it/VeryLongFileNameForTokenBudgetCheck_$it.kt" }
+
+      val autoVault =
+        FakeKeyVaultRepository(
+          providers = providers,
+          selection = ChatModelSelection.GlobalAuto,
+          secrets = mapOf("byok_pollinations_keyless" to "pk_optional_secret"),
+        )
+      val codingPrompt = listOf(AgentMessage("user", false, "NOW", "Refactor MainViewModel.kt and run tests"))
+      val autoCandidates =
+        ProviderModelRouter.resolveCandidates(
+          keyVault = autoVault,
+          conversation = codingPrompt,
+          workspaceFiles = manyFiles,
+          baseUrlOverride = null,
+        )
+      assertEquals(
+        listOf("pollinations", "kilo-gateway-free", "ai-horde"),
+        autoCandidates.map { it.provider.providerId },
+      )
+      assertEquals("pk_optional_secret", autoCandidates.first().apiKey)
+      assertEquals("", autoCandidates[1].apiKey)
+      assertEquals("", autoCandidates[2].apiKey)
+
+      val hordeVault =
+        FakeKeyVaultRepository(
+          providers = providers,
+          selection = ChatModelSelection.SpecificModel("ai-horde", "AI Horde (Anonymous)", "horde"),
+          secrets = emptyMap(),
+          llmConfig = LlmConfig(customBaseUrl = "https://custom-proxy.example.com/v1"),
+        )
+      val pinnedHorde =
+        ProviderModelRouter.resolveCandidates(
+          keyVault = hordeVault,
+          conversation = codingPrompt,
+          workspaceFiles = manyFiles,
+          baseUrlOverride = null,
+        )
+      assertEquals(1, pinnedHorde.size)
+      assertEquals("ai-horde", pinnedHorde.first().provider.providerId)
+      assertEquals("https://aihorde.net", pinnedHorde.first().baseUrl)
+      assertEquals("", pinnedHorde.first().apiKey)
+    }
 
   @Test
   fun `modelTierClassifier distinguishes free and paid tiers from pricing and catalog`() {
@@ -318,6 +471,29 @@ class ProviderRoutingAndModelsTest {
     tracker.recordFailure(candidate, ProviderHttpException(401, null, "invalid key"))
     assertFalse(tracker.isAvailable(candidate))
     assertTrue(tracker.isAvailable(candidate.copy(apiKey = "updated-key")))
+
+    val keylessCandidate =
+      RoutedCandidate(
+        provider =
+          SavedProviderConfig(
+            providerId = "pollinations",
+            displayName = "Pollinations AI",
+            slug = "pollinations",
+            protocol = LlmProviderType.OPENAI_COMPATIBLE,
+            baseUrl = "https://gen.pollinations.ai/v1",
+            keystoreAlias = "byok_pollinations_keyless",
+            requiresApiKey = false,
+          ),
+        modelId = "openai",
+        apiKey = "",
+        baseUrl = "https://gen.pollinations.ai/v1",
+      )
+    tracker.recordFailure(keylessCandidate, ProviderHttpException(401, null, "anon rate limit"))
+    assertFalse(tracker.isAvailable(keylessCandidate))
+    now += 31_000L
+    assertFalse(tracker.isAvailable(keylessCandidate))
+    now += 30_000L
+    assertTrue(tracker.isAvailable(keylessCandidate))
   }
 
   @Test
@@ -355,16 +531,59 @@ class ProviderRoutingAndModelsTest {
     assertTrue(candidates.all { it.modelId == "gpt-4o-mini" })
   }
 
+  @Test
+  fun `provider health cools down HTTP 405 routes and router normalizes endpoint paths`() {
+    var now = 1_000L
+    val tracker = ProviderHealthTracker { now }
+    val pollinations =
+      SavedProviderConfig(
+        providerId = "pollinations",
+        displayName = "Pollinations AI",
+        slug = "pollinations",
+        protocol = LlmProviderType.OPENAI_COMPATIBLE,
+        baseUrl = "https://gen.pollinations.ai/v1",
+        keystoreAlias = "byok_pollinations_keyless",
+        requiresApiKey = false,
+      )
+    val candidate = RoutedCandidate(pollinations, "openai", "", pollinations.baseUrl)
+    tracker.recordFailure(candidate, ProviderHttpException(405, null, ""))
+    assertFalse(tracker.isAvailable(candidate))
+    now += 61_000L
+    assertTrue(tracker.isAvailable(candidate))
+
+    assertEquals(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+      ProviderModelRouter.geminiStreamUrl("https://generativelanguage.googleapis.com/v1beta/", "gemini-2.5-flash"),
+    )
+    assertEquals(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      ProviderModelRouter.geminiGenerateUrl("https://generativelanguage.googleapis.com/v1beta", "models/gemini-2.5-flash"),
+    )
+    assertEquals(
+      "https://api.anthropic.com/v1/messages",
+      ProviderModelRouter.anthropicMessagesUrl("https://api.anthropic.com/v1"),
+    )
+    assertEquals(
+      "https://api.anthropic.com/v1/messages",
+      ProviderModelRouter.anthropicMessagesUrl("https://api.anthropic.com/v1/messages"),
+    )
+    assertEquals(
+      "https://api.openai.com/v1/models",
+      ProviderModelRouter.modelsEndpointUrl(LlmProviderType.OPENAI_COMPATIBLE, "https://api.openai.com/v1/models"),
+    )
+  }
+
   private class FakeKeyVaultRepository(
     providers: List<SavedProviderConfig>,
     selection: ChatModelSelection,
     private val secrets: Map<String, String>,
+    private val llmConfig: LlmConfig = LlmConfig(),
   ) : KeyVaultRepository {
     private val _providers = MutableStateFlow(providers)
     private val _selection = MutableStateFlow(selection)
 
     override fun observeKeySlots(): Flow<List<ProviderKeySlot>> = MutableStateFlow(emptyList())
-    override fun observeLlmConfig(): StateFlow<LlmConfig> = MutableStateFlow(LlmConfig())
+    override fun observeLlmConfig(): StateFlow<LlmConfig> = MutableStateFlow(llmConfig)
     override fun observeBiometricLockEnabled(): StateFlow<Boolean> = MutableStateFlow(false)
     override fun observeIsVaultUnlocked(): StateFlow<Boolean> = MutableStateFlow(true)
     override fun observeProviderConfigs(): StateFlow<List<SavedProviderConfig>> = _providers

@@ -19,6 +19,8 @@ class ProotProcessRunner(
   val linuxManager: ProotLinuxManager = ProotLinuxManager(context),
 ) {
 
+  fun initializeIfNeeded() = linuxManager.initializeIfNeeded()
+
   fun isAvailable(): Boolean = linuxManager.isProotAvailable()
 
   fun isReadyForExecution(): Boolean = linuxManager.isReadyForExecution()
