@@ -18,10 +18,12 @@ concurrency:
 
 jobs:
   build-branch-apk:
-    name: Test and build branch APK
+    name: Test and build install-compatible APK
     if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      GITHUB_OAUTH_CLIENT_ID: ${{ vars.GITHUB_OAUTH_CLIENT_ID }}
 
     steps:
       - name: Check out repository
@@ -43,17 +45,31 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Create temporary debug signing key
+      - name: Check signing secrets and decode keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          keytool -genkeypair -v \
-            -keystore debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          set +x
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" ||
+                -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "::error::One or more required Android signing secrets are missing."
+            exit 1
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/shellpilot-branch-${GITHUB_RUN_ID}.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          if [[ ! -s "$KEYSTORE_PATH" ]]; then
+            echo "::error::The configured Android keystore could not be decoded."
+            exit 1
+          fi
+          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
 
       - name: Run unit tests
         run: >-
@@ -66,20 +82,43 @@ jobs:
           --tests "com.shellpilot.app.MainViewModelTest"
           --tests "com.shellpilot.app.GitHubOAuthDeviceFlowTest"
 
-      - name: Build debug APK
-        run: ./gradlew --no-daemon :app:assembleDebug
+      - name: Determine Android build code
+        id: build_identity
+        run: |
+          APP_BUILD_CODE=$((2000000000 + GITHUB_RUN_NUMBER))
+          if (( APP_BUILD_CODE < 1 || APP_BUILD_CODE > 2100000000 )); then
+            echo "::error::Generated Android build code is outside the supported range."
+            exit 1
+          fi
+          echo "app_build_code=$APP_BUILD_CODE" >> "$GITHUB_OUTPUT"
 
-      - name: Upload branch APK artifact
+      - name: Build install-compatible release APK
+        run: >-
+          ./gradlew --no-daemon :app:assembleRelease
+          -PappBuildCode=${{ steps.build_identity.outputs.app_build_code }}
+
+      - name: Verify release signing certificate
+        env:
+          EXPECTED_CERT_SHA256: 05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e
+        run: |
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          APK_CERT_SHA256="$($ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner verify --print-certs "$APK_PATH" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]')"
+          if [[ "$APK_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo "::error::The APK is not signed with the established ShellPilot certificate."
+            exit 1
+          fi
+
+      - name: Upload branch release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: shellpilot-debug-apk-${{ github.run_number }}
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: shellpilot-release-apk-${{ github.run_number }}
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 7
 
-      - name: Remove temporary debug signing key
+      - name: Remove temporary signing key
         if: always()
-        run: rm -f -- debug.keystore
+        run: rm -f -- "$RUNNER_TEMP/shellpilot-branch-${GITHUB_RUN_ID}.jks"
 
   build:
     name: Test and build signed release APK
