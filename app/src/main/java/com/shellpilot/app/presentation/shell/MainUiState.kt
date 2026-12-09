@@ -1,5 +1,6 @@
 package com.shellpilot.app.presentation.shell
 
+import com.shellpilot.app.domain.agent.AgentCheckpointSummary
 import com.shellpilot.app.domain.agent.HitlDecision
 import com.shellpilot.app.domain.model.AccountProfile
 import com.shellpilot.app.domain.model.AppUpdateState
@@ -149,6 +150,7 @@ data class MainUiState(
   val browserState: BrowserState = BrowserState(),
   val notes: List<WorkspaceNote> = emptyList(),
   val selectedNoteId: String? = null,
+  val latestCheckpoint: AgentCheckpointSummary? = null,
 ) {
   val isAgentRunning: Boolean
     get() =
@@ -195,6 +197,7 @@ sealed interface MainUiEvent {
     val webSearchEnabled: Boolean = false,
   ) : MainUiEvent
   data object AbortAgent : MainUiEvent
+  data object RollbackAgentCheckpoint : MainUiEvent
   data class OpenToolApproval(val toolCall: AgentToolCall?) : MainUiEvent
   data class SubmitHitlDecision(val toolCallId: String, val decision: HitlDecision) : MainUiEvent
   data class SetSessionAutoAllow(val enabled: Boolean) : MainUiEvent

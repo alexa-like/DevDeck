@@ -78,4 +78,6 @@
     <string name="cd_open_pages_switcher">Open pages switcher</string>
     <string name="cd_close_pages_switcher">Close pages switcher</string>
     <string name="cd_attach_context">Attach workspace context</string>
+    <string name="action_rollback_checkpoint">Rollback</string>
+    <string name="cd_rollback_checkpoint">Roll back files to pre-edit checkpoint</string>
 </resources>

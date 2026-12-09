@@ -101,6 +101,13 @@ private fun buildLightweightSummary(toolCall: AgentToolCall): PermissionSummary 
         metaBadge = "${toolCall.path} · ${toolCall.proposedContent.length} bytes",
       )
     }
+    is AgentToolCall.PatchFile -> {
+      PermissionSummary(
+        headline = "Agent wants to patch 1 file",
+        targetDetail = toolCall.summary.ifBlank { toolCall.path },
+        metaBadge = "${toolCall.path} · -${toolCall.searchBlock.length}/+${toolCall.replaceBlock.length} chars",
+      )
+    }
     is AgentToolCall.DeleteFile ->
       PermissionSummary(
         headline = "Agent wants to delete 1 file",
@@ -225,6 +232,23 @@ fun DiffApprovalSheet(
                 removedCount = diff.removedCount,
               )
             }
+          }
+          is AgentToolCall.PatchFile -> {
+            val baseOld = toolCall.originalContent.ifEmpty { toolCall.searchBlock }
+            val baseNew = toolCall.proposedContent.ifEmpty { toolCall.replaceBlock }
+            val diff =
+              UnifiedDiffGenerator.computeDiff(
+                oldContent = baseOld,
+                newContent = baseNew,
+                filePath = toolCall.path,
+              )
+            DiffRenderModel(
+              filePath = diff.filePath,
+              header = diff.header,
+              lines = diff.lines,
+              addedCount = diff.addedCount,
+              removedCount = diff.removedCount,
+            )
           }
           else -> null
         }

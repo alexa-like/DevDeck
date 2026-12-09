@@ -11,6 +11,7 @@ import com.shellpilot.app.domain.repository.ToolExecutor
 import com.shellpilot.app.domain.repository.WebSearchPort
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -46,6 +47,8 @@ class FileToolExecutor(
   private val gitSyncPort: GitSyncPort? = null,
   private val webSearchPort: WebSearchPort? = null,
   private val toolRegistry: AgentToolRegistry = AgentToolRegistry(),
+  private val onBeforeFileMutate: (suspend (projectId: String, relativePath: String) -> Unit)? = null,
+  private val onAfterFileMutated: (suspend (projectId: String, relativePath: String) -> List<String>)? = null,
 ) : ToolExecutor {
 
   override suspend fun dispatchToolCall(
@@ -191,26 +194,46 @@ class FileToolExecutor(
       is AgentToolCall.Extension -> toolRegistry.execute(projectId, toolCall)
 
       is AgentToolCall.WriteFile -> {
+        runBeforeMutationHook(projectId, toolCall.path)
         val result = fileRepository.writeFile(projectId, toolCall.path, toolCall.proposedContent)
         result.fold(
           onSuccess = {
+            val diagnostics = runAfterMutationHook(projectId, toolCall.path)
             val payload =
-              """{"tool":"write_file","status":"applied","path":"${JsonUtils.escape(toolCall.path)}","bytes_written":${toolCall.proposedContent.length},"edited_by_user":${toolCall.editedByUser}}"""
+              JSONObject()
+                .put("tool", "write_file")
+                .put("status", "applied")
+                .put("path", toolCall.path)
+                .put("bytes_written", toolCall.proposedContent.length)
+                .put("edited_by_user", toolCall.editedByUser)
+                .apply {
+                  if (diagnostics.isNotEmpty()) {
+                    put("preview_diagnostics", JSONArray(diagnostics))
+                  }
+                }
+                .toString()
+            val baseSummary =
+              if (toolCall.editedByUser) "Applied user-edited patch to ${toolCall.path}."
+              else "Applied patch to ${toolCall.path} (${toolCall.proposedContent.length} bytes)."
+            val summary =
+              if (diagnostics.isEmpty()) baseSummary
+              else "$baseSummary\nBuild/preview diagnostics:\n${diagnostics.joinToString("\n")}"
             ToolExecutionResult(
               toolCallId = toolCall.id,
               toolName = toolCall.toolName,
               success = true,
               jsonPayload = payload,
-              summary =
-                if (toolCall.editedByUser) "Applied user-edited patch to ${toolCall.path}."
-                else "Applied patch to ${toolCall.path} (${toolCall.proposedContent.length} bytes).",
+              summary = summary,
             )
           },
           onFailure = { error -> errorResult(toolCall, error) },
         )
       }
 
+      is AgentToolCall.PatchFile -> executePatchFile(projectId, toolCall)
+
       is AgentToolCall.DeleteFile -> {
+        runBeforeMutationHook(projectId, toolCall.path)
         val result = fileRepository.deleteFile(projectId, toolCall.path)
         result.fold(
           onSuccess = {
@@ -435,6 +458,205 @@ class FileToolExecutor(
     return name.startsWith(".env") ||
       name in SENSITIVE_SEARCH_FILE_NAMES ||
       SENSITIVE_SEARCH_FILE_SUFFIXES.any { suffix -> name.endsWith(suffix) }
+  }
+
+  private suspend fun runBeforeMutationHook(projectId: String, relativePath: String) {
+    try {
+      onBeforeFileMutate?.invoke(projectId, relativePath)
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (_: Throwable) {
+      // Never block an approved edit if checkpoint callback fails unexpectedly.
+    }
+  }
+
+  private suspend fun runAfterMutationHook(projectId: String, relativePath: String): List<String> =
+    try {
+      onAfterFileMutated?.invoke(projectId, relativePath).orEmpty()
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (_: Throwable) {
+      emptyList()
+    }
+
+  private suspend fun executePatchFile(
+    projectId: String,
+    toolCall: AgentToolCall.PatchFile,
+  ): ToolExecutionResult {
+    if (toolCall.searchBlock.isEmpty()) {
+      return errorResult(
+        toolCall,
+        IllegalArgumentException("search_block must not be empty for patch_file."),
+      )
+    }
+
+    val currentContent =
+      fileRepository.readFile(projectId, toolCall.path).getOrElse { err ->
+        return errorResult(toolCall, err)
+      }
+
+    if (toolCall.editedByUser && toolCall.proposedContent.isNotEmpty()) {
+      runBeforeMutationHook(projectId, toolCall.path)
+      return fileRepository.writeFile(projectId, toolCall.path, toolCall.proposedContent).fold(
+        onSuccess = {
+          val diagnostics = runAfterMutationHook(projectId, toolCall.path)
+          val payload =
+            JSONObject()
+              .put("tool", "patch_file")
+              .put("status", "applied")
+              .put("path", toolCall.path)
+              .put("bytes_written", toolCall.proposedContent.length)
+              .put("edited_by_user", true)
+              .apply {
+                if (diagnostics.isNotEmpty()) {
+                  put("preview_diagnostics", JSONArray(diagnostics))
+                }
+              }
+              .toString()
+          val baseSummary = "Applied user-edited patch to ${toolCall.path}."
+          ToolExecutionResult(
+            toolCallId = toolCall.id,
+            toolName = toolCall.toolName,
+            success = true,
+            jsonPayload = payload,
+            summary =
+              if (diagnostics.isEmpty()) baseSummary
+              else "$baseSummary\nBuild/preview diagnostics:\n${diagnostics.joinToString("\n")}",
+          )
+        },
+        onFailure = { error -> errorResult(toolCall, error) },
+      )
+    }
+
+    val matchOffsets = findExactOccurrences(currentContent, toolCall.searchBlock)
+    if (matchOffsets.isEmpty()) {
+      val contextHint = buildZeroMatchLineContext(currentContent, toolCall.searchBlock)
+      val errMsg =
+        "search_block was not found verbatim in ${toolCall.path}. Use read_file or inspect the excerpt below and supply an exact unique match.\n$contextHint"
+      val payload =
+        JSONObject()
+          .put("tool", "patch_file")
+          .put("status", "error")
+          .put("path", toolCall.path)
+          .put("match_count", 0)
+          .put("error", errMsg)
+          .toString()
+      return ToolExecutionResult(
+        toolCallId = toolCall.id,
+        toolName = toolCall.toolName,
+        success = false,
+        jsonPayload = payload,
+        summary = "patch_file failed: search_block matched 0 locations in ${toolCall.path}.",
+      )
+    }
+
+    if (matchOffsets.size > 1) {
+      val lineNumbers = matchOffsets.map { offsetToLineNumber(currentContent, it) }
+      val errMsg =
+        "search_block matched ${matchOffsets.size} locations in ${toolCall.path} (at line(s) ${lineNumbers.joinToString(", ")}). Include more surrounding lines so search_block matches uniquely."
+      val payload =
+        JSONObject()
+          .put("tool", "patch_file")
+          .put("status", "error")
+          .put("path", toolCall.path)
+          .put("match_count", matchOffsets.size)
+          .put("match_lines", JSONArray(lineNumbers))
+          .put("error", errMsg)
+          .toString()
+      return ToolExecutionResult(
+        toolCallId = toolCall.id,
+        toolName = toolCall.toolName,
+        success = false,
+        jsonPayload = payload,
+        summary = "patch_file failed: search_block matched ${matchOffsets.size} locations (lines ${lineNumbers.joinToString(", ")}).",
+      )
+    }
+
+    val matchStart = matchOffsets.single()
+    val matchLine = offsetToLineNumber(currentContent, matchStart)
+    val updatedContent =
+      buildString(currentContent.length - toolCall.searchBlock.length + toolCall.replaceBlock.length) {
+        append(currentContent, 0, matchStart)
+        append(toolCall.replaceBlock)
+        append(currentContent, matchStart + toolCall.searchBlock.length, currentContent.length)
+      }
+
+    runBeforeMutationHook(projectId, toolCall.path)
+    return fileRepository.writeFile(projectId, toolCall.path, updatedContent).fold(
+      onSuccess = {
+        val diagnostics = runAfterMutationHook(projectId, toolCall.path)
+        val payload =
+          JSONObject()
+            .put("tool", "patch_file")
+            .put("status", "applied")
+            .put("path", toolCall.path)
+            .put("bytes_written", updatedContent.length)
+            .put("replaced_at_line", matchLine)
+            .apply {
+              if (diagnostics.isNotEmpty()) {
+                put("preview_diagnostics", JSONArray(diagnostics))
+              }
+            }
+            .toString()
+        val baseSummary = "Patched ${toolCall.path} at line $matchLine (${updatedContent.length} bytes)."
+        ToolExecutionResult(
+          toolCallId = toolCall.id,
+          toolName = toolCall.toolName,
+          success = true,
+          jsonPayload = payload,
+          summary =
+            if (diagnostics.isEmpty()) baseSummary
+            else "$baseSummary\nBuild/preview diagnostics:\n${diagnostics.joinToString("\n")}",
+        )
+      },
+      onFailure = { error -> errorResult(toolCall, error) },
+    )
+  }
+
+  private fun findExactOccurrences(haystack: String, needle: String): List<Int> {
+    val indices = mutableListOf<Int>()
+    var searchFrom = 0
+    while (searchFrom <= haystack.length - needle.length) {
+      val idx = haystack.indexOf(needle, startIndex = searchFrom)
+      if (idx < 0) break
+      indices.add(idx)
+      searchFrom = idx + needle.length.coerceAtLeast(1)
+    }
+    return indices
+  }
+
+  private fun offsetToLineNumber(text: String, offset: Int): Int {
+    var line = 1
+    val limit = offset.coerceIn(0, text.length)
+    for (i in 0 until limit) {
+      if (text[i] == '\n') line++
+    }
+    return line
+  }
+
+  private fun buildZeroMatchLineContext(content: String, searchBlock: String): String {
+    val lines = content.lines()
+    if (lines.isEmpty()) return "(File is empty)"
+    val hintToken =
+      searchBlock.lines().firstOrNull { it.trim().length >= 4 }?.trim().orEmpty()
+    val candidateLineIdx =
+      if (hintToken.isNotEmpty()) {
+        lines.indexOfFirst { it.contains(hintToken, ignoreCase = true) }
+      } else {
+        -1
+      }
+    val startIdx =
+      if (candidateLineIdx >= 0) (candidateLineIdx - 6).coerceAtLeast(0)
+      else 0
+    val endIdx =
+      if (candidateLineIdx >= 0) (candidateLineIdx + 12).coerceAtMost(lines.lastIndex)
+      else (lines.lastIndex).coerceAtMost(35)
+    return buildString {
+      append("File lines ${startIdx + 1}..${endIdx + 1} of ${lines.size}:")
+      for (i in startIdx..endIdx) {
+        append("\n${i + 1}: ${lines[i].take(200)}")
+      }
+    }
   }
 
   private fun errorResult(

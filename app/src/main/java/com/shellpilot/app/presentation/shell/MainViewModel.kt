@@ -70,6 +70,7 @@ import com.shellpilot.app.domain.repository.MarketStreamSource
 import com.shellpilot.app.domain.repository.SandboxTransport
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -156,7 +157,12 @@ class MainViewModel(
     val agentToolRegistry =
       AgentToolRegistry(BrowserToolPlugins.createAll(browserControllerService))
     val llmClient: AgentLlmClient =
-      LiveAgentLlmClient(keyVault, fileRepository, toolRegistry = agentToolRegistry)
+      LiveAgentLlmClient(
+        keyVault = keyVault,
+        fileRepository = fileRepository,
+        toolRegistry = agentToolRegistry,
+        sandboxTransport = sandboxTransport,
+      )
     val keylessWebSearchClient = KeylessWebSearchClient()
     val workspaceRepository = PersistentWorkspaceRepository(workspaceDao, fileRepository)
     val userPreferencesRepository = UserPreferencesRepository.create(application)
@@ -166,6 +172,7 @@ class MainViewModel(
         sandboxTransport = sandboxTransport,
         sandboxProviderClient = sandboxProviderClient,
       )
+    private val orchestratorRef = AtomicReference<AgentOrchestrator?>(null)
     val orchestrator =
       AgentOrchestrator(
         fileRepository = fileRepository,
@@ -177,6 +184,21 @@ class MainViewModel(
             gitSyncPort = gitClient,
             webSearchPort = BraveWebSearchClient(keyVault),
             toolRegistry = agentToolRegistry,
+            onBeforeFileMutate = { projectId, relPath ->
+              orchestratorRef.get()?.capturePreEditCheckpoint(projectId, relPath)
+            },
+            onAfterFileMutated = { projectId, relPath ->
+              val proj =
+                workspaceRepository.getAvailableProjects().firstOrNull { it.id == projectId }
+                  ?: ProjectContext(
+                    id = projectId,
+                    name = projectId,
+                    branch = "main",
+                    sandboxImage = "ubuntu:24.04",
+                    remotePath = "/root/projects/$projectId",
+                  )
+              livePreviewManager.awaitPostEditDiagnostics(proj, listOf(relPath))
+            },
           ),
         initialMessages = workspaceRepository.getInitialMessages(),
         llmClient = llmClient,
@@ -185,7 +207,8 @@ class MainViewModel(
         onWorkspaceFilesMutated = { project, paths ->
           livePreviewManager.onWorkspaceFilesChangedAsync(project, paths)
         },
-      )
+        browserPort = browserControllerService,
+      ).also { orchestratorRef.set(it) }
   }
 
   private constructor(application: Application, deps: DefaultDependencies) : this(
@@ -498,12 +521,19 @@ class MainViewModel(
         }
         if (loopState is AgentLoopState.Observing &&
           (loopState.toolName == "write_file" ||
+            loopState.toolName == "patch_file" ||
             loopState.toolName == "delete_file" ||
             loopState.toolName == "create_dir")
         ) {
           val activeProj = _uiState.value.activeProject
           livePreviewManager.onWorkspaceFilesChangedAsync(activeProj, listOf(loopState.toolName))
         }
+      }
+      .launchIn(viewModelScope)
+
+    orchestrator.latestCheckpoint
+      .onEach { checkpoint ->
+        _uiState.update { it.copy(latestCheckpoint = checkpoint) }
       }
       .launchIn(viewModelScope)
 
@@ -811,6 +841,16 @@ class MainViewModel(
       is MainUiEvent.AbortAgent -> {
         orchestrator.abort()
         _uiState.update { it.copy(selectedToolForApproval = null) }
+      }
+
+      is MainUiEvent.RollbackAgentCheckpoint -> {
+        viewModelScope.launch {
+          orchestrator.rollbackLatestCheckpoint()
+          val activeProj = _uiState.value.activeProject
+          fileRepository.refreshFileTree(activeProj.id)
+          refreshGitStatusInternal(activeProj.id)
+          livePreviewManager.onWorkspaceFilesChangedAsync(activeProj, listOf("rollback"))
+        }
       }
 
       is MainUiEvent.OpenToolApproval -> {

@@ -433,6 +433,10 @@ fun MainScreen(
                         onRegenerateReply = { msgId ->
                           onEvent(MainUiEvent.RegenerateAgentReply(msgId))
                         },
+                        latestCheckpoint = uiState.latestCheckpoint,
+                        onRollbackCheckpoint = {
+                          onEvent(MainUiEvent.RollbackAgentCheckpoint)
+                        },
                         projectName = uiState.activeProject.name,
                         projectBranch = uiState.activeProject.branch,
                         userName = uiState.accountProfile?.username?.takeIf { it.isNotBlank() } ?: "Alex",

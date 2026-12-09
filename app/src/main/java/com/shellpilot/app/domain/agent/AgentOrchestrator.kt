@@ -1,5 +1,6 @@
 package com.shellpilot.app.domain.agent
 
+import com.shellpilot.app.domain.browser.BrowserAutomationPort
 import com.shellpilot.app.domain.diff.UnifiedDiffGenerator
 import com.shellpilot.app.domain.model.AgentEffort
 import com.shellpilot.app.domain.model.AgentLoopState
@@ -25,6 +26,8 @@ import com.shellpilot.app.domain.repository.SandboxTransport
 import com.shellpilot.app.domain.repository.ToolExecutor
 import com.shellpilot.app.domain.repository.WebSearchPort
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
+import java.net.URI
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
@@ -51,6 +54,14 @@ private const val WEB_SEARCH_CONTEXT_MESSAGE_ID = "web-search-context"
 private const val WEB_SEARCH_RESULT_LIMIT = 5
 private const val MAX_SEARCH_SNIPPET_LENGTH = 1_200
 
+data class AgentCheckpointSummary(
+  val id: String,
+  val projectId: String,
+  val label: String,
+  val fileCount: Int,
+  val createdAtMs: Long = System.currentTimeMillis(),
+)
+
 sealed interface HitlDecision {
   data object Approve : HitlDecision
   data object AutoAllowSession : HitlDecision
@@ -74,6 +85,7 @@ class AgentOrchestrator(
   private val webSearchPort: WebSearchPort? = null,
   private val sandboxTransport: SandboxTransport? = null,
   private val onWorkspaceFilesMutated: ((project: ProjectContext, paths: List<String>) -> Unit)? = null,
+  private val browserPort: BrowserAutomationPort? = null,
 ) {
   private val uncaughtScopeHandler =
     CoroutineExceptionHandler { _, error ->
@@ -94,6 +106,14 @@ class AgentOrchestrator(
   private val _alwaysAllowGlobal = MutableStateFlow(false)
   val alwaysAllowGlobal: StateFlow<Boolean> = _alwaysAllowGlobal.asStateFlow()
 
+  private val checkpointLock = Any()
+  private var activeRunCheckpointId: String? = null
+  private var checkpointProjectId: String? = null
+  private var checkpointLabel: String = ""
+  private var checkpointSnapshots = linkedMapOf<String, String?>()
+  private val _latestCheckpoint = MutableStateFlow<AgentCheckpointSummary?>(null)
+  val latestCheckpoint: StateFlow<AgentCheckpointSummary?> = _latestCheckpoint.asStateFlow()
+
   private var activeJob: Job? = null
   private var pendingDeferred: CompletableDeferred<HitlDecision>? = null
   private var pendingToolId: String? = null
@@ -111,10 +131,94 @@ class AgentOrchestrator(
     _autoAllowSession.value = false
   }
 
+  suspend fun capturePreEditCheckpoint(
+    projectId: String,
+    relativePath: String,
+  ) {
+    val cleanPath = relativePath.trim().trimStart('/')
+    if (cleanPath.isEmpty()) return
+    val alreadyCaptured =
+      synchronized(checkpointLock) {
+        checkpointProjectId == projectId &&
+          activeRunCheckpointId != null &&
+          checkpointSnapshots.containsKey(cleanPath)
+      }
+    if (alreadyCaptured) return
+    val preEditContent = fileRepository.readFile(projectId, cleanPath).getOrNull()
+    synchronized(checkpointLock) {
+      if (checkpointProjectId != projectId || activeRunCheckpointId == null) {
+        activeRunCheckpointId = nextId("ckpt")
+        checkpointProjectId = projectId
+        checkpointLabel = cleanPath.substringAfterLast('/')
+        checkpointSnapshots = linkedMapOf()
+      }
+      if (!checkpointSnapshots.containsKey(cleanPath)) {
+        checkpointSnapshots[cleanPath] = preEditContent
+      }
+      _latestCheckpoint.value =
+        AgentCheckpointSummary(
+          id = requireNotNull(activeRunCheckpointId),
+          projectId = projectId,
+          label = checkpointLabel.ifBlank { cleanPath },
+          fileCount = checkpointSnapshots.size,
+        )
+    }
+  }
+
+  suspend fun rollbackLatestCheckpoint(): Result<String> {
+    val (summary, entries) =
+      synchronized(checkpointLock) {
+        val currentSummary = _latestCheckpoint.value
+          ?: return Result.failure(IllegalStateException("No workspace checkpoint available to roll back."))
+        val copy = checkpointSnapshots.toMap()
+        activeRunCheckpointId = null
+        checkpointProjectId = null
+        checkpointLabel = ""
+        checkpointSnapshots = linkedMapOf()
+        _latestCheckpoint.value = null
+        currentSummary to copy
+      }
+    val mutatedPaths = mutableListOf<String>()
+    for ((path, originalContent) in entries) {
+      val opResult =
+        if (originalContent != null) {
+          fileRepository.writeFile(summary.projectId, path, originalContent)
+        } else {
+          fileRepository.deleteFile(summary.projectId, path)
+        }
+      opResult.onFailure { err ->
+        return Result.failure(err)
+      }
+      mutatedPaths += path
+    }
+    if (mutatedPaths.isNotEmpty()) {
+      activeProjectForCallback?.takeIf { it.id == summary.projectId }?.let { proj ->
+        runCatching { onWorkspaceFilesMutated?.invoke(proj, mutatedPaths) }
+      }
+    }
+    val notice = "Rolled back ${mutatedPaths.size} file(s) from checkpoint (${summary.label})."
+    appendMessage(
+      AgentMessage(
+        id = nextId("rollback"),
+        isAgent = true,
+        timestamp = "UNDO",
+        body = notice,
+      )
+    )
+    return Result.success(notice)
+  }
+
   fun replaceMessages(newMessages: List<AgentMessage>) {
     abortInternal(emitAbortedState = false)
     _loopState.value = AgentLoopState.Idle
     _messages.value = newMessages
+    synchronized(checkpointLock) {
+      activeRunCheckpointId = null
+      checkpointProjectId = null
+      checkpointLabel = ""
+      checkpointSnapshots = linkedMapOf()
+      _latestCheckpoint.value = null
+    }
   }
 
   fun startTask(
@@ -131,6 +235,12 @@ class AgentOrchestrator(
 
     abortInternal(emitAbortedState = false)
     activeProjectForCallback = project
+    synchronized(checkpointLock) {
+      activeRunCheckpointId = null
+      checkpointProjectId = project.id
+      checkpointLabel = cleanPrompt.take(48)
+      checkpointSnapshots = linkedMapOf()
+    }
 
     appendMessage(
       AgentMessage(
@@ -471,6 +581,7 @@ class AgentOrchestrator(
     webSearchEnabled: Boolean = false,
   ) {
     val client = llmClient ?: return
+    val maxSteps = maxStepsForEffort(effort)
     var step = 1
     var executedCount = 0
     var activePlan: ExecutionPlan? = null
@@ -478,6 +589,20 @@ class AgentOrchestrator(
     var continuationUsed = false
     var webSources: List<WebSearchResult> = emptyList()
     var webSearchContext: AgentMessage? = null
+
+    var hasUnverifiedMutations = false
+    var observedBrowserSinceMutation = false
+    var cleanAssertedSinceMutation = false
+    var verificationNudgesSent = 0
+
+    var pinnedCandidateKey: String? = null
+    val excludedCandidateKeys = mutableSetOf<String>()
+    var activeRoutingPreference = routingPreference
+    var allowCrossProviderEscalation = false
+    var schemaOrHallucinationFailures = 0
+    var lastFailedCheckKey: String? = null
+    var consecutiveSameCheckFailures = 0
+    var lastBrowserTargetUrl = browserPort?.currentActiveUrl().orEmpty()
 
     if (webSearchEnabled) {
       _loopState.value = AgentLoopState.Thinking(step, WEB_SEARCH_PROGRESS_DETAIL)
@@ -513,7 +638,37 @@ class AgentOrchestrator(
       }
     }
 
-    while (step <= 10) {
+    fun triggerSemanticEscalation(reason: String) {
+      pinnedCandidateKey?.let { excludedCandidateKeys += it }
+      pinnedCandidateKey = null
+      activeRoutingPreference = RoutingPreference.INTELLIGENCE_TOOLS
+      allowCrossProviderEscalation = true
+      schemaOrHallucinationFailures = 0
+      consecutiveSameCheckFailures = 0
+      val summaryBody =
+        buildString {
+          appendLine("[ESCALATION SUMMARY]")
+          appendLine("Goal: $prompt")
+          appendLine("Escalation trigger: $reason")
+          activePlan?.steps?.takeLast(6)?.takeIf { it.isNotEmpty() }?.let { recentSteps ->
+            appendLine("Recent steps:")
+            recentSteps.forEach { st ->
+              appendLine("- ${st.title} [${st.status.name}]: ${st.detail.take(140)}")
+            }
+          }
+          append("Take over carefully, fix the root cause cleanly, and verify before completing.")
+        }
+      appendMessage(
+        AgentMessage(
+          id = nextId("escalation"),
+          isAgent = false,
+          timestamp = "ESCALATION",
+          body = summaryBody,
+        )
+      )
+    }
+
+    while (step <= maxSteps) {
       try {
         currentCoroutineContext().ensureActive()
       } catch (error: CancellationException) {
@@ -589,7 +744,10 @@ class AgentOrchestrator(
             workspaceFiles = workspaceFiles,
             mode = mode,
             effort = effort,
-            routingPreference = routingPreference,
+            routingPreference = activeRoutingPreference,
+            pinnedCandidateKey = pinnedCandidateKey,
+            excludedCandidateKeys = excludedCandidateKeys,
+            allowCrossProviderEscalation = allowCrossProviderEscalation,
             onEvent = onStreamEvent,
           )
         } catch (ce: CancellationException) {
@@ -611,6 +769,24 @@ class AgentOrchestrator(
         if (error is CancellationException) {
           markPlanAborted()
           throw error
+        }
+        if (error is IllegalArgumentException && step < maxSteps) {
+          if (hasCreatedBubble) removeMessageById(streamingMsgId)
+          schemaOrHallucinationFailures++
+          if (schemaOrHallucinationFailures >= 2) {
+            triggerSemanticEscalation(error.message ?: "Repeated invalid/unregistered tool call.")
+          } else {
+            appendMessage(
+              AgentMessage(
+                id = nextId("tool_schema_retry"),
+                isAgent = false,
+                timestamp = "RETRY",
+                body = "Tool error: ${error.message ?: "Invalid tool call."} Call only registered tools with exact schema parameters.",
+              )
+            )
+          }
+          step++
+          continue
         }
         val interrupted = error as? LlmStreamInterruptedException
         val partialBeforeRecovery =
@@ -652,7 +828,10 @@ class AgentOrchestrator(
                   partialAssistantText = partialBeforeRecovery,
                   mode = mode,
                   effort = effort,
-                  routingPreference = routingPreference,
+                  routingPreference = activeRoutingPreference,
+                  pinnedCandidateKey = pinnedCandidateKey,
+                  excludedCandidateKeys = excludedCandidateKeys,
+                  allowCrossProviderEscalation = allowCrossProviderEscalation,
                   onEvent = onStreamEvent,
                 )
               } catch (cancelled: CancellationException) {
@@ -710,6 +889,10 @@ class AgentOrchestrator(
         }
       }
       val turnResponse = requireNotNull(turnValue)
+      turnResponse.candidateKey
+        ?.takeIf { it.isNotBlank() && it !in excludedCandidateKeys }
+        ?.let { pinnedCandidateKey = it }
+
       val completeAssistantBody =
         if (continuationPrefix.isNotBlank()) {
           continuationPrefix + removeLeadingOverlap(continuationPrefix, turnResponse.assistantMessage)
@@ -718,6 +901,36 @@ class AgentOrchestrator(
         }
 
       if (turnResponse.toolCalls.isEmpty()) {
+        if (mode == AgentMode.BUILD && hasUnverifiedMutations && step < maxSteps && verificationNudgesSent < 3) {
+          if (hasCreatedBubble) {
+            if (completeAssistantBody.isNotBlank()) {
+              upsertStreamingMessage(streamingMsgId, turnResponse.providerUsed.name, completeAssistantBody)
+            } else {
+              removeMessageById(streamingMsgId)
+            }
+          } else if (completeAssistantBody.isNotBlank()) {
+            appendMessage(
+              AgentMessage(
+                id = streamingMsgId,
+                isAgent = true,
+                timestamp = turnResponse.providerUsed.name,
+                body = completeAssistantBody,
+              )
+            )
+          }
+          verificationNudgesSent++
+          appendMessage(
+            AgentMessage(
+              id = nextId("verify_nudge"),
+              isAgent = false,
+              timestamp = "VERIFY",
+              body = VERIFY_BEFORE_COMPLETE_NUDGE,
+            )
+          )
+          step++
+          continue
+        }
+
         activePlan?.let { plan ->
           val finalStatus =
             when {
@@ -732,7 +945,7 @@ class AgentOrchestrator(
         }
         val rawBody =
           completeAssistantBody.ifBlank {
-          "Completed live LLM session (${turnResponse.providerUsed.displayName} · ${turnResponse.modelUsed})."
+            "Completed live LLM session (${turnResponse.providerUsed.displayName} · ${turnResponse.modelUsed})."
           }
         val (reasoning, finalBody) = extractReasoningAndBody(rawBody, thinkingEnabled)
         val (tokens, ctxPct, latency) = estimateStats(_messages.value, finalBody, turnStartMs)
@@ -800,7 +1013,9 @@ class AgentOrchestrator(
         if (previousPlan == null) {
           ExecutionPlan(
             id = nextId("plan"),
-            goal = _messages.value.lastOrNull { !it.isAgent }?.body.orEmpty(),
+            goal = _messages.value.lastOrNull {
+              !it.isAgent && it.timestamp !in setOf("CONTEXT", "VERIFY", "ESCALATION", "RETRY")
+            }?.body ?: prompt,
             steps = newPlanSteps,
           )
         } else {
@@ -825,6 +1040,8 @@ class AgentOrchestrator(
         updateExecutionPlanMessage(planMessageId, requireNotNull(activePlan))
       }
 
+      var shouldEscalateAfterBatch = false
+      var escalationReason = ""
       for (rawCall in turnResponse.toolCalls) {
         try {
           currentCoroutineContext().ensureActive()
@@ -839,13 +1056,14 @@ class AgentOrchestrator(
           } else {
             rawCall
           }
+        val effectiveNeedsHitl = requiresHitlForCall(toolCall, lastBrowserTargetUrl)
         val currentPlan = requireNotNull(activePlan)
         activePlan =
           updatePlanStep(
             plan = currentPlan,
             toolCallId = toolCall.id,
             status =
-              if (toolCall.requiresHitlApproval) {
+              if (effectiveNeedsHitl) {
                 ExecutionPlanStepStatus.WAITING_FOR_APPROVAL
               } else {
                 ExecutionPlanStepStatus.RUNNING
@@ -856,16 +1074,93 @@ class AgentOrchestrator(
           try {
             if (mode == AgentMode.PLAN && !isToolAllowedInPlanMode(toolCall)) {
               recordBlockedPlanModeTool(toolCall)
-            } else if (toolCall.requiresHitlApproval) {
+            } else if (effectiveNeedsHitl) {
               awaitAndRunHitlTool(project.id, toolCall)
             } else {
-              executeSafeTool(project.id, toolCall, "Running ${toolCall.toolName}...")
+              val callToRun =
+                if (toolCall.requiresHitlApproval && toolCall.approvalStatus != ApprovalStatus.APPROVED) {
+                  toolCall.withApprovalStatus(ApprovalStatus.APPROVED)
+                } else {
+                  toolCall
+                }
+              executeSafeTool(project.id, callToRun, "Running ${toolCall.toolName}...")
             }
           } catch (error: CancellationException) {
             markPlanAborted()
             throw error
           }
         executedCount++
+
+        if (toolCall is AgentToolCall.Extension && toolCall.toolName == "browser_navigate" && result.success) {
+          val navigatedUrl = runCatching { JSONObject(toolCall.argumentsJson).optString("url", "") }.getOrDefault("")
+          if (navigatedUrl.isNotBlank()) {
+            lastBrowserTargetUrl = navigatedUrl
+          }
+        }
+
+        if (mode == AgentMode.BUILD && result.success) {
+          when {
+            toolCall is AgentToolCall.WriteFile ||
+              toolCall is AgentToolCall.PatchFile ||
+              toolCall is AgentToolCall.DeleteFile ||
+              (toolCall is AgentToolCall.RunCommand && isMutatingShellCommand(toolCall.command)) -> {
+              hasUnverifiedMutations = true
+              observedBrowserSinceMutation = false
+              cleanAssertedSinceMutation = false
+            }
+            toolCall is AgentToolCall.Extension &&
+              toolCall.toolName in BROWSER_OBSERVATION_TOOLS -> {
+              observedBrowserSinceMutation = true
+            }
+            toolCall is AgentToolCall.Extension &&
+              toolCall.toolName == "browser_assert_clean" -> {
+              cleanAssertedSinceMutation = true
+              if (observedBrowserSinceMutation) {
+                hasUnverifiedMutations = false
+              }
+            }
+            toolCall is AgentToolCall.RunCommand && isVerificationCommand(toolCall.command) -> {
+              hasUnverifiedMutations = false
+            }
+          }
+        }
+
+        if (!result.success) {
+          if (result.jsonPayload.contains("INVALID_TOOL_ARGUMENTS") ||
+            result.jsonPayload.contains("UNKNOWN_TOOL")
+          ) {
+            schemaOrHallucinationFailures++
+            if (schemaOrHallucinationFailures >= 2) {
+              shouldEscalateAfterBatch = true
+              escalationReason = "Repeated tool schema validation failure on ${toolCall.toolName}."
+            }
+          } else if (
+            (toolCall is AgentToolCall.RunCommand && isVerificationCommand(toolCall.command)) ||
+              (toolCall is AgentToolCall.Extension && toolCall.toolName == "browser_assert_clean")
+          ) {
+            val checkKey =
+              if (toolCall is AgentToolCall.RunCommand) "cmd:${toolCall.command.trim()}"
+              else "tool:${toolCall.toolName}"
+            if (checkKey == lastFailedCheckKey) {
+              consecutiveSameCheckFailures++
+            } else {
+              lastFailedCheckKey = checkKey
+              consecutiveSameCheckFailures = 1
+            }
+            if (consecutiveSameCheckFailures >= 2) {
+              shouldEscalateAfterBatch = true
+              escalationReason = "Verification check '$checkKey' failed twice consecutively."
+            }
+          }
+        } else {
+          if ((toolCall is AgentToolCall.RunCommand && isVerificationCommand(toolCall.command)) ||
+            (toolCall is AgentToolCall.Extension && toolCall.toolName == "browser_assert_clean")
+          ) {
+            consecutiveSameCheckFailures = 0
+            lastFailedCheckKey = null
+          }
+        }
+
         activePlan =
           updatePlanStep(
             plan = requireNotNull(activePlan),
@@ -881,6 +1176,9 @@ class AgentOrchestrator(
         updateExecutionPlanMessage(planMessageId, requireNotNull(activePlan))
         _loopState.value = AgentLoopState.Observing(toolCall.toolName, result.summary)
         pauseCheckpoint()
+      }
+      if (shouldEscalateAfterBatch) {
+        triggerSemanticEscalation(escalationReason)
       }
       step++
     }
@@ -919,6 +1217,7 @@ class AgentOrchestrator(
         fileName.endsWith(".md", ignoreCase = true) ||
           fileName.equals("README", ignoreCase = true)
       }
+      is AgentToolCall.PatchFile,
       is AgentToolCall.DeleteFile,
       is AgentToolCall.CreateDir,
       is AgentToolCall.RunCommand -> false
@@ -1055,15 +1354,22 @@ class AgentOrchestrator(
 
       is HitlDecision.EditAndApprove -> {
         val editedCall =
-          if (initialToolCall is AgentToolCall.WriteFile) {
-            initialToolCall.copy(
-              proposedContent = decision.editedContent,
-              diffPreview = emptyList(),
-              editedByUser = true,
-              approvalStatus = ApprovalStatus.APPROVED,
-            )
-          } else {
-            initialToolCall.withApprovalStatus(ApprovalStatus.APPROVED)
+          when (initialToolCall) {
+            is AgentToolCall.WriteFile ->
+              initialToolCall.copy(
+                proposedContent = decision.editedContent,
+                diffPreview = emptyList(),
+                editedByUser = true,
+                approvalStatus = ApprovalStatus.APPROVED,
+              )
+            is AgentToolCall.PatchFile ->
+              initialToolCall.copy(
+                replaceBlock = decision.editedContent,
+                diffPreview = emptyList(),
+                editedByUser = true,
+                approvalStatus = ApprovalStatus.APPROVED,
+              )
+            else -> initialToolCall.withApprovalStatus(ApprovalStatus.APPROVED)
           }
         updateToolCallInMessages(editedCall)
         _loopState.value =
@@ -1078,6 +1384,11 @@ class AgentOrchestrator(
         val rejectedCall =
           when (initialToolCall) {
             is AgentToolCall.WriteFile ->
+              initialToolCall.copy(
+                rejectionFeedback = decision.feedback,
+                approvalStatus = ApprovalStatus.REJECTED,
+              )
+            is AgentToolCall.PatchFile ->
               initialToolCall.copy(
                 rejectionFeedback = decision.feedback,
                 approvalStatus = ApprovalStatus.REJECTED,
@@ -1494,6 +1805,7 @@ class AgentOrchestrator(
       val mutatedPaths =
         when (updatedCall) {
           is AgentToolCall.WriteFile -> listOf(updatedCall.path)
+          is AgentToolCall.PatchFile -> listOf(updatedCall.path)
           is AgentToolCall.DeleteFile -> listOf(updatedCall.path)
           is AgentToolCall.CreateDir -> listOf(updatedCall.path)
           is AgentToolCall.GitSync ->
@@ -1524,8 +1836,89 @@ class AgentOrchestrator(
     }
   }
 
+  private fun maxStepsForEffort(effort: AgentEffort): Int =
+    when (effort) {
+      AgentEffort.LOW -> 15
+      AgentEffort.MEDIUM -> 20
+      AgentEffort.HIGH -> 25
+      AgentEffort.EXTRA_HIGH -> 30
+    }
+
+  private fun requiresHitlForCall(
+    toolCall: AgentToolCall,
+    lastBrowserTargetUrl: String,
+  ): Boolean {
+    if (!toolCall.requiresHitlApproval) return false
+    if (toolCall is AgentToolCall.Extension && toolCall.toolName in BROWSER_MUTATING_TOOLS) {
+      val targetUrl =
+        if (toolCall.toolName == "browser_navigate") {
+          runCatching { JSONObject(toolCall.argumentsJson).optString("url", "") }.getOrDefault("")
+        } else {
+          browserPort?.currentActiveUrl().orEmpty().ifBlank { lastBrowserTargetUrl }
+        }
+      return !isLocalPreviewUrl(targetUrl)
+    }
+    return true
+  }
+
+  private fun isLocalPreviewUrl(rawUrl: String): Boolean {
+    val clean = rawUrl.trim()
+    if (clean.isEmpty() ||
+      clean.equals("about:blank", ignoreCase = true) ||
+      clean.startsWith("file://", ignoreCase = true)
+    ) {
+      return true
+    }
+    val withScheme = if ("://" in clean) clean else "http://$clean"
+    val host = runCatching { URI(withScheme).host }.getOrNull()?.lowercase(Locale.US) ?: return false
+    return host in LOCAL_PREVIEW_HOSTS
+  }
+
+  private fun isVerificationCommand(command: String): Boolean {
+    val lower = command.lowercase(Locale.US).trim()
+    return VERIFICATION_COMMAND_TOKENS.any { lower.contains(it) }
+  }
+
+  private fun isMutatingShellCommand(command: String): Boolean {
+    val lower = command.lowercase(Locale.US).trim()
+    if (lower.isEmpty()) return false
+    if (isVerificationCommand(lower)) return false
+    if (READ_ONLY_SHELL_PREFIXES.any { lower == it || lower.startsWith("$it ") } &&
+      !lower.contains(">") &&
+      !lower.contains(";") &&
+      !lower.contains("&&")
+    ) {
+      return false
+    }
+    return true
+  }
+
   private fun nextId(prefix: String): String {
     val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
     return "$prefix-$suffix-${idCounter.incrementAndGet()}"
+  }
+
+  companion object {
+    internal const val VERIFY_BEFORE_COMPLETE_NUDGE =
+      "You modified workspace files but have not verified the result yet. Run browser_observe and browser_assert_clean (or run build/test verification) to confirm zero runtime, console, or layout errors before finishing."
+    private val BROWSER_OBSERVATION_TOOLS =
+      setOf("browser_observe", "browser_navigate", "browser_click", "browser_type", "browser_scroll")
+    private val BROWSER_MUTATING_TOOLS =
+      setOf("browser_navigate", "browser_click", "browser_type")
+    private val LOCAL_PREVIEW_HOSTS =
+      setOf("localhost", "127.0.0.1", "0.0.0.0", "10.0.2.2", "::1", "[::1]")
+    private val VERIFICATION_COMMAND_TOKENS =
+      listOf(
+        "npm test", "npm run test", "npm run build", "npm run lint", "npm run typecheck",
+        "pnpm test", "pnpm build", "yarn test", "vitest", "jest", "pytest",
+        "cargo test", "cargo check", "gradlew", "gradle ", "tsc", "eslint",
+        "mypy", "flake8", "ruff", "go test", "go vet", "unittest",
+      )
+    private val READ_ONLY_SHELL_PREFIXES =
+      listOf(
+        "ls", "pwd", "cat", "head", "tail", "wc", "which", "whereis", "find",
+        "grep", "rg", "git status", "git diff", "git log", "echo", "node -v",
+        "python --version", "python3 --version",
+      )
   }
 }

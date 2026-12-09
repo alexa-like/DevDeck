@@ -181,7 +181,16 @@ class BrowserTestingSystemTest {
       try {
         val driver = LocalServerPageDriver()
         val controller = BrowserControllerService(customDriver = driver, settleDelayMs = 0L)
-        val registry = AgentToolRegistry(BrowserToolPlugins.createAll(controller))
+        val plugins = BrowserToolPlugins.createAll(controller)
+        val riskByName = plugins.associate { it.definition.name to it.definition.riskLevel }
+        assertEquals(ToolRiskLevel.MUTATING, riskByName["browser_navigate"])
+        assertEquals(ToolRiskLevel.MUTATING, riskByName["browser_click"])
+        assertEquals(ToolRiskLevel.MUTATING, riskByName["browser_type"])
+        assertEquals(ToolRiskLevel.READ_ONLY, riskByName["browser_observe"])
+        assertEquals(ToolRiskLevel.READ_ONLY, riskByName["browser_scroll"])
+        assertEquals(ToolRiskLevel.READ_ONLY, riskByName["browser_evaluate"])
+        assertEquals(ToolRiskLevel.READ_ONLY, riskByName["browser_assert_clean"])
+        val registry = AgentToolRegistry(plugins)
 
         val navResult =
           registry.execute(
@@ -190,8 +199,8 @@ class BrowserTestingSystemTest {
               id = "tc-1",
               toolName = "browser_navigate",
               argumentsJson = JSONObject().put("url", server.url("/").toString()).toString(),
-              riskLevel = ToolRiskLevel.READ_ONLY,
-              approvalStatus = ApprovalStatus.AUTO_PERMITTED,
+              riskLevel = ToolRiskLevel.MUTATING,
+              approvalStatus = ApprovalStatus.APPROVED,
             ),
           )
         assertTrue(navResult.success)
@@ -207,8 +216,8 @@ class BrowserTestingSystemTest {
               id = "tc-2",
               toolName = "browser_type",
               argumentsJson = JSONObject().put("ref_id", "e2").put("text", "ShellPilot").put("submit", true).toString(),
-              riskLevel = ToolRiskLevel.READ_ONLY,
-              approvalStatus = ApprovalStatus.AUTO_PERMITTED,
+              riskLevel = ToolRiskLevel.MUTATING,
+              approvalStatus = ApprovalStatus.APPROVED,
             ),
           )
         assertTrue(typeResult.success)
@@ -221,8 +230,8 @@ class BrowserTestingSystemTest {
               id = "tc-3",
               toolName = "browser_click",
               argumentsJson = JSONObject().put("ref_id", "[ref=e3]").toString(),
-              riskLevel = ToolRiskLevel.READ_ONLY,
-              approvalStatus = ApprovalStatus.AUTO_PERMITTED,
+              riskLevel = ToolRiskLevel.MUTATING,
+              approvalStatus = ApprovalStatus.APPROVED,
             ),
           )
         assertTrue(clickResult.success)

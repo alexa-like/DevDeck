@@ -8,7 +8,11 @@ import com.shellpilot.app.data.git.GitHubRepositoryClient
 import com.shellpilot.app.data.llm.LiveAgentLlmClient
 import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
 import com.shellpilot.app.data.security.SecureKeyVault
+import com.shellpilot.app.data.browser.BrowserControllerService
+import com.shellpilot.app.data.browser.BrowserPageDriver
 import com.shellpilot.app.domain.agent.AgentOrchestrator
+import com.shellpilot.app.domain.agent.AgentToolRegistry
+import com.shellpilot.app.domain.agent.BrowserToolPlugins
 import com.shellpilot.app.domain.agent.FileToolExecutor
 import com.shellpilot.app.domain.agent.HitlDecision
 import com.shellpilot.app.domain.model.AgentLoopState
@@ -251,8 +255,26 @@ class Phase3SecurityGitAndLlmTest {
 
         """.trimIndent()
 
-      // Turn 2 SSE response: final completion text
+      // Turn 2 SSE response: premature completion without running verification
       val turn2Sse =
+        """
+        data: {"choices":[{"delta":{"content":"Patch written."}}]}
+
+        data: [DONE]
+
+        """.trimIndent()
+
+      // Turn 3 SSE response: after Verify-Before-Complete nudge, run browser_observe + browser_assert_clean
+      val turn3Sse =
+        """
+        data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_obs","type":"function","function":{"name":"browser_observe","arguments":"{}"}},{"index":1,"id":"call_clean","type":"function","function":{"name":"browser_assert_clean","arguments":"{}"}}]}}]}
+
+        data: [DONE]
+
+        """.trimIndent()
+
+      // Turn 4 SSE response: final completion text after verification passes
+      val turn4Sse =
         """
         data: {"choices":[{"delta":{"content":"Applied strictKid patch after operator approval."}}]}
 
@@ -266,6 +288,25 @@ class Phase3SecurityGitAndLlmTest {
       server.enqueue(
         MockResponse().setResponseCode(200).addHeader("Content-Type", "text/event-stream").setBody(turn2Sse)
       )
+      server.enqueue(
+        MockResponse().setResponseCode(200).addHeader("Content-Type", "text/event-stream").setBody(turn3Sse)
+      )
+      server.enqueue(
+        MockResponse().setResponseCode(200).addHeader("Content-Type", "text/event-stream").setBody(turn4Sse)
+      )
+
+      val noopDriver =
+        object : BrowserPageDriver {
+          override val cdpEndpointHint: String = "localabstract:test"
+          override suspend fun navigate(tabId: String, url: String): Result<Unit> = Result.success(Unit)
+          override suspend fun evaluateJavascript(tabId: String, script: String): Result<String> =
+            Result.success("""{"url":"http://127.0.0.1:3000","title":"App","elements":[],"tree":""}""")
+          override suspend fun captureScreenshotBase64(tabId: String, fullPage: Boolean): Result<Pair<String, String>> =
+            Result.success("AQID" to "image/jpeg")
+          override suspend fun currentMeta(tabId: String): Pair<String, String> = "http://127.0.0.1:3000" to "App"
+        }
+      val browserController = BrowserControllerService(customDriver = noopDriver, settleDelayMs = 0L)
+      val toolRegistry = AgentToolRegistry(BrowserToolPlugins.createAll(browserController))
 
       val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_llm"), dispatcher)
       repo.ensureProjectInitialized(sampleProject.id)
@@ -276,11 +317,12 @@ class Phase3SecurityGitAndLlmTest {
           okHttpClient = OkHttpClient(),
           ioDispatcher = dispatcher,
           baseUrlOverride = server.url("/v1").toString(),
+          toolRegistry = toolRegistry,
         )
       val orchestrator =
         AgentOrchestrator(
           fileRepository = repo,
-          toolExecutor = FileToolExecutor(repo),
+          toolExecutor = FileToolExecutor(repo, toolRegistry = toolRegistry),
           stepDelayMs = 0L,
           dispatcher = dispatcher,
           llmClient = llmClient,
@@ -305,6 +347,17 @@ class Phase3SecurityGitAndLlmTest {
       assertTrue(completed.summary.contains("Applied strictKid patch"))
       val written = repo.readFile(sampleProject.id, "server/src/auth/jwt_guard.ts").getOrThrow()
       assertEquals("export const strictKid = true;\n", written)
+
+      server.takeRequest()
+      server.takeRequest()
+      val turn3ReqJson = org.json.JSONObject(server.takeRequest().body.readUtf8())
+      val turn3Msgs = turn3ReqJson.getJSONArray("messages")
+      val hasVerifyNudge =
+        (0 until turn3Msgs.length()).any { idx ->
+          turn3Msgs.getJSONObject(idx).optString("content").contains(AgentOrchestrator.VERIFY_BEFORE_COMPLETE_NUDGE)
+        }
+      assertTrue(hasVerifyNudge)
+      server.takeRequest()
     } finally {
       server.shutdown()
     }

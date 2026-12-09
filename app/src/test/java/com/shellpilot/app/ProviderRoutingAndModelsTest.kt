@@ -8,6 +8,7 @@ import com.shellpilot.app.data.llm.RoutedCandidate
 import com.shellpilot.app.data.llm.RoutingTaskProfile
 import com.shellpilot.app.data.local.prefs.UserPreferencesRepository
 import com.shellpilot.app.domain.model.AgentMessage
+import com.shellpilot.app.domain.model.AgentMode
 import com.shellpilot.app.domain.model.ChatModelSelection
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
@@ -103,21 +104,34 @@ class ProviderRoutingAndModelsTest {
         secrets = emptyMap(),
       )
 
-    val candidates =
+    val planCandidates =
       ProviderModelRouter.resolveCandidates(
         keyVault = vault,
         conversation = listOf(AgentMessage("user", false, "NOW", "hello")),
+        mode = AgentMode.PLAN,
         baseUrlOverride = null,
       )
 
     assertEquals(
       listOf("pollinations", "kilo-gateway-free", "ai-horde"),
-      candidates.map { it.provider.providerId },
+      planCandidates.map { it.provider.providerId },
     )
-    assertTrue(candidates.all { it.apiKey.isEmpty() })
+    assertTrue(planCandidates.all { it.apiKey.isEmpty() })
     assertEquals(
       listOf("openai", "kilo-auto/free", "horde"),
-      candidates.map { it.modelId },
+      planCandidates.map { it.modelId },
+    )
+
+    val buildCandidates =
+      ProviderModelRouter.resolveCandidates(
+        keyVault = vault,
+        conversation = listOf(AgentMessage("user", false, "NOW", "hello")),
+        mode = AgentMode.BUILD,
+        baseUrlOverride = null,
+      )
+    assertEquals(
+      listOf("pollinations", "kilo-gateway-free"),
+      buildCandidates.map { it.provider.providerId },
     )
     assertEquals(
       ChatModelSelection.GlobalAuto,
@@ -236,20 +250,34 @@ class ProviderRoutingAndModelsTest {
           secrets = mapOf("byok_pollinations_keyless" to "pk_optional_secret"),
         )
       val codingPrompt = listOf(AgentMessage("user", false, "NOW", "Refactor MainViewModel.kt and run tests"))
-      val autoCandidates =
+      val autoBuildCandidates =
         ProviderModelRouter.resolveCandidates(
           keyVault = autoVault,
           conversation = codingPrompt,
           workspaceFiles = manyFiles,
+          mode = AgentMode.BUILD,
+          baseUrlOverride = null,
+        )
+      // ai-horde does not support tool calling and is excluded during BUILD / tool loops
+      assertEquals(
+        listOf("pollinations", "kilo-gateway-free"),
+        autoBuildCandidates.map { it.provider.providerId },
+      )
+      assertEquals("pk_optional_secret", autoBuildCandidates.first().apiKey)
+      assertEquals("", autoBuildCandidates[1].apiKey)
+
+      val autoPlanCandidates =
+        ProviderModelRouter.resolveCandidates(
+          keyVault = autoVault,
+          conversation = listOf(AgentMessage("user", false, "NOW", "Say hello")),
+          workspaceFiles = emptyList(),
+          mode = AgentMode.PLAN,
           baseUrlOverride = null,
         )
       assertEquals(
         listOf("pollinations", "kilo-gateway-free", "ai-horde"),
-        autoCandidates.map { it.provider.providerId },
+        autoPlanCandidates.map { it.provider.providerId },
       )
-      assertEquals("pk_optional_secret", autoCandidates.first().apiKey)
-      assertEquals("", autoCandidates[1].apiKey)
-      assertEquals("", autoCandidates[2].apiKey)
 
       val hordeVault =
         FakeKeyVaultRepository(
@@ -261,8 +289,9 @@ class ProviderRoutingAndModelsTest {
       val pinnedHorde =
         ProviderModelRouter.resolveCandidates(
           keyVault = hordeVault,
-          conversation = codingPrompt,
-          workspaceFiles = manyFiles,
+          conversation = listOf(AgentMessage("user", false, "NOW", "Say hello")),
+          workspaceFiles = emptyList(),
+          mode = AgentMode.PLAN,
           baseUrlOverride = null,
         )
       assertEquals(1, pinnedHorde.size)

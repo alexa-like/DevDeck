@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -110,6 +111,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shellpilot.app.ui.theme.LocalIsDarkTheme
 import com.shellpilot.app.R
+import com.shellpilot.app.domain.agent.AgentCheckpointSummary
 import com.shellpilot.app.domain.model.AgentEffort
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
@@ -186,6 +188,8 @@ fun AgentWorkspacePane(
   pendingExternalPreviewUrl: String? = null,
   onClearPendingExternalPreview: () -> Unit = {},
   onRegenerateReply: (String) -> Unit = {},
+  latestCheckpoint: AgentCheckpointSummary? = null,
+  onRollbackCheckpoint: () -> Unit = {},
   projectName: String = "Project",
   projectBranch: String = "main",
   userName: String = "Alex",
@@ -336,6 +340,51 @@ fun AgentWorkspacePane(
         isSessionAutoAllowEnabled -> AgentPermissionPolicy.ALLOW_SESSION
         else -> AgentPermissionPolicy.ALWAYS_ASK
       }
+
+    if (latestCheckpoint != null && !isAgentRunning) {
+      Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = activeTheme.surface,
+        border = BorderStroke(1.dp, activeTheme.border),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier =
+          Modifier.fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .testTag("checkpoint_rollback_banner"),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.History,
+            contentDescription = stringResource(R.string.cd_rollback_checkpoint),
+            tint = activeTheme.accent,
+            modifier = Modifier.size(16.dp),
+          )
+          Text(
+            text = "Checkpoint: ${latestCheckpoint.fileCount} file(s) · ${latestCheckpoint.label}",
+            style = MaterialTheme.typography.labelSmall,
+            color = activeTheme.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+          )
+          TextButton(
+            onClick = onRollbackCheckpoint,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("rollback_checkpoint_button"),
+          ) {
+            Text(
+              text = stringResource(R.string.action_rollback_checkpoint),
+              style = MaterialTheme.typography.labelMedium,
+              color = activeTheme.accent,
+            )
+          }
+        }
+      }
+    }
 
     ComposerModeStrip(
       agentMode = agentMode,
@@ -2552,6 +2601,7 @@ private fun progressLabel(toolCall: AgentToolCall): String =
   when (toolCall) {
     is AgentToolCall.ReadFile -> "Reading ${toolCall.path}"
     is AgentToolCall.WriteFile -> "Editing ${toolCall.path}"
+    is AgentToolCall.PatchFile -> "Patching ${toolCall.path}"
     is AgentToolCall.DeleteFile -> "Deleting ${toolCall.path}"
     is AgentToolCall.CreateDir -> "Creating ${toolCall.path}"
     is AgentToolCall.ListDir -> "Listing ${toolCall.path}"

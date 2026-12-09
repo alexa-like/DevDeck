@@ -29,9 +29,12 @@ object BrowserToolPlugins {
         name = "browser_navigate",
         description =
           "Navigate ShellPilot's active embedded Chromium WebView tab to a URL or local dev server URL (e.g. http://127.0.0.1:3000), wait for load settle, and return an Accessibility Tree ([ref=eN]), recent console/network error logs, and screenshot.",
-        properties = mapOf("url" to "string"),
+        propertySpecs =
+          mapOf(
+            "url" to ToolPropertySchema("string", "Target HTTP/HTTPS/file URL to load in the embedded browser."),
+          ),
         required = listOf("url"),
-        riskLevel = ToolRiskLevel.READ_ONLY,
+        riskLevel = ToolRiskLevel.MUTATING,
         availableInPlanMode = false,
       )
 
@@ -56,7 +59,10 @@ object BrowserToolPlugins {
         name = "browser_observe",
         description =
           "Observe the current page in ShellPilot's embedded browser: returns URL, title, annotated Accessibility Tree with deterministic [ref=eN] element IDs, recent console/page/network errors since the last action, and a visual screenshot.",
-        properties = mapOf("full_page" to "boolean"),
+        propertySpecs =
+          mapOf(
+            "full_page" to ToolPropertySchema("boolean", "Capture full scrollable page screenshot instead of viewport only."),
+          ),
         required = emptyList(),
         riskLevel = ToolRiskLevel.READ_ONLY,
         availableInPlanMode = true,
@@ -83,9 +89,12 @@ object BrowserToolPlugins {
         name = "browser_click",
         description =
           "Click an interactive element identified by its [ref=eN] ID from browser_observe(), wait for UI/network settle, and return updated DOM snapshot, logs, and screenshot.",
-        properties = mapOf("ref_id" to "string"),
+        propertySpecs =
+          mapOf(
+            "ref_id" to ToolPropertySchema("string", "Deterministic accessibility reference ID from browser_observe (e.g. e1, e2)."),
+          ),
         required = listOf("ref_id"),
-        riskLevel = ToolRiskLevel.READ_ONLY,
+        riskLevel = ToolRiskLevel.MUTATING,
         availableInPlanMode = false,
       )
 
@@ -110,9 +119,14 @@ object BrowserToolPlugins {
         name = "browser_type",
         description =
           "Focus an input or textarea identified by its [ref=eN] ID, clear and fill text, optionally submit via Enter/form submission (submit=true), wait for settle, and return updated state and screenshot.",
-        properties = mapOf("ref_id" to "string", "text" to "string", "submit" to "boolean"),
+        propertySpecs =
+          mapOf(
+            "ref_id" to ToolPropertySchema("string", "Deterministic accessibility reference ID of the input/textarea (e.g. e2)."),
+            "text" to ToolPropertySchema("string", "Text value to type into the focused field."),
+            "submit" to ToolPropertySchema("boolean", "Whether to submit the enclosing form or press Enter after typing."),
+          ),
         required = listOf("ref_id", "text"),
-        riskLevel = ToolRiskLevel.READ_ONLY,
+        riskLevel = ToolRiskLevel.MUTATING,
         availableInPlanMode = false,
       )
 
@@ -139,7 +153,16 @@ object BrowserToolPlugins {
         name = "browser_scroll",
         description =
           "Scroll the active browser viewport (direction: up, down, left, right, top, or bottom; optional amount in pixels) and return an updated Accessibility Tree and screenshot.",
-        properties = mapOf("direction" to "string", "amount" to "integer"),
+        propertySpecs =
+          mapOf(
+            "direction" to
+              ToolPropertySchema(
+                type = "string",
+                description = "Scroll direction or viewport boundary target.",
+                enumValues = listOf("up", "down", "left", "right", "top", "bottom"),
+              ),
+            "amount" to ToolPropertySchema("integer", "Scroll distance in CSS pixels (default 500)."),
+          ),
         required = listOf("direction"),
         riskLevel = ToolRiskLevel.READ_ONLY,
         availableInPlanMode = false,
@@ -167,7 +190,10 @@ object BrowserToolPlugins {
         name = "browser_evaluate",
         description =
           "Evaluate a read-only JavaScript diagnostic expression inside the active embedded WebView page context and return its JSON-serialized result.",
-        properties = mapOf("js_expression" to "string"),
+        propertySpecs =
+          mapOf(
+            "js_expression" to ToolPropertySchema("string", "Read-only JavaScript expression to evaluate in the page context."),
+          ),
         required = listOf("js_expression"),
         riskLevel = ToolRiskLevel.READ_ONLY,
         availableInPlanMode = true,

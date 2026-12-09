@@ -125,6 +125,13 @@ class BrowserControllerService(
     }
   }
 
+  override fun currentActiveUrl(): String {
+    val tabId = activeTabId
+    val sessionUrl = sessionsByTab[tabId]?.lastUrl.orEmpty()
+    if (sessionUrl.isNotBlank()) return sessionUrl
+    return webViewsByTab[tabId]?.webView?.url.orEmpty()
+  }
+
   fun updateTabDesktopMode(tabId: String, desktopMode: Boolean) {
     val existing = webViewsByTab[tabId] ?: return
     applyDesktopModeIfChanged(existing.webView, desktopMode)

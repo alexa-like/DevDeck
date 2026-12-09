@@ -9,6 +9,12 @@ import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class ToolPropertySchema(
+  val type: String,
+  val description: String = "",
+  val enumValues: List<String> = emptyList(),
+)
+
 data class AgentToolDefinition(
   val name: String,
   val description: String,
@@ -16,19 +22,47 @@ data class AgentToolDefinition(
   val required: List<String>,
   val riskLevel: ToolRiskLevel,
   val availableInPlanMode: Boolean = false,
+  val propertySpecs: Map<String, ToolPropertySchema> =
+    properties.mapValues { (_, type) -> ToolPropertySchema(type = type) },
 ) {
+  constructor(
+    name: String,
+    description: String,
+    propertySpecs: Map<String, ToolPropertySchema>,
+    required: List<String>,
+    riskLevel: ToolRiskLevel,
+    availableInPlanMode: Boolean = false,
+  ) : this(
+    name = name,
+    description = description,
+    properties = propertySpecs.mapValues { (_, spec) -> spec.type },
+    required = required,
+    riskLevel = riskLevel,
+    availableInPlanMode = availableInPlanMode,
+    propertySpecs = propertySpecs,
+  )
+
   fun toJsonSchemaObject(uppercaseTypes: Boolean = false): JSONObject {
     val propertySchemas = JSONObject()
-    properties.forEach { (name, type) ->
-      propertySchemas.put(
-        name,
-        JSONObject().put("type", if (uppercaseTypes) type.uppercase() else type),
-      )
+    properties.forEach { (propName, propType) ->
+      val spec = propertySpecs[propName] ?: ToolPropertySchema(type = propType)
+      val propObj =
+        JSONObject().apply {
+          put("type", if (uppercaseTypes) spec.type.uppercase() else spec.type)
+          if (spec.description.isNotBlank()) {
+            put("description", spec.description)
+          }
+          if (spec.enumValues.isNotEmpty()) {
+            put("enum", JSONArray(spec.enumValues))
+          }
+        }
+      propertySchemas.put(propName, propObj)
     }
     return JSONObject().apply {
       put("type", if (uppercaseTypes) "OBJECT" else "object")
       put("properties", propertySchemas)
       if (required.isNotEmpty()) put("required", JSONArray(required))
+      put("additionalProperties", false)
     }
   }
 }
@@ -75,10 +109,13 @@ class AgentToolRegistry(plugins: Iterable<AgentToolPlugin> = emptyList()) {
   fun definitionsFor(mode: AgentMode): List<AgentToolDefinition> =
     (builtInDefinitions + pluginByName.values.map { it.definition })
       .filter {
-        mode != AgentMode.PLAN ||
-          (it.availableInPlanMode && it.riskLevel == ToolRiskLevel.READ_ONLY) ||
-          it.name == "write_file" ||
-          it.name == "git_sync"
+        if (mode == AgentMode.PLAN) {
+          it.name !in PLAN_EXCLUDED_MUTATING_TOOLS &&
+            ((it.availableInPlanMode && it.riskLevel == ToolRiskLevel.READ_ONLY) ||
+              it.name == "git_sync")
+        } else {
+          true
+        }
       }
 
   @Synchronized
@@ -134,6 +171,12 @@ class AgentToolRegistry(plugins: Iterable<AgentToolPlugin> = emptyList()) {
           else -> false
         }
       require(valid) { "Invalid type for tool argument '$name'." }
+      val enumValues = definition.propertySpecs[name]?.enumValues.orEmpty()
+      if (enumValues.isNotEmpty() && value is String) {
+        require(enumValues.any { it.equals(value.trim(), ignoreCase = true) }) {
+          "Invalid enum value '$value' for '$name'. Allowed: ${enumValues.joinToString(", ")}."
+        }
+      }
     }
     return arguments
   }
@@ -157,84 +200,148 @@ class AgentToolRegistry(plugins: Iterable<AgentToolPlugin> = emptyList()) {
     private val TOOL_NAME_PATTERN = Regex("[A-Za-z][A-Za-z0-9_]{0,63}")
     private val SUPPORTED_JSON_TYPES =
       setOf("string", "integer", "number", "boolean", "object", "array")
+    private val PLAN_EXCLUDED_MUTATING_TOOLS = setOf("write_file", "patch_file")
 
     private val builtInDefinitions =
       listOf(
         AgentToolDefinition(
-          "list_dir",
-          "List files and subdirectories inside the active workspace.",
-          mapOf("path" to "string", "depth" to "integer"),
-          listOf("path"),
-          ToolRiskLevel.READ_ONLY,
+          name = "list_dir",
+          description = "List files and subdirectories inside the active workspace.",
+          propertySpecs =
+            mapOf(
+              "path" to ToolPropertySchema("string", "Workspace-relative directory path ('.' for root)."),
+              "depth" to ToolPropertySchema("integer", "Maximum recursion depth (1 to 6)."),
+            ),
+          required = listOf("path"),
+          riskLevel = ToolRiskLevel.READ_ONLY,
           availableInPlanMode = true,
         ),
         AgentToolDefinition(
-          "read_file",
-          "Read a text file inside the active workspace.",
-          mapOf("path" to "string", "start_line" to "integer", "end_line" to "integer"),
-          listOf("path"),
-          ToolRiskLevel.READ_ONLY,
+          name = "read_file",
+          description = "Read a text file inside the active workspace.",
+          propertySpecs =
+            mapOf(
+              "path" to ToolPropertySchema("string", "Workspace-relative file path to read."),
+              "start_line" to ToolPropertySchema("integer", "Optional 1-indexed inclusive start line."),
+              "end_line" to ToolPropertySchema("integer", "Optional 1-indexed inclusive end line."),
+            ),
+          required = listOf("path"),
+          riskLevel = ToolRiskLevel.READ_ONLY,
           availableInPlanMode = true,
         ),
         AgentToolDefinition(
-          "search_files",
-          "Search text in files inside the active workspace and return bounded snippets.",
-          mapOf("query" to "string", "path" to "string", "limit" to "integer"),
-          listOf("query"),
-          ToolRiskLevel.READ_ONLY,
+          name = "search_files",
+          description = "Search text in files inside the active workspace and return bounded snippets.",
+          propertySpecs =
+            mapOf(
+              "query" to ToolPropertySchema("string", "Case-insensitive search substring (2 to 200 chars)."),
+              "path" to ToolPropertySchema("string", "Optional directory scope inside the workspace."),
+              "limit" to ToolPropertySchema("integer", "Maximum number of matching lines to return (1 to 20)."),
+            ),
+          required = listOf("query"),
+          riskLevel = ToolRiskLevel.READ_ONLY,
           availableInPlanMode = true,
         ),
         AgentToolDefinition(
-          "web_search",
-          "Search the public web with Brave Search. Queries are sent to Brave; do not include secrets or private code.",
-          mapOf("query" to "string", "limit" to "integer"),
-          listOf("query"),
-          ToolRiskLevel.READ_ONLY,
+          name = "web_search",
+          description = "Search the public web with Brave Search. Queries are sent to Brave; do not include secrets or private code.",
+          propertySpecs =
+            mapOf(
+              "query" to ToolPropertySchema("string", "Public search query with zero secrets or private code."),
+              "limit" to ToolPropertySchema("integer", "Maximum web results to retrieve (1 to 10)."),
+            ),
+          required = listOf("query"),
+          riskLevel = ToolRiskLevel.READ_ONLY,
           availableInPlanMode = true,
         ),
         AgentToolDefinition(
-          "query_market_snapshot",
-          "Query current market stream telemetry.",
-          mapOf("symbols_csv" to "string"),
-          emptyList(),
-          ToolRiskLevel.READ_ONLY,
+          name = "query_market_snapshot",
+          description = "Query current market stream telemetry.",
+          propertySpecs =
+            mapOf(
+              "symbols_csv" to ToolPropertySchema("string", "Comma-separated ticker symbols, e.g. 'BTC-USD,ETH-USD'."),
+            ),
+          required = emptyList(),
+          riskLevel = ToolRiskLevel.READ_ONLY,
           availableInPlanMode = true,
         ),
         AgentToolDefinition(
-          "write_file",
-          "Propose a workspace file change; requires operator approval.",
-          mapOf("path" to "string", "content" to "string", "summary" to "string"),
-          listOf("path", "content", "summary"),
-          ToolRiskLevel.MUTATING,
-          availableInPlanMode = true,
+          name = "write_file",
+          description = "Create a new workspace file or overwrite an entire file; requires operator approval. Prefer patch_file for surgical edits to existing files.",
+          propertySpecs =
+            mapOf(
+              "path" to ToolPropertySchema("string", "Workspace-relative file path to create or replace."),
+              "content" to ToolPropertySchema("string", "Complete UTF-8 file contents to write."),
+              "summary" to ToolPropertySchema("string", "Concise summary explaining the file change."),
+            ),
+          required = listOf("path", "content", "summary"),
+          riskLevel = ToolRiskLevel.MUTATING,
+          availableInPlanMode = false,
         ),
         AgentToolDefinition(
-          "delete_file",
-          "Propose deleting a workspace file; requires operator approval.",
-          mapOf("path" to "string", "reason" to "string"),
-          listOf("path", "reason"),
-          ToolRiskLevel.DESTRUCTIVE,
+          name = "patch_file",
+          description = "Apply a targeted search-and-replace patch to an existing workspace file using an exact unique search_block; requires operator approval.",
+          propertySpecs =
+            mapOf(
+              "path" to ToolPropertySchema("string", "Workspace-relative path of an existing file to patch."),
+              "search_block" to ToolPropertySchema("string", "Exact verbatim snippet in the file that matches uniquely once."),
+              "replace_block" to ToolPropertySchema("string", "Replacement text for search_block."),
+              "summary" to ToolPropertySchema("string", "Concise summary explaining the targeted edit."),
+            ),
+          required = listOf("path", "search_block", "replace_block", "summary"),
+          riskLevel = ToolRiskLevel.MUTATING,
+          availableInPlanMode = false,
         ),
         AgentToolDefinition(
-          "create_dir",
-          "Propose creating a workspace directory; requires operator approval.",
-          mapOf("path" to "string", "reason" to "string"),
-          listOf("path", "reason"),
-          ToolRiskLevel.MUTATING,
+          name = "delete_file",
+          description = "Propose deleting a workspace file; requires operator approval.",
+          propertySpecs =
+            mapOf(
+              "path" to ToolPropertySchema("string", "Workspace-relative file path to delete."),
+              "reason" to ToolPropertySchema("string", "Justification for deleting the file."),
+            ),
+          required = listOf("path", "reason"),
+          riskLevel = ToolRiskLevel.DESTRUCTIVE,
         ),
         AgentToolDefinition(
-          "run_command",
-          "Run a command in the configured sandbox; requires operator approval.",
-          mapOf("command" to "string", "working_dir" to "string"),
-          listOf("command"),
-          ToolRiskLevel.DESTRUCTIVE,
+          name = "create_dir",
+          description = "Propose creating a workspace directory; requires operator approval.",
+          propertySpecs =
+            mapOf(
+              "path" to ToolPropertySchema("string", "Workspace-relative directory path to create."),
+              "reason" to ToolPropertySchema("string", "Justification for creating the directory."),
+            ),
+          required = listOf("path", "reason"),
+          riskLevel = ToolRiskLevel.MUTATING,
         ),
         AgentToolDefinition(
-          "git_sync",
-          "Inspect status or propose repository sync actions; mutations require approval.",
-          mapOf("action" to "string", "repo" to "string", "branch" to "string", "commit_message" to "string"),
-          listOf("action"),
-          ToolRiskLevel.MUTATING,
+          name = "run_command",
+          description = "Run a command in the configured sandbox; requires operator approval.",
+          propertySpecs =
+            mapOf(
+              "command" to ToolPropertySchema("string", "Shell command to execute inside the sandbox workspace."),
+              "working_dir" to ToolPropertySchema("string", "Working directory inside the sandbox."),
+            ),
+          required = listOf("command"),
+          riskLevel = ToolRiskLevel.DESTRUCTIVE,
+        ),
+        AgentToolDefinition(
+          name = "git_sync",
+          description = "Inspect status or propose repository sync actions; mutations require approval.",
+          propertySpecs =
+            mapOf(
+              "action" to
+                ToolPropertySchema(
+                  type = "string",
+                  description = "Git operation to perform.",
+                  enumValues = listOf("status", "pull", "commit", "push"),
+                ),
+              "repo" to ToolPropertySchema("string", "Optional GitHub owner/repo full name."),
+              "branch" to ToolPropertySchema("string", "Target Git branch name."),
+              "commit_message" to ToolPropertySchema("string", "Commit message when committing/pushing."),
+            ),
+          required = listOf("action"),
+          riskLevel = ToolRiskLevel.MUTATING,
           availableInPlanMode = true,
         ),
       )

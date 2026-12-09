@@ -17,6 +17,7 @@ import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
 import com.shellpilot.app.data.security.SecureKeyVault
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
+import com.shellpilot.app.domain.model.AgentMode
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ChatModelSelection
 import com.shellpilot.app.domain.model.LlmProviderType
@@ -367,6 +368,7 @@ class MultiProviderAndModelSelectorTest {
           project = sampleProject,
           conversation = listOf(AgentMessage("u-keyless", false, "NOW", "Say hello.")),
           workspaceFiles = emptyList(),
+          mode = AgentMode.PLAN,
         ).getOrThrow()
 
       assertEquals("Anonymous fallback response.", result.assistantMessage)
@@ -410,6 +412,7 @@ class MultiProviderAndModelSelectorTest {
             project = sampleProject,
             conversation = listOf(AgentMessage("u-keyless-405", false, "NOW", "Say hello.")),
             workspaceFiles = emptyList(),
+            mode = AgentMode.PLAN,
           )
           .getOrThrow()
       assertEquals("Recovered after 301 POST + 405 failover.", failover405.assistantMessage)
@@ -528,7 +531,8 @@ class MultiProviderAndModelSelectorTest {
         assertTrue(hordePing.contains("aphrodite/llama-3.1-8b"))
         server.takeRequest()
 
-        // 2. Failover across 401 (pollinations) -> 404 (kilo) -> 200 (ai-horde)
+        // 2. Failover across 401 (pollinations) -> 404 (kilo) -> 200 (ai-horde) in PLAN chat mode
+        //    plus verifying BUILD mode excludes non-tool ai-horde fallback.
         vault.setChatModelSelection(ChatModelSelection.GlobalAuto).getOrThrow()
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"anon limit"}"""))
         server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"model route changed"}"""))
@@ -541,12 +545,34 @@ class MultiProviderAndModelSelectorTest {
         val failoverRes =
           client.planNextTurn(
             project = sampleProject,
-            conversation = listOf(AgentMessage("u-401", false, "NOW", "Refactor MainActivity.kt")),
+            conversation = listOf(AgentMessage("u-401", false, "NOW", "Say hello")),
             workspaceFiles = emptyList(),
+            mode = AgentMode.PLAN,
           ).getOrThrow()
         assertEquals("Recovered after 401 and 404.", failoverRes.assistantMessage)
         assertEquals("horde", failoverRes.modelUsed)
         repeat(4) { server.takeRequest() }
+
+        val buildFreshClient =
+          LiveAgentLlmClient(
+            keyVault = vault,
+            fileRepository = repo,
+            okHttpClient = OkHttpClient(),
+            ioDispatcher = dispatcher,
+            baseUrlOverride = server.url("/").toString(),
+          )
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"anon limit"}"""))
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"model route changed"}"""))
+        val buildFailoverRes =
+          buildFreshClient.planNextTurn(
+            project = sampleProject,
+            conversation = listOf(AgentMessage("u-401-build", false, "NOW", "Refactor MainActivity.kt")),
+            workspaceFiles = emptyList(),
+            mode = AgentMode.BUILD,
+          )
+        assertTrue(buildFailoverRes.isFailure)
+        assertEquals("openai", org.json.JSONObject(server.takeRequest().body.readUtf8()).optString("model"))
+        assertEquals("kilo-auto/free", org.json.JSONObject(server.takeRequest().body.readUtf8()).optString("model"))
 
         // 3. Optional key stored on Pollinations is sent as Bearer token on requests
         vault.storeKey("byok_pollinations_keyless", "pk_user_tier_123".toCharArray()).getOrThrow()

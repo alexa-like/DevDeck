@@ -105,6 +105,16 @@ internal object MessageSerialization {
               put("editedByUser", call.editedByUser)
               if (call.rejectionFeedback != null) put("rejectionFeedback", call.rejectionFeedback)
             }
+            is AgentToolCall.PatchFile -> {
+              put("path", call.path)
+              put("searchBlock", clampForDb(call.searchBlock, MAX_FILE_SNAPSHOT_CHARS))
+              put("replaceBlock", clampForDb(call.replaceBlock, MAX_FILE_SNAPSHOT_CHARS))
+              put("originalContent", clampForDb(call.originalContent, MAX_FILE_SNAPSHOT_CHARS))
+              put("proposedContent", clampForDb(call.proposedContent, MAX_FILE_SNAPSHOT_CHARS))
+              put("summary", call.summary)
+              put("editedByUser", call.editedByUser)
+              if (call.rejectionFeedback != null) put("rejectionFeedback", call.rejectionFeedback)
+            }
             is AgentToolCall.DeleteFile -> {
               put("path", call.path)
               put("reason", call.reason)
@@ -195,6 +205,24 @@ internal object MessageSerialization {
                   path = path,
                   originalContent = original,
                   proposedContent = proposed,
+                  diffPreview = emptyList(),
+                  summary = obj.optString("summary"),
+                  editedByUser = obj.optBoolean("editedByUser", false),
+                  rejectionFeedback = obj.optString("rejectionFeedback", "").ifEmpty { null },
+                  approvalStatus = status,
+                )
+              )
+            }
+
+            "patch_file" -> {
+              add(
+                AgentToolCall.PatchFile(
+                  id = id,
+                  path = obj.optString("path"),
+                  searchBlock = obj.optString("searchBlock"),
+                  replaceBlock = obj.optString("replaceBlock"),
+                  originalContent = obj.optString("originalContent"),
+                  proposedContent = obj.optString("proposedContent"),
                   diffPreview = emptyList(),
                   summary = obj.optString("summary"),
                   editedByUser = obj.optBoolean("editedByUser", false),

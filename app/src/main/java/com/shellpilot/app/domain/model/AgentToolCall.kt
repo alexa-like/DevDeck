@@ -63,12 +63,12 @@ sealed interface AgentToolCall {
     override val riskLevel: ToolRiskLevel = ToolRiskLevel.READ_ONLY
     override val requiresHitlApproval: Boolean = false
     override val schemaPayloadJson: String
-      get() = buildString {
-        append("{ \"tool\": \"read_file\", \"args\": { \"path\": \"$path\"")
-        if (startLine != null) append(", \"start_line\": $startLine")
-        if (endLine != null) append(", \"end_line\": $endLine")
-        append(" } }")
-      }
+      get() =
+        toolSchemaPayload("read_file") {
+          put("path", path)
+          if (startLine != null) put("start_line", startLine)
+          if (endLine != null) put("end_line", endLine)
+        }
 
     override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
       copy(approvalStatus = status)
@@ -90,7 +90,40 @@ sealed interface AgentToolCall {
     override val requiresHitlApproval: Boolean = true
     override val schemaPayloadJson: String
       get() =
-        "{ \"tool\": \"write_file\", \"args\": { \"path\": \"$path\", \"bytes\": ${proposedContent.length}, \"diff_lines\": ${diffPreview.size} } }"
+        toolSchemaPayload("write_file") {
+          put("path", path)
+          put("bytes", proposedContent.length)
+          put("diff_lines", diffPreview.size)
+        }
+
+    override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
+      copy(approvalStatus = status)
+  }
+
+  data class PatchFile(
+    override val id: String,
+    val path: String,
+    val searchBlock: String,
+    val replaceBlock: String,
+    val originalContent: String = "",
+    val proposedContent: String = "",
+    val diffPreview: List<DiffLine> = emptyList(),
+    val summary: String = "",
+    val editedByUser: Boolean = false,
+    val rejectionFeedback: String? = null,
+    override val approvalStatus: ApprovalStatus = ApprovalStatus.PENDING_APPROVAL,
+  ) : AgentToolCall {
+    override val toolName: String = "patch_file"
+    override val riskLevel: ToolRiskLevel = ToolRiskLevel.MUTATING
+    override val requiresHitlApproval: Boolean = true
+    override val schemaPayloadJson: String
+      get() =
+        toolSchemaPayload("patch_file") {
+          put("path", path)
+          put("search_bytes", searchBlock.length)
+          put("replace_bytes", replaceBlock.length)
+          if (summary.isNotBlank()) put("summary", summary)
+        }
 
     override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
       copy(approvalStatus = status)
@@ -109,7 +142,11 @@ sealed interface AgentToolCall {
     override val riskLevel: ToolRiskLevel = ToolRiskLevel.DESTRUCTIVE
     override val requiresHitlApproval: Boolean = true
     override val schemaPayloadJson: String
-      get() = "{ \"tool\": \"delete_file\", \"args\": { \"path\": \"$path\", \"recursive\": false } }"
+      get() =
+        toolSchemaPayload("delete_file") {
+          put("path", path)
+          put("recursive", false)
+        }
 
     override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
       copy(approvalStatus = status)
@@ -126,7 +163,10 @@ sealed interface AgentToolCall {
     override val riskLevel: ToolRiskLevel = ToolRiskLevel.MUTATING
     override val requiresHitlApproval: Boolean = true
     override val schemaPayloadJson: String
-      get() = "{ \"tool\": \"create_dir\", \"args\": { \"path\": \"$path\" } }"
+      get() =
+        toolSchemaPayload("create_dir") {
+          put("path", path)
+        }
 
     override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
       copy(approvalStatus = status)
@@ -142,7 +182,11 @@ sealed interface AgentToolCall {
     override val riskLevel: ToolRiskLevel = ToolRiskLevel.READ_ONLY
     override val requiresHitlApproval: Boolean = false
     override val schemaPayloadJson: String
-      get() = "{ \"tool\": \"list_dir\", \"args\": { \"path\": \"$path\", \"depth\": $depth } }"
+      get() =
+        toolSchemaPayload("list_dir") {
+          put("path", path)
+          put("depth", depth)
+        }
 
     override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
       copy(approvalStatus = status)
@@ -160,7 +204,11 @@ sealed interface AgentToolCall {
     override val requiresHitlApproval: Boolean = false
     override val schemaPayloadJson: String
       get() =
-        """{"tool":"search_files","args":{"query":"${escapeJsonString(query)}","path":"${escapeJsonString(path)}","limit":$limit}}"""
+        toolSchemaPayload("search_files") {
+          put("query", query)
+          put("path", path)
+          put("limit", limit)
+        }
 
     override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
       copy(approvalStatus = status)
@@ -176,7 +224,11 @@ sealed interface AgentToolCall {
     override val riskLevel: ToolRiskLevel = ToolRiskLevel.READ_ONLY
     override val requiresHitlApproval: Boolean = false
     override val schemaPayloadJson: String
-      get() = """{"tool":"web_search","args":{"query":"${escapeJsonString(query)}","limit":$limit}}"""
+      get() =
+        toolSchemaPayload("web_search") {
+          put("query", query)
+          put("limit", limit)
+        }
 
     override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
       copy(approvalStatus = status)
@@ -217,7 +269,9 @@ sealed interface AgentToolCall {
     override val requiresHitlApproval: Boolean = false
     override val schemaPayloadJson: String
       get() =
-        "{ \"tool\": \"query_market_snapshot\", \"args\": { \"symbols\": [${symbols.joinToString { "\"$it\"" }}] } }"
+        toolSchemaPayload("query_market_snapshot") {
+          put("symbols_csv", symbols.joinToString(","))
+        }
 
     override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
       copy(approvalStatus = status)
@@ -236,7 +290,10 @@ sealed interface AgentToolCall {
     override val requiresHitlApproval: Boolean = true
     override val schemaPayloadJson: String
       get() =
-        "{ \"tool\": \"run_command\", \"args\": { \"cmd\": \"$command\", \"cwd\": \"$workingDir\" } }"
+        toolSchemaPayload("run_command") {
+          put("command", command)
+          put("working_dir", workingDir)
+        }
 
     override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
       copy(approvalStatus = status)
@@ -265,7 +322,12 @@ sealed interface AgentToolCall {
     override val requiresHitlApproval: Boolean = action != GitSyncAction.STATUS
     override val schemaPayloadJson: String
       get() =
-        "{ \"tool\": \"git_sync\", \"args\": { \"action\": \"${action.name.lowercase()}\", \"repo\": \"$repoFullName\", \"branch\": \"$branch\", \"files\": ${changedFiles.size} } }"
+        toolSchemaPayload("git_sync") {
+          put("action", action.name.lowercase())
+          put("repo", repoFullName)
+          put("branch", branch)
+          put("files", changedFiles.size)
+        }
 
     override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
       copy(approvalStatus = status)
@@ -291,17 +353,12 @@ data class DiffLine(
   val content: String,
 )
 
-private fun escapeJsonString(value: String): String =
-  buildString(value.length + 8) {
-    value.forEach { ch ->
-      when (ch) {
-        '\\' -> append("\\\\")
-        '"' -> append("\\\"")
-        '\n' -> append("\\n")
-        '\r' -> append("\\r")
-        '\t' -> append("\\t")
-        else -> if (ch < ' ') append("\\u%04x".format(ch.code)) else append(ch)
-      }
-    }
-  }
+private inline fun toolSchemaPayload(
+  toolName: String,
+  argsBuilder: JSONObject.() -> Unit,
+): String =
+  JSONObject()
+    .put("tool", toolName)
+    .put("args", JSONObject().apply(argsBuilder))
+    .toString()
 

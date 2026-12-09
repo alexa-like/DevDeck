@@ -67,6 +67,8 @@ class LivePreviewManager(
     )
   private val transitionMutex = Mutex()
   private val logCounter = AtomicLong(0L)
+  private val diagnosticsLock = Any()
+  private val sequencedLogs = ArrayList<Pair<Long, PreviewLogEntry>>()
 
   private val _previewState = MutableStateFlow(LivePreviewState())
   val previewState: StateFlow<LivePreviewState> = _previewState.asStateFlow()
@@ -80,6 +82,71 @@ class LivePreviewManager(
   fun setActiveSandboxProvider(provider: SavedSandboxProviderConfig?) {
     lastActiveProvider = provider
   }
+
+  fun currentLogCursor(): Long = logCounter.get()
+
+  suspend fun awaitPostEditDiagnostics(
+    project: ProjectContext,
+    changedPaths: List<String>,
+    settleWindowMs: Long = POST_EDIT_DIAGNOSTICS_SETTLE_MS,
+  ): List<String> {
+    val beforeState = _previewState.value
+    val isActiveForProject =
+      beforeState.projectId == project.id &&
+        (beforeState.status == LivePreviewStatus.RUNNING ||
+          beforeState.status == LivePreviewStatus.STARTING ||
+          beforeState.status == LivePreviewStatus.INSTALLING ||
+          beforeState.status == LivePreviewStatus.DETECTING ||
+          beforeState.status == LivePreviewStatus.ERROR)
+    if (!isActiveForProject) return emptyList()
+
+    val cursorBefore = currentLogCursor()
+    onWorkspaceFilesChanged(
+      project = project,
+      activeProvider = lastActiveProvider,
+      changedPaths = changedPaths,
+    )
+
+    val hasLiveRunner =
+      synchronized(localDevServerLock) { activeLocalDevServerStop != null } ||
+        _previewState.value.isRemoteForwarded ||
+        sandboxTransport?.isLocalProotReady() == true
+    val effectiveWindowMs =
+      if (hasLiveRunner) settleWindowMs.coerceAtLeast(0L)
+      else minOf(settleWindowMs.coerceAtLeast(0L), 250L)
+
+    if (effectiveWindowMs > 0L) {
+      val deadline = System.currentTimeMillis() + effectiveWindowMs
+      while (System.currentTimeMillis() < deadline) {
+        val currentNewErrors = collectErrorLinesSince(cursorBefore)
+        if (currentNewErrors.isNotEmpty() && _previewState.value.status == LivePreviewStatus.ERROR) {
+          break
+        }
+        delay(minOf(150L, (deadline - System.currentTimeMillis()).coerceAtLeast(1L)))
+      }
+    }
+
+    val captured = collectErrorLinesSince(cursorBefore).toMutableList()
+    val afterState = _previewState.value
+    val stateError = afterState.lastError?.trim()?.takeIf { it.isNotEmpty() }
+    if (afterState.status == LivePreviewStatus.ERROR && stateError != null && stateError !in captured) {
+      captured.add("Preview error: $stateError")
+    }
+    return captured.distinct().takeLast(20)
+  }
+
+  private fun collectErrorLinesSince(cursorBefore: Long): List<String> =
+    synchronized(diagnosticsLock) {
+      sequencedLogs
+        .filter { (seq, entry) ->
+          seq > cursorBefore &&
+            (entry.level == PreviewLogLevel.STDERR ||
+              entry.message.contains("error", ignoreCase = true) ||
+              entry.message.contains("exception", ignoreCase = true) ||
+              entry.message.contains("exited with code", ignoreCase = true) && !entry.message.contains("code 0"))
+        }
+        .map { (_, entry) -> "[${entry.level.name}] ${entry.message}" }
+    }
 
   fun onWorkspaceFilesChangedAsync(
     project: ProjectContext,
@@ -762,13 +829,21 @@ class LivePreviewManager(
   }
 
   private fun appendLog(level: PreviewLogLevel, message: String) {
+    val seq = logCounter.incrementAndGet()
     val entry =
       PreviewLogEntry(
-        id = "pl-${logCounter.incrementAndGet()}",
+        id = "pl-$seq",
         timestampLabel = formatTime(),
         level = level,
         message = message,
       )
+    synchronized(diagnosticsLock) {
+      sequencedLogs.add(seq to entry)
+      if (sequencedLogs.size > MAX_CONSOLE_LOGS) {
+        val overflow = sequencedLogs.size - MAX_CONSOLE_LOGS
+        repeat(overflow) { sequencedLogs.removeAt(0) }
+      }
+    }
     _previewState.update { state ->
       state.copy(consoleLogs = (state.consoleLogs + entry).takeLast(MAX_CONSOLE_LOGS))
     }
@@ -789,6 +864,7 @@ class LivePreviewManager(
 
   companion object {
     const val DEFAULT_INACTIVITY_TIMEOUT_MS = 5 * 60_000L
+    const val POST_EDIT_DIAGNOSTICS_SETTLE_MS = 1_600L
     private const val MAX_CONSOLE_LOGS = 200
 
     internal fun rewriteCommandForLoopbackPort(spec: DetectedProjectSpec, port: Int): String {

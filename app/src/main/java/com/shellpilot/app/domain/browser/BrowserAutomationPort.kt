@@ -17,4 +17,5 @@ interface BrowserAutomationPort {
   suspend fun scroll(direction: String, amount: Int = 500): Result<BrowserDiagnosticsBundle>
   suspend fun evaluate(jsExpression: String): Result<String>
   suspend fun assertClean(): BrowserAssertCleanResult
+  fun currentActiveUrl(): String = ""
 }

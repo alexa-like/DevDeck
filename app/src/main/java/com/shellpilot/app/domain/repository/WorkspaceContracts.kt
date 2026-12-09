@@ -160,6 +160,7 @@ data class LlmTurnResponse(
   val toolCalls: List<AgentToolCall>,
   val providerUsed: LlmProviderType,
   val modelUsed: String,
+  val candidateKey: String? = null,
 )
 
 sealed interface LlmStreamEvent {
@@ -214,6 +215,9 @@ interface AgentLlmClient {
     mode: AgentMode = AgentMode.BUILD,
     effort: AgentEffort = AgentEffort.MEDIUM,
     routingPreference: RoutingPreference = RoutingPreference.BALANCED,
+    pinnedCandidateKey: String? = null,
+    excludedCandidateKeys: Set<String> = emptySet(),
+    allowCrossProviderEscalation: Boolean = false,
     onEvent: (LlmStreamEvent) -> Unit,
   ): Result<LlmTurnResponse> =
     planNextTurn(
@@ -233,6 +237,9 @@ interface AgentLlmClient {
     mode: AgentMode = AgentMode.BUILD,
     effort: AgentEffort = AgentEffort.MEDIUM,
     routingPreference: RoutingPreference = RoutingPreference.BALANCED,
+    pinnedCandidateKey: String? = null,
+    excludedCandidateKeys: Set<String> = emptySet(),
+    allowCrossProviderEscalation: Boolean = false,
     onEvent: (LlmStreamEvent) -> Unit,
   ): Result<LlmTurnResponse> {
     val continuationConversation =
@@ -258,6 +265,9 @@ interface AgentLlmClient {
       mode = mode,
       effort = effort,
       routingPreference = routingPreference,
+      pinnedCandidateKey = pinnedCandidateKey,
+      excludedCandidateKeys = excludedCandidateKeys,
+      allowCrossProviderEscalation = allowCrossProviderEscalation,
       onEvent = onEvent,
     )
   }
