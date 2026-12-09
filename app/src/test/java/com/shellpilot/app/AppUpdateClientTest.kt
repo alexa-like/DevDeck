@@ -39,7 +39,7 @@ class AppUpdateClientTest {
         """
         {
           "version_name": "1.0.2",
-          "apk_url": "https://github.com/alexa-like/ShellPilot/releases/download/v1.0.2/app-debug.apk",
+          "apk_url": "https://github.com/alexa-like/ShellPilot-Download/releases/download/v1.0.2/app-release.apk",
           "apk_sha256": "${"a".repeat(64)}",
           "release_notes": "Linux execution improvements"
         }
@@ -48,7 +48,7 @@ class AppUpdateClientTest {
 
     assertEquals("1.0.2", release.versionName)
     assertEquals(1_000_002L, release.versionCode)
-    assertTrue(release.apkUrl.endsWith("/v1.0.2/app-debug.apk"))
+    assertTrue(release.apkUrl.endsWith("/v1.0.2/app-release.apk"))
     assertEquals("Linux execution improvements", release.releaseNotes)
     assertEquals("a".repeat(64), release.apkSha256)
   }
@@ -66,7 +66,7 @@ class AppUpdateClientTest {
           "application_id": "com.shellpilot.app",
           "source_commit": "${"b".repeat(40)}",
           "signing_cert_sha256": "${"c".repeat(64)}",
-          "apk_url": "https://github.com/alexa-like/ShellPilot/releases/download/app-build-420-1/app-debug.apk",
+          "apk_url": "https://github.com/alexa-like/ShellPilot-Download/releases/download/app-build-420-1/app-release.apk",
           "apk_sha256": "${"a".repeat(64)}",
           "release_notes": "Fixes and improvements"
         }
@@ -84,7 +84,7 @@ class AppUpdateClientTest {
   @Test
   fun findsManifestInNewestReleaseWithBothUpdateAssets() {
     val manifestUrl =
-      "https://github.com/alexa-like/ShellPilot/releases/download/app-build-420-1/app-update.json"
+      "https://github.com/alexa-like/ShellPilot-Download/releases/download/app-build-420-1/app-update.json"
     val url =
       AppUpdateClient.latestReleaseManifestUrl(
         """
@@ -94,8 +94,8 @@ class AppUpdateClientTest {
             "draft":false,
             "published_at":"2026-12-08T13:52:02Z",
             "assets":[
-              {"name":"app-debug.apk"},
-              {"name":"app-update.json","browser_download_url":"https://github.com/alexa-like/ShellPilot/releases/download/v1.0.5/app-update.json"}
+              {"name":"app-release.apk"},
+              {"name":"app-update.json","browser_download_url":"https://github.com/alexa-like/ShellPilot-Download/releases/download/v1.0.5/app-update.json"}
             ]
           },
           {"tag_name":"app-updates","draft":false,"published_at":"2026-12-08T15:38:09Z","assets":[]},
@@ -104,7 +104,7 @@ class AppUpdateClientTest {
             "draft":false,
             "published_at":"2026-12-08T21:42:36Z",
             "assets":[
-              {"name":"app-debug.apk"},
+              {"name":"app-release.apk"},
               {"name":"app-update.json","browser_download_url":"$manifestUrl"}
             ]
           }
@@ -114,7 +114,7 @@ class AppUpdateClientTest {
 
     assertEquals(manifestUrl, url)
     assertEquals(
-      "https://api.github.com/repos/alexa-like/ShellPilot/releases?per_page=100",
+      "https://api.github.com/repos/alexa-like/ShellPilot-Download/releases?per_page=100",
       AppUpdateClient.LATEST_RELEASES_API_URL,
     )
   }
@@ -131,7 +131,7 @@ class AppUpdateClientTest {
               "draft":false,
               "published_at":"2026-12-08T21:42:36Z",
               "assets":[
-                {"name":"app-debug.apk"},
+                {"name":"app-release.apk"},
                 {"name":"app-update.json","browser_download_url":"https://example.com/manifest.json"}
               ]
             }
@@ -151,7 +151,7 @@ class AppUpdateClientTest {
           """
           {
             "version_name": "1.0.2",
-            "apk_url": "https://github.com/alexa-like/ShellPilot/releases/download/v1.0.1/app-debug.apk",
+            "apk_url": "https://github.com/alexa-like/ShellPilot-Download/releases/download/v1.0.1/app-release.apk",
             "apk_sha256": "${"a".repeat(64)}"
           }
           """.trimIndent()
@@ -171,7 +171,7 @@ class AppUpdateClientTest {
             "version_name": "1.0.6",
             "version_code": 2001000420,
             "release_tag": "app-build-420-1",
-            "apk_url": "https://github.com/alexa-like/ShellPilot/releases/download/app-build-420-1/app-debug.apk?redirect=1",
+            "apk_url": "https://github.com/alexa-like/ShellPilot-Download/releases/download/app-build-420-1/app-release.apk?redirect=1",
             "apk_sha256": "${"a".repeat(64)}"
           }
           """.trimIndent()

@@ -225,9 +225,9 @@ class AppUpdateClient(
 
   companion object {
     const val OWNER = "alexa-like"
-    const val REPOSITORY = "ShellPilot"
+    const val REPOSITORY = "ShellPilot-Download"
     const val APPLICATION_ID = "com.shellpilot.app"
-    const val APK_ASSET_NAME = "app-debug.apk"
+    const val APK_ASSET_NAME = "app-release.apk"
     const val UPDATE_CACHE_DIRECTORY = "updates"
     const val AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
     const val AUTO_CHECK_PREFERENCES = "app_update_check"

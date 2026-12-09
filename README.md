@@ -6,9 +6,7 @@
 
 ## Download
 
-Visit the [ShellPilot download page](https://alexa-like.github.io/ShellPilot/) for the latest APK. Published APKs are attached to [GitHub Releases](https://github.com/alexa-like/ShellPilot/releases).
-
-The automated download is a **debug-signed APK for testing**. It is not a Play Store release.
+Download the latest signed APK from the public [ShellPilot-Download repository](https://github.com/alexa-like/ShellPilot-Download). That repository contains release binaries, notes, and licensing information only; the application source remains private.
 
 ## Features
 
@@ -39,17 +37,20 @@ On Windows, run `gradlew.bat :app:assembleDebug`.
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The build tolerates a missing `google-services.json`; Firebase-backed features may require project-specific configuration.
 
-## Automated builds and releases
+## Automated builds
 
-GitHub Actions runs focused Ubuntu, update, and path-security tests before building a debug APK on pushes and pull requests. Push builds use the established ShellPilot signing key and are available as the `shellpilot-debug-apk` artifact; pull-request builds use a temporary key because repository signing secrets are never exposed to pull requests.
+`.github/workflows/build-apk.yml` runs for pushes to `main` (ignoring Markdown and `docs/**`) and manual dispatches on `main`. It runs unit tests, builds an R8-minified/resource-shrunk release APK, uploads a private seven-day Actions artifact, and publishes the APK plus update manifest to the separate public download repository. The source repository does not publish GitHub Releases or GitHub Pages. Gradle dependencies are cached.
 
-The app checks GitHub Releases on startup (at most once every six hours) and whenever the user checks under **Settings → Updates**. Every successful `main` build publishes an immutable, uniquely tagged release containing its APK, manifest, checksum, signing-certificate fingerprint, source commit, CI-generated Android build code, and commit-derived notes. The app discovers the newest complete release through GitHub’s Releases API, so publishing does not depend on overwriting an immutable release. Users do not need to find or enter a build ID; they can check and download the latest build in the app, then approve installation in Android. The updater verifies the package ID, version metadata, checksum, and signing identity before opening the installer.
+In the private source repository, open **Settings → Secrets and variables → Actions**. The workflow reuses the already-configured `ANDROID_DEBUG_KEYSTORE_BASE64` secret for the signing file, so you do not need to copy or recreate that key. Add these four secrets:
 
-To enable stable push builds and updatable test releases, save the existing stable debug signing keystore's base64-encoded contents as the repository Actions secret `ANDROID_DEBUG_KEYSTORE_BASE64`. The established certificate fingerprint is `05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e`; builds fail if the configured key or resulting APK does not match it. Keep the keystore private and back it up securely; every push build and release must use the exact same key. Version `1.0.6` is the one-time compatibility update for existing `1.0.5` installs: it keeps the semver-derived Android version code so the older updater can install it. After that bootstrap, CI generates increasing build codes from GitHub Actions run IDs, so builds with unchanged app version names are still offered as updates. Numeric version tags publish versioned releases, which the app also discovers through the Releases API. Do not generate a new key for later builds.
+- `ANDROID_KEYSTORE_PASSWORD` — `android` for the established key.
+- `ANDROID_KEY_ALIAS` — `androiddebugkey`.
+- `ANDROID_KEY_PASSWORD` — `android` for the established key.
+- `SHELLPILOT_DOWNLOAD_TOKEN` — fine-grained token or GitHub App token with **Contents: read and write** access only to `alexa-like/ShellPilot-Download`.
 
-Releases published before configuring a stable signing key used per-run CI keys and cannot be updated in place by later builds signed with a different key. Those existing installations will need a one-time migration to the stable-key build before in-app updates can work.
+The workflow fails if a signing secret or the distribution token is missing, removes the temporary decoded keystore after the run, and verifies the APK uses the established certificate fingerprint `05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e`. Use the same signing key as existing installs to allow in-place updates; a different certificate will fail verification.
 
-GitHub Pages deploys the download page automatically when changes are pushed to `main` or the release branch. The repository must have GitHub Pages enabled with **GitHub Actions** as its source. A public download requires the repository and its release to be publicly accessible.
+The in-app updater checks releases in `ShellPilot-Download`. Do not add source links, private commit identifiers, or signing secrets to public release notes or manifests.
 
 ## License
 

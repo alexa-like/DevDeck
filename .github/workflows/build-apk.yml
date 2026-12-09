@@ -1,0 +1,177 @@
+name: Build and distribute ShellPilot APK
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test and build signed release APK
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-36.1 build-tools;36.0.0
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Check signing secrets and decode keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set +x
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" ||
+                -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "::error::One or more required Android signing secrets are missing."
+            exit 1
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/shellpilot-release-${GITHUB_RUN_ID}.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          if [[ ! -s "$KEYSTORE_PATH" ]]; then
+            echo "::error::The configured Android keystore could not be decoded."
+            exit 1
+          fi
+          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+
+      - name: Check download repository token
+        env:
+          SHELLPILOT_DOWNLOAD_TOKEN: ${{ secrets.SHELLPILOT_DOWNLOAD_TOKEN }}
+        run: |
+          if [[ -z "$SHELLPILOT_DOWNLOAD_TOKEN" ]]; then
+            echo "::error::Configure SHELLPILOT_DOWNLOAD_TOKEN with contents write access to alexa-like/ShellPilot-Download."
+            exit 1
+          fi
+
+      - name: Run unit tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
+      - name: Determine Android build code
+        id: build_identity
+        run: |
+          APP_BUILD_CODE=$((2000000000 + GITHUB_RUN_NUMBER))
+          if (( APP_BUILD_CODE < 1 || APP_BUILD_CODE > 2100000000 )); then
+            echo "::error::Generated Android build code is outside the supported range."
+            exit 1
+          fi
+          echo "app_build_code=$APP_BUILD_CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Build signed release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: >-
+          ./gradlew --no-daemon :app:assembleRelease
+          -PappBuildCode=${{ steps.build_identity.outputs.app_build_code }}
+
+      - name: Verify release signing certificate
+        env:
+          EXPECTED_CERT_SHA256: 05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e
+        run: |
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          APK_CERT_SHA256="$($ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner verify --print-certs "$APK_PATH" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]')"
+          if [[ "$APK_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo "::error::The release APK is not signed with the established ShellPilot certificate."
+            exit 1
+          fi
+
+      - name: Upload private APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shellpilot-release-apk-${{ github.run_number }}
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Prepare public release manifest
+        id: release_manifest
+        env:
+          APP_BUILD_CODE: ${{ steps.build_identity.outputs.app_build_code }}
+          APK_SIGNING_CERT_SHA256: 05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e
+        run: |
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          APK_METADATA="app/build/outputs/apk/release/output-metadata.json"
+          APP_VERSION_NAME="$(jq -r '.elements[0].versionName // empty' "$APK_METADATA")"
+          APK_BUILD_CODE="$(jq -r '.elements[0].versionCode // empty' "$APK_METADATA")"
+          if [[ -z "$APP_VERSION_NAME" || "$APK_BUILD_CODE" != "$APP_BUILD_CODE" ]]; then
+            echo "::error::APK version metadata does not match the generated build identity."
+            exit 1
+          fi
+          APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          BUILD_RELEASE_TAG="app-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          APK_URL="https://github.com/alexa-like/ShellPilot-Download/releases/download/${BUILD_RELEASE_TAG}/app-release.apk"
+          RELEASE_NOTES="ShellPilot Android ${APP_VERSION_NAME} build ${GITHUB_RUN_NUMBER}."
+          echo "app_version_name=$APP_VERSION_NAME" >> "$GITHUB_OUTPUT"
+
+          jq -n \
+            --arg version_name "$APP_VERSION_NAME" \
+            --argjson version_code "$APP_BUILD_CODE" \
+            --argjson build_number "$GITHUB_RUN_NUMBER" \
+            --arg release_tag "$BUILD_RELEASE_TAG" \
+            --arg application_id "com.shellpilot.app" \
+            --arg signing_cert_sha256 "$APK_SIGNING_CERT_SHA256" \
+            --arg apk_url "$APK_URL" \
+            --arg apk_sha256 "$APK_SHA256" \
+            --arg release_notes "$RELEASE_NOTES" \
+            '{
+              version_name: $version_name,
+              version_code: $version_code,
+              build_number: $build_number,
+              release_tag: $release_tag,
+              application_id: $application_id,
+              signing_cert_sha256: $signing_cert_sha256,
+              apk_url: $apk_url,
+              apk_sha256: $apk_sha256,
+              release_notes: $release_notes
+            }' > app-update.json
+
+      - name: Publish to public download repository
+        env:
+          GH_TOKEN: ${{ secrets.SHELLPILOT_DOWNLOAD_TOKEN }}
+        run: |
+          BUILD_RELEASE_TAG="app-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          RELEASE_NOTES="ShellPilot Android ${{ steps.release_manifest.outputs.app_version_name }} build ${GITHUB_RUN_NUMBER}."
+          gh release create "$BUILD_RELEASE_TAG" \
+            app/build/outputs/apk/release/app-release.apk \
+            app-update.json \
+            --repo alexa-like/ShellPilot-Download \
+            --title "ShellPilot ${{ steps.release_manifest.outputs.app_version_name }} build ${GITHUB_RUN_NUMBER}" \
+            --notes "$RELEASE_NOTES"
+
+      - name: Remove temporary signing keys
+        if: always()
+        run: |
+          rm -f -- "$RUNNER_TEMP/shellpilot-release-${GITHUB_RUN_ID}.jks"
