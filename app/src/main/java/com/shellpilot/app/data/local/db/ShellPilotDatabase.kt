@@ -312,18 +312,41 @@ abstract class ShellPilotDatabase : RoomDatabase() {
           )
           db.execSQL(
             """
-            INSERT INTO `workspace_chats` (`id`, `workspaceId`, `title`, `createdAtMs`, `updatedAtMs`)
+            INSERT OR IGNORE INTO `workspace_chats` (`id`, `workspaceId`, `title`, `createdAtMs`, `updatedAtMs`)
             SELECT 'chat-default-' || `id`, `id`, 'Chat 1', `createdAtMs`, `updatedAtMs`
             FROM `projects`
             """.trimIndent()
           )
-          db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `chatId` TEXT NOT NULL DEFAULT ''")
+          val hasChatId =
+            db.query("PRAGMA table_info(`chat_messages`)").use { cursor ->
+              val nameIdx = cursor.getColumnIndex("name")
+              var found = false
+              while (cursor.moveToNext()) {
+                if (nameIdx >= 0 && cursor.getString(nameIdx) == "chatId") {
+                  found = true
+                  break
+                }
+              }
+              found
+            }
+          if (!hasChatId) {
+            db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `chatId` TEXT NOT NULL DEFAULT ''")
+          }
           db.execSQL(
             "UPDATE `chat_messages` SET `chatId` = 'chat-default-' || `projectId` WHERE `chatId` = ''"
           )
+          db.execSQL("DROP INDEX IF EXISTS `index_chat_messages_projectId_sequenceOrder`")
           db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_chat_messages_chatId_sequenceOrder` ON `chat_messages` (`chatId`, `sequenceOrder`)"
           )
+        }
+      }
+
+    val MIGRATION_1_3 =
+      object : androidx.room.migration.Migration(1, 3) {
+        override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+          MIGRATION_1_2.migrate(db)
+          MIGRATION_2_3.migrate(db)
         }
       }
 
@@ -341,7 +364,7 @@ abstract class ShellPilotDatabase : RoomDatabase() {
               ShellPilotDatabase::class.java,
               "shellpilot_workspace.db",
             )
-              .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+              .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_1_3)
               .fallbackToDestructiveMigration(dropAllTables = true)
               .build()
           }

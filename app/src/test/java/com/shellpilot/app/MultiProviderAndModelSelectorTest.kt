@@ -2,6 +2,8 @@ package com.shellpilot.app
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -389,32 +391,39 @@ class MultiProviderAndModelSelectorTest {
         )
       }
       ShellPilotTheme(darkTheme = true) {
-        ProviderConfigSection(
-          providers = providers,
-          selectedProviderId = selectedState.value,
-          isDetailOpen = detailOpenState.value,
-          viewMode = viewModeState.value,
-          isTestingKey = false,
-          keyValidationMessage = null,
-          keyValidationSuccess = null,
-          isFetchingModels = false,
-          testingModelIds = emptySet(),
-          onChangeViewMode = { viewModeState.value = it },
-          onOpenProviderDetail = {
-            selectedState.value = it
-            detailOpenState.value = true
-          },
-          onSelectProvider = { selectedState.value = it },
-          onTestProviderKey = { _, _, key, _, _ -> testedUnsavedKey = key },
-          onSavePreconfiguredKey = { _, _ -> },
-          onSaveCustomProvider = { _, _, _, _, _ -> },
-          onRevokeProviderKey = {},
-          onDeleteCustomProvider = {},
-          onFetchModels = { fetchedFor = it },
-          onTestSingleModel = { _, m -> pingedModel = m },
-          onTestAllModels = { _, ids -> batchTestedModels = ids },
-          onSaveEnabledModels = { _, ids -> savedModels = ids },
-        )
+        androidx.compose.foundation.layout.Column(
+          modifier =
+            androidx.compose.ui.Modifier.verticalScroll(
+              androidx.compose.foundation.rememberScrollState()
+            )
+        ) {
+          ProviderConfigSection(
+            providers = providers,
+            selectedProviderId = selectedState.value,
+            isDetailOpen = detailOpenState.value,
+            viewMode = viewModeState.value,
+            isTestingKey = false,
+            keyValidationMessage = null,
+            keyValidationSuccess = null,
+            isFetchingModels = false,
+            testingModelIds = emptySet(),
+            onChangeViewMode = { viewModeState.value = it },
+            onOpenProviderDetail = {
+              selectedState.value = it
+              detailOpenState.value = true
+            },
+            onSelectProvider = { selectedState.value = it },
+            onTestProviderKey = { _, _, key, _, _ -> testedUnsavedKey = key },
+            onSavePreconfiguredKey = { _, _ -> },
+            onSaveCustomProvider = { _, _, _, _, _ -> },
+            onRevokeProviderKey = {},
+            onDeleteCustomProvider = {},
+            onFetchModels = { fetchedFor = it },
+            onTestSingleModel = { _, m -> pingedModel = m },
+            onTestAllModels = { _, ids -> batchTestedModels = ids },
+            onSaveEnabledModels = { _, ids -> savedModels = ids },
+          )
+        }
       }
     }
 
@@ -429,22 +438,23 @@ class MultiProviderAndModelSelectorTest {
     composeRule.onNodeWithTag("provider_locked_endpoint_card").assertIsDisplayed()
 
     // Enter unsaved key and click Test Key next to input
-    composeRule.onNodeWithTag("provider_api_key_input").performTextInput("sk-test-unsaved")
-    composeRule.onNodeWithTag("provider_test_key_button").performClick()
+    composeRule.onNodeWithTag("provider_api_key_input").performScrollTo().performTextInput("sk-test-unsaved")
+    composeRule.onNodeWithTag("provider_test_key_button").performScrollTo().performClick()
     assertEquals("sk-test-unsaved", testedUnsavedKey)
 
     // Fetch Models, Test All, Select Working, ping single model, check second model, and Save
-    composeRule.onNodeWithTag("provider_fetch_models_button").performClick()
+    composeRule.onNodeWithTag("provider_fetch_models_button").performScrollTo().performClick()
     assertEquals("openai", fetchedFor)
 
-    composeRule.onNodeWithTag("provider_test_all_models_button").performClick()
+    composeRule.onNodeWithTag("provider_test_all_models_button").performScrollTo().performClick()
     assertEquals(listOf("gpt-4o-mini", "gpt-4o"), batchTestedModels)
 
-    composeRule.onNodeWithTag("test_model_button_gpt-4o").performClick()
+    composeRule.onNodeWithTag("fetched_models_list").performScrollTo()
+    composeRule.onNodeWithTag("test_model_button_gpt-4o").performScrollTo().performClick()
     assertEquals("gpt-4o", pingedModel)
 
-    composeRule.onNodeWithTag("model_checkbox_gpt-4o").performClick()
-    composeRule.onNodeWithTag("save_selected_models_button").performClick()
+    composeRule.onNodeWithTag("model_checkbox_gpt-4o").performScrollTo().performClick()
+    composeRule.onNodeWithTag("save_selected_models_button").performScrollTo().performClick()
     assertEquals(listOf("gpt-4o-mini", "gpt-4o"), savedModels)
   }
 

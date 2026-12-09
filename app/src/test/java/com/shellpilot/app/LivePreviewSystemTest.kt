@@ -538,7 +538,7 @@ class LivePreviewSystemTest {
             onOutputLine(false, "Serving HTTP on 127.0.0.1 port $requestedPort")
             return Result.success {
               stopCalled = true
-              runCatching { realServerSocket?.close() }
+              runCatching { realServerSocket.close() }
             }
           }
         }

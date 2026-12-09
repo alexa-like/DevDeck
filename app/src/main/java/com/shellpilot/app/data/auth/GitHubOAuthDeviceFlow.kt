@@ -27,6 +27,7 @@ internal class GitHubOAuthDeviceFlow(
   private val clientId: String,
   private val httpClient: OkHttpClient = OkHttpClient(),
   private val baseUrl: String = GITHUB_OAUTH_BASE_URL,
+  private val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO,
 ) {
   init {
     val cleanBaseUrl = baseUrl.trimEnd('/')
@@ -138,32 +139,33 @@ internal class GitHubOAuthDeviceFlow(
   private suspend fun postForm(
     path: String,
     fields: List<Pair<String, String>>,
-  ): JSONObject {
-    val form = FormBody.Builder().apply { fields.forEach { (name, value) -> add(name, value) } }.build()
-    val request =
-      Request.Builder()
-        .url("${baseUrl.trimEnd('/')}$path")
-        .header("Accept", "application/json")
-        .header("User-Agent", "ShellPilot-Android")
-        .post(form)
-        .build()
-    return httpClient.newCall(request).execute().use { response ->
-      val body = response.body?.string()
-        ?: throw IllegalStateException("GitHub returned an empty OAuth response.")
-      val json =
-        runCatching { JSONObject(body) }.getOrElse {
-          throw IllegalStateException("GitHub returned an invalid OAuth response.")
-        }
-      if (!response.isSuccessful) {
-        throw IllegalStateException(
-          json.optString("error_description").ifBlank {
-            "GitHub OAuth request failed (HTTP ${response.code})."
+  ): JSONObject =
+    kotlinx.coroutines.withContext(ioDispatcher) {
+      val form = FormBody.Builder().apply { fields.forEach { (name, value) -> add(name, value) } }.build()
+      val request =
+        Request.Builder()
+          .url("${baseUrl.trimEnd('/')}$path")
+          .header("Accept", "application/json")
+          .header("User-Agent", "ShellPilot-Android")
+          .post(form)
+          .build()
+      httpClient.newCall(request).execute().use { response ->
+        val body = response.body?.string()
+          ?: throw IllegalStateException("GitHub returned an empty OAuth response.")
+        val json =
+          runCatching { JSONObject(body) }.getOrElse {
+            throw IllegalStateException("GitHub returned an invalid OAuth response.")
           }
-        )
+        if (!response.isSuccessful) {
+          throw IllegalStateException(
+            json.optString("error_description").ifBlank {
+              "GitHub OAuth request failed (HTTP ${response.code})."
+            }
+          )
+        }
+        json
       }
-      json
     }
-  }
 
   private fun parseTokens(response: JSONObject): GitHubOAuthTokens {
     val accessToken = response.optString("access_token")

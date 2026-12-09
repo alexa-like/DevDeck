@@ -124,7 +124,7 @@ class SandboxProviderManagementTest {
       assertEquals("modal", vault.observeActiveSandboxProviderId().value)
 
       // Revoking Modal secret resets active sandbox safely back to docker_local fallback
-      vault.revokeKey(modal.secondaryKeystoreAlias!!).getOrThrow()
+      vault.revokeKey(requireNotNull(modal.secondaryKeystoreAlias)).getOrThrow()
       assertEquals("docker_local", vault.observeActiveSandboxProviderId().value)
 
       // Save and activate custom HTTPS sandbox
@@ -384,6 +384,7 @@ class SandboxProviderManagementTest {
     }
 
     composeRule.onNodeWithTag("chat_sandbox_selector_button").assertDoesNotExist()
-    composeRule.onNodeWithTag("top_bar_chat_title").assertIsDisplayed()
+    composeRule.onNodeWithTag("top_bar_project_switcher_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("top_bar_chat_title", useUnmergedTree = true).assertIsDisplayed()
   }
 }
