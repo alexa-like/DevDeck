@@ -171,6 +171,42 @@ class Phase4PersistenceAndWorkspaceTest {
   }
 
   @Test
+  fun `workspace chats keep independent histories while sharing the same workspace`() = runTest {
+    val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val db = ShellPilotDatabase.createInMemory(app)
+    try {
+      val fileRepo =
+        LocalWorkspaceFileRepository(tempFolder.newFolder("workspaces_chat_isolation"), ioDispatcher = dispatcher)
+      val repo = PersistentWorkspaceRepository(db.workspaceDao(), fileRepo, ioDispatcher = dispatcher)
+      repo.ensureSeeded()
+      val firstChatId = "chat-default-proj-api"
+      repo.saveChatMessages(
+        workspaceId = "proj-api",
+        chatId = firstChatId,
+        messages =
+          listOf(
+            AgentMessage(id = "user-a", isAgent = false, timestamp = "10:00", body = "First thread"),
+            AgentMessage(id = "assistant-a", isAgent = true, timestamp = "10:01", body = "First answer"),
+          ),
+      )
+
+      val secondChat = repo.createChat("proj-api", "edge-gateway-ts").getOrThrow()
+      val firstChatMessages =
+        repo.loadMessagesForChat("proj-api", firstChatId, "edge-gateway-ts")
+      val secondChatMessages =
+        repo.loadMessagesForChat("proj-api", secondChat.id, "edge-gateway-ts")
+
+      assertEquals("proj-api", secondChat.workspaceId)
+      assertEquals(2, repo.loadWorkspaceChats("proj-api", "edge-gateway-ts").size)
+      assertEquals(listOf("First thread", "First answer"), firstChatMessages.map { it.body })
+      assertTrue(secondChatMessages.single().body.contains("edge-gateway-ts"))
+    } finally {
+      db.close()
+    }
+  }
+
+  @Test
   fun `message checkpoints update only changed rows and remove deleted messages`() = runTest {
     val dispatcher = UnconfinedTestDispatcher(testScheduler)
     val app = ApplicationProvider.getApplicationContext<Application>()

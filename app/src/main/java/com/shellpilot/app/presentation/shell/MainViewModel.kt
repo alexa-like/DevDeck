@@ -6,6 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.shellpilot.app.data.auth.GitHubAuthManager
 import com.shellpilot.app.data.git.ExternalConnectorClient
+import com.shellpilot.app.data.web.BraveWebSearchClient
+import com.shellpilot.app.domain.agent.AgentToolRegistry
 import com.shellpilot.app.data.git.GitHubRepositoryClient
 import com.shellpilot.app.data.llm.LiveAgentLlmClient
 import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
@@ -33,6 +35,7 @@ import com.shellpilot.app.domain.model.LivePreviewStatus
 import com.shellpilot.app.domain.model.MarketStreamMode
 import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.ProjectContext
+import com.shellpilot.app.domain.model.RoutingPreference
 import com.shellpilot.app.domain.model.ProotDiagnosticReport
 import com.shellpilot.app.domain.model.ProotPackageUpdateState
 import com.shellpilot.app.domain.model.SandboxAdapterKind
@@ -127,7 +130,7 @@ class MainViewModel(
         fileRepository = fileRepository,
         workspaceDao = workspaceDao,
       )
-    val gitAuthManager = GitHubAuthManager(application, keyVault, gitClient)
+    val gitAuthManager = GitHubAuthManager(keyVault, gitClient)
     val sandboxProviderClient = SandboxProviderClient(keyVault)
     val externalConnectorClient = ExternalConnectorClient(keyVault)
     val sandboxTransport: SandboxTransport =
@@ -137,7 +140,9 @@ class MainViewModel(
         context = application,
       )
     val marketStreamSource: MarketStreamSource = MarketStreamEngine()
-    val llmClient: AgentLlmClient = LiveAgentLlmClient(keyVault, fileRepository)
+    val agentToolRegistry = AgentToolRegistry()
+    val llmClient: AgentLlmClient =
+      LiveAgentLlmClient(keyVault, fileRepository, toolRegistry = agentToolRegistry)
     val workspaceRepository = PersistentWorkspaceRepository(workspaceDao, fileRepository)
     val userPreferencesRepository = UserPreferencesRepository.create(application)
     val livePreviewManager =
@@ -155,6 +160,8 @@ class MainViewModel(
             sandboxTransport = sandboxTransport,
             marketStreamSource = marketStreamSource,
             gitSyncPort = gitClient,
+            webSearchPort = BraveWebSearchClient(keyVault),
+            toolRegistry = agentToolRegistry,
           ),
         initialMessages = workspaceRepository.getInitialMessages(),
         llmClient = llmClient,
@@ -184,10 +191,12 @@ class MainViewModel(
 
   private val initialProjects = workspaceRepository.getAvailableProjects()
   private val activeProjectIdFlow = MutableStateFlow(initialProjects.first().id)
+  private val activeChatIdFlow = MutableStateFlow<String?>(null)
 
-  @Volatile private var loadedMessagesProjectId: String? = null
+  @Volatile private var loadedMessagesChatId: String? = null
   @Volatile private var hasUserModifiedTheme: Boolean = false
   @Volatile private var hasUserModifiedAppearance: Boolean = false
+  @Volatile private var hasUserModifiedRoutingPreference: Boolean = false
   @Volatile private var hasUserModifiedAccount: Boolean = false
   @Volatile private var hasUserModifiedTelemetry: Boolean = false
   @Volatile private var hasUserModifiedAlwaysAllow: Boolean = false
@@ -195,7 +204,7 @@ class MainViewModel(
   @Volatile private var hasUserMovedFloatingSwitcher: Boolean = false
   private val startupReady = CompletableDeferred<Unit>()
   private val persistMessagesMutex = Mutex()
-  private var persistedMessagesProjectId: String? = null
+  private var persistedMessagesChatId: String? = null
   private var persistedMessagesSnapshot: List<AgentMessage> = emptyList()
   private var batchModelTestJob: Job? = null
 
@@ -237,6 +246,8 @@ class MainViewModel(
             fontScale = if (hasUserModifiedAppearance) current.fontScale else prefs.fontScale,
             chatBubbleStyle =
               if (hasUserModifiedAppearance) current.chatBubbleStyle else prefs.chatBubbleStyle,
+            routingPreference =
+              if (hasUserModifiedRoutingPreference) current.routingPreference else prefs.routingPreference,
             isThemeLoaded = true,
           )
         }
@@ -246,14 +257,25 @@ class MainViewModel(
 
         if (!hasUserSelectedProject) {
           fileRepository.ensureProjectInitialized(targetProject.id)
-          val savedMessages = workspaceRepository.loadMessages(targetProject.id, targetProject.name)
+          val chats =
+            workspaceRepository.loadWorkspaceChats(targetProject.id, targetProject.name)
+          val activeChat =
+            chats.firstOrNull { it.id == prefs.activeChatId } ?: chats.first()
+          val savedMessages =
+            workspaceRepository.loadMessagesForChat(
+              workspaceId = targetProject.id,
+              chatId = activeChat.id,
+              workspaceName = targetProject.name,
+            )
 
-          loadedMessagesProjectId = null
-          persistedMessagesProjectId = targetProject.id
+          loadedMessagesChatId = null
+          persistedMessagesChatId = activeChat.id
           persistedMessagesSnapshot = savedMessages
           activeProjectIdFlow.value = targetProject.id
+          activeChatIdFlow.value = activeChat.id
+          userPreferencesRepository.setActiveChatId(activeChat.id)
           orchestrator.replaceMessages(savedMessages)
-          loadedMessagesProjectId = targetProject.id
+          loadedMessagesChatId = activeChat.id
 
           _uiState.update { current ->
             current.copy(
@@ -264,6 +286,8 @@ class MainViewModel(
               fontScale = if (hasUserModifiedAppearance) current.fontScale else prefs.fontScale,
               chatBubbleStyle =
                 if (hasUserModifiedAppearance) current.chatBubbleStyle else prefs.chatBubbleStyle,
+              routingPreference =
+                if (hasUserModifiedRoutingPreference) current.routingPreference else prefs.routingPreference,
               accountProfile =
                 if (hasUserModifiedAccount) current.accountProfile else prefs.accountProfile,
               sandboxEndpointUrl =
@@ -279,6 +303,8 @@ class MainViewModel(
                 else prefs.floatingSwitcherYFraction,
               projects = seededProjects,
               activeProject = targetProject,
+              chats = chats,
+              activeChatId = activeChat.id,
             )
           }
           refreshGitStatusInternal(targetProject.id)
@@ -293,6 +319,8 @@ class MainViewModel(
               fontScale = if (hasUserModifiedAppearance) current.fontScale else prefs.fontScale,
               chatBubbleStyle =
                 if (hasUserModifiedAppearance) current.chatBubbleStyle else prefs.chatBubbleStyle,
+              routingPreference =
+                if (hasUserModifiedRoutingPreference) current.routingPreference else prefs.routingPreference,
               accountProfile =
                 if (hasUserModifiedAccount) current.accountProfile else prefs.accountProfile,
               sandboxEndpointUrl =
@@ -435,9 +463,9 @@ class MainViewModel(
     orchestrator.messages
       .onEach { msgs ->
         _uiState.update { it.copy(messages = msgs) }
-        val targetProjectId = loadedMessagesProjectId
-        if (targetProjectId != null && targetProjectId == activeProjectIdFlow.value) {
-          persistMessagesSnapshot(targetProjectId, msgs)
+        val targetChatId = loadedMessagesChatId
+        if (targetChatId != null && targetChatId == activeChatIdFlow.value) {
+          persistMessagesSnapshot(targetChatId, msgs)
         }
       }
       .launchIn(viewModelScope)
@@ -621,13 +649,20 @@ class MainViewModel(
         switchToProject(event.project)
       }
 
+      is MainUiEvent.SelectChat -> {
+        switchToChat(event.chatId)
+      }
+
       is MainUiEvent.CreateProject -> {
         hasUserSelectedProject = true
         viewModelScope.launch {
           startupReady.await()
           workspaceRepository
             .createProject(event.name, event.branch, event.sandboxImage)
-            .onSuccess { created -> switchToProject(created) }
+            .onSuccess { created ->
+              _uiState.update { it.copy(activeTab = WorkspaceTab.AGENT) }
+              switchToProject(created)
+            }
             .onFailure { err ->
               _uiState.update { it.copy(fileActionError = err.message) }
             }
@@ -668,21 +703,36 @@ class MainViewModel(
       is MainUiEvent.ClearConversation -> {
         orchestrator.resetSessionAutoAllow()
         livePreviewManager.stopPreviewAsync("Cleared chat conversation")
-        loadedMessagesProjectId = null
-        _uiState.update { it.copy(selectedToolForApproval = null, isPreviewViewerOpen = false) }
+        val projectId = _uiState.value.activeProject.id
+        loadedMessagesChatId = null
+        _uiState.update {
+          it.copy(selectedToolForApproval = null, isPreviewViewerOpen = false)
+        }
         viewModelScope.launch {
           startupReady.await()
-          val project = _uiState.value.activeProject
+          val selectedState =
+            _uiState.first {
+              it.activeChatId != null || it.activeProject.id != projectId
+            }
+          if (selectedState.activeProject.id != projectId) return@launch
+          val project = selectedState.activeProject
+          val activeChatId = selectedState.activeChatId ?: return@launch
           val fresh =
             persistMessagesMutex.withLock {
-              workspaceRepository.clearMessages(project.id, project.name).also {
-                persistedMessagesProjectId = project.id
+              workspaceRepository.clearChatMessages(
+                workspaceId = project.id,
+                chatId = activeChatId,
+                workspaceName = project.name,
+              ).also {
+                persistedMessagesChatId = activeChatId
                 persistedMessagesSnapshot = it
               }
             }
           activeProjectIdFlow.value = project.id
+          activeChatIdFlow.value = activeChatId
           orchestrator.replaceMessages(fresh)
-          loadedMessagesProjectId = project.id
+          loadedMessagesChatId = activeChatId
+          refreshChatsInternal(project.id)
           refreshRecentChatsInternal(_uiState.value.projects)
         }
       }
@@ -695,6 +745,7 @@ class MainViewModel(
           mode = state.agentMode,
           effort = state.agentEffort,
           thinkingEnabled = state.isThinkingEnabled,
+          routingPreference = state.routingPreference,
         )
       }
 
@@ -1958,7 +2009,11 @@ class MainViewModel(
       }
 
       is MainUiEvent.SignInWithGitHub -> {
-        (gitHubAuthPort as? GitHubAuthManager)?.signInWithGitHub(event.activity)
+        gitHubAuthPort.signInWithGitHub()
+      }
+
+      is MainUiEvent.CancelGitHubSignIn -> {
+        gitHubAuthPort.cancelSignIn()
       }
 
       is MainUiEvent.SignOutGitHub -> {
@@ -2252,25 +2307,21 @@ class MainViewModel(
 
       is MainUiEvent.StartNewChat -> {
         hasUserSelectedProject = true
-        livePreviewManager.stopPreviewAsync("Started new chat session")
-        _uiState.update { it.copy(isPreviewViewerOpen = false) }
         viewModelScope.launch {
           startupReady.await()
-          val nextIndex = _uiState.value.projects.size + 1
+          val project = _uiState.value.activeProject
           workspaceRepository
-            .createProject(
-              name = "chat-$nextIndex",
-              branch = "main",
-              sandboxImage = _uiState.value.activeProject.sandboxImage,
-            )
-            .onSuccess { created ->
+            .createChat(project.id, project.name)
+            .onSuccess { chat ->
               _uiState.update {
                 it.copy(
                   activeTab = WorkspaceTab.AGENT,
                   isSettingsOpen = false,
+                  isPreviewViewerOpen = false,
+                  chats = listOf(chat) + it.chats.filterNot { existing -> existing.id == chat.id },
                 )
               }
-              switchToProject(created)
+              switchToChat(chat.id)
             }
             .onFailure { err ->
               _uiState.update { it.copy(fileActionError = err.message) }
@@ -2441,6 +2492,7 @@ class MainViewModel(
           mode = state.agentMode,
           effort = state.agentEffort,
           thinkingEnabled = state.isThinkingEnabled,
+          routingPreference = state.routingPreference,
         )
       }
 
@@ -2707,6 +2759,12 @@ class MainViewModel(
         _uiState.update { it.copy(agentEffort = event.effort) }
       }
 
+      is MainUiEvent.SetRoutingPreference -> {
+        hasUserModifiedRoutingPreference = true
+        _uiState.update { it.copy(routingPreference = event.preference) }
+        viewModelScope.launch { userPreferencesRepository.setRoutingPreference(event.preference) }
+      }
+
       is MainUiEvent.SetThinkingEnabled -> {
         _uiState.update { it.copy(isThinkingEnabled = event.enabled) }
       }
@@ -2727,6 +2785,7 @@ class MainViewModel(
             mode = state.agentMode,
             effort = state.agentEffort,
             thinkingEnabled = state.isThinkingEnabled,
+            routingPreference = state.routingPreference,
           )
         }
       }
@@ -3047,10 +3106,14 @@ class MainViewModel(
   private fun switchToProject(project: ProjectContext) {
     orchestrator.resetSessionAutoAllow()
     livePreviewManager.stopPreviewAsync("Switched project to ${project.name}")
-    loadedMessagesProjectId = null
+    loadedMessagesChatId = null
+    activeChatIdFlow.value = null
     _uiState.update {
       it.copy(
         activeProject = project,
+        chats = emptyList(),
+        activeChatId = null,
+        messages = emptyList(),
         isProjectSwitcherOpen = false,
         isPreviewViewerOpen = false,
         expandedDirectories = emptySet(),
@@ -3066,18 +3129,92 @@ class MainViewModel(
         sandboxTransport.stopPtySession()
       }
       startupReady.await()
+      if (_uiState.value.activeProject.id != project.id) return@launch
       userPreferencesRepository.setActiveProjectId(project.id)
       fileRepository.ensureProjectInitialized(project.id)
-      val msgs = workspaceRepository.loadMessages(project.id, project.name)
+      val chats = workspaceRepository.loadWorkspaceChats(project.id, project.name)
+      val savedChatId = userPreferencesRepository.preferencesFlow.first().activeChatId
+      val activeChat = chats.firstOrNull { it.id == savedChatId } ?: chats.first()
+      val msgs =
+        workspaceRepository.loadMessagesForChat(
+          workspaceId = project.id,
+          chatId = activeChat.id,
+          workspaceName = project.name,
+        )
+      if (_uiState.value.activeProject.id != project.id) return@launch
       persistMessagesMutex.withLock {
-        persistedMessagesProjectId = project.id
+        persistedMessagesChatId = activeChat.id
         persistedMessagesSnapshot = msgs
       }
       activeProjectIdFlow.value = project.id
+      activeChatIdFlow.value = activeChat.id
+      userPreferencesRepository.setActiveChatId(activeChat.id)
       orchestrator.replaceMessages(msgs)
-      loadedMessagesProjectId = project.id
+      loadedMessagesChatId = activeChat.id
+      _uiState.update { state ->
+        if (state.activeProject.id == project.id) {
+          state.copy(chats = chats, activeChatId = activeChat.id)
+        } else {
+          state
+        }
+      }
       refreshGitStatusInternal(project.id)
       refreshRecentChatsInternal(_uiState.value.projects)
+    }
+  }
+
+  private fun switchToChat(chatId: String) {
+    val project = _uiState.value.activeProject
+    if (_uiState.value.activeChatId == chatId) return
+    if (_uiState.value.isAgentRunning) orchestrator.abort()
+    orchestrator.resetSessionAutoAllow()
+    loadedMessagesChatId = null
+    activeChatIdFlow.value = null
+    orchestrator.replaceMessages(emptyList())
+    _uiState.update {
+      it.copy(
+        activeChatId = chatId,
+        messages = emptyList(),
+        selectedToolForApproval = null,
+        isPreviewViewerOpen = false,
+      )
+    }
+
+    viewModelScope.launch {
+      startupReady.await()
+      val chats = workspaceRepository.loadWorkspaceChats(project.id, project.name)
+      val selectedChat = chats.firstOrNull { it.id == chatId }
+      if (selectedChat == null) {
+        _uiState.update { it.copy(fileActionError = "The selected chat is no longer available.") }
+        return@launch
+      }
+      val messages =
+        workspaceRepository.loadMessagesForChat(
+          workspaceId = project.id,
+          chatId = selectedChat.id,
+          workspaceName = project.name,
+        )
+      if (
+        _uiState.value.activeProject.id != project.id ||
+          _uiState.value.activeChatId != selectedChat.id
+      ) {
+        return@launch
+      }
+      persistMessagesMutex.withLock {
+        persistedMessagesChatId = selectedChat.id
+        persistedMessagesSnapshot = messages
+      }
+      userPreferencesRepository.setActiveChatId(selectedChat.id)
+      activeChatIdFlow.value = selectedChat.id
+      orchestrator.replaceMessages(messages)
+      loadedMessagesChatId = selectedChat.id
+      _uiState.update { state ->
+        if (state.activeProject.id == project.id) {
+          state.copy(chats = chats, activeChatId = selectedChat.id)
+        } else {
+          state
+        }
+      }
     }
   }
 
@@ -3386,34 +3523,48 @@ class MainViewModel(
     _uiState.update { it.copy(recentChats = summaries) }
   }
 
-  private suspend fun persistMessagesSnapshot(projectId: String, messages: List<AgentMessage>) {
+  private suspend fun refreshChatsInternal(projectId: String) {
+    val state = _uiState.value
+    if (state.activeProject.id != projectId) return
+    val chats = workspaceRepository.loadWorkspaceChats(projectId, state.activeProject.name)
+    _uiState.update { current ->
+      if (current.activeProject.id == projectId) current.copy(chats = chats) else current
+    }
+  }
+
+  private suspend fun persistMessagesSnapshot(chatId: String, messages: List<AgentMessage>) {
     if (messages.lastOrNull()?.timestamp == "STREAMING") return
 
     try {
       val changed =
         persistMessagesMutex.withLock {
-          if (loadedMessagesProjectId != projectId || activeProjectIdFlow.value != projectId) {
+          val projectId = _uiState.value.activeProject.id
+          if (loadedMessagesChatId != chatId || activeChatIdFlow.value != chatId) {
             return@withLock false
           }
-          if (persistedMessagesProjectId != projectId) {
+          if (persistedMessagesChatId != chatId) {
             Log.w("MainViewModel", "No message baseline for active workspace; persisting a full snapshot.")
-            persistedMessagesProjectId = projectId
+            persistedMessagesChatId = chatId
             persistedMessagesSnapshot = emptyList()
           }
           val saved =
-            workspaceRepository.saveMessageChanges(
-              projectId = projectId,
+            workspaceRepository.saveChatMessageChanges(
+              workspaceId = projectId,
+              chatId = chatId,
               previousMessages = persistedMessagesSnapshot,
               messages = messages,
             )
           if (saved) persistedMessagesSnapshot = messages
           saved
         }
-      if (changed) refreshRecentChatsInternal(_uiState.value.projects)
+      if (changed) {
+        refreshChatsInternal(_uiState.value.activeProject.id)
+        refreshRecentChatsInternal(_uiState.value.projects)
+      }
     } catch (error: CancellationException) {
       throw error
     } catch (error: Exception) {
-      Log.e("MainViewModel", "Could not persist chat messages for workspace $projectId.", error)
+      Log.e("MainViewModel", "Could not persist chat messages for chat $chatId.", error)
     }
   }
 

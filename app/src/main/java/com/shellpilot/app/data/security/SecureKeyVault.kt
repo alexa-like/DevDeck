@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.shellpilot.app.domain.model.ChatModelSelection
+import com.shellpilot.app.domain.model.ExternalConnectorType
 import com.shellpilot.app.domain.model.KeyCategory
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
@@ -1277,6 +1278,8 @@ class SecureKeyVault(
     const val ALIAS_ANTHROPIC = "byok_anthropic_api_key"
     const val ALIAS_OPENAI = "byok_openai_api_key"
     const val ALIAS_GITHUB_PAT = "byok_github_pat"
+    const val ALIAS_GITHUB_REFRESH_TOKEN = "byok_github_refresh_token"
+    const val ALIAS_GITHUB_TOKEN_EXPIRES_AT = "byok_github_token_expires_at"
     const val ALIAS_GITLAB_PAT = "byok_gitlab_pat"
     const val ALIAS_VERCEL_TOKEN = "byok_vercel_token"
     const val ALIAS_SANDBOX_WSS = "byok_sandbox_wss_bearer"
@@ -1301,7 +1304,15 @@ class SecureKeyVault(
       (PRECONFIGURED_PROVIDERS.map { it.keystoreAlias } +
         PRECONFIGURED_SANDBOX_PROVIDERS.map { it.keystoreAlias } +
         PRECONFIGURED_SANDBOX_PROVIDERS.mapNotNull { it.secondaryKeystoreAlias } +
-        listOf(ALIAS_GITHUB_PAT, ALIAS_GITLAB_PAT, ALIAS_VERCEL_TOKEN, ALIAS_SANDBOX_WSS))
+        listOf(
+          ALIAS_GITHUB_PAT,
+          ALIAS_GITHUB_REFRESH_TOKEN,
+          ALIAS_GITHUB_TOKEN_EXPIRES_AT,
+          ALIAS_GITLAB_PAT,
+          ALIAS_VERCEL_TOKEN,
+          ALIAS_SANDBOX_WSS,
+          ExternalConnectorType.BRAVE_SEARCH.keystoreAlias,
+        ))
         .toSet()
 
     private val SLOT_DEFINITIONS =

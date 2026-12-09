@@ -25,6 +25,13 @@ enum class ProviderKeyRoutingMode(val label: String, val description: String) {
   ),
 }
 
+enum class RoutingPreference(val label: String, val description: String) {
+  BALANCED("Balanced", "Fast for simple requests, stronger models for complex work"),
+  FAST("Fast", "Prioritize low-latency models"),
+  LOW_COST("Low cost", "Prefer free and lower-priced models"),
+  INTELLIGENCE_TOOLS("Intelligence & tools", "Prioritize reasoning and reliable tool use"),
+}
+
 data class ProviderApiKeyEntry(
   val keyId: String,
   val alias: String,
@@ -49,6 +56,11 @@ data class ProviderModelInfo(
   val testMessage: String? = null,
   val tier: ModelTier = ModelTier.UNKNOWN,
   val pricingLabel: String? = null,
+  val contextWindowTokens: Int? = null,
+  val inputPricePerMillion: Double? = null,
+  val outputPricePerMillion: Double? = null,
+  val supportsToolCalling: Boolean? = null,
+  val supportsVision: Boolean? = null,
 )
 
 data class ProviderCatalogEntry(

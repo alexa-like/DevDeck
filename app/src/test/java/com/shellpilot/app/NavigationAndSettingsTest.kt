@@ -32,7 +32,6 @@ import com.shellpilot.app.domain.model.ChatBubbleStyle
 import com.shellpilot.app.domain.model.ExternalConnectorType
 import com.shellpilot.app.domain.model.PRECONFIGURED_SANDBOX_PROVIDERS
 import com.shellpilot.app.domain.model.ProjectContext
-import com.shellpilot.app.domain.model.RecentChatSummary
 import com.shellpilot.app.domain.model.SandboxConnectionState
 import com.shellpilot.app.domain.model.SettingsSection
 import com.shellpilot.app.domain.model.ThemeMode
@@ -101,7 +100,7 @@ class NavigationAndSettingsTest {
         fileRepository = fileRepo,
         workspaceDao = db.workspaceDao(),
       )
-    val gitAuth = GitHubAuthManager(app, vault, gitClient)
+    val gitAuth = GitHubAuthManager(vault, gitClient)
     val sbxClient = SandboxProviderClient(vault)
     val extClient =
       ExternalConnectorClient(vault, baseUrlOverrides = externalConnectorBaseUrls)
@@ -170,7 +169,6 @@ class NavigationAndSettingsTest {
 
     // Streamlined top bar + centered empty welcome + floating composer controls
     composeRule.onNodeWithTag("top_bar_project_switcher_button").assertIsDisplayed()
-    composeRule.onNodeWithText("edge-gateway-ts").assertIsDisplayed()
     composeRule.onNodeWithTag("chat_sandbox_selector_button").assertDoesNotExist()
     composeRule.onNodeWithTag("top_bar_new_chat_button").assertIsDisplayed().performClick()
     assertTrue(captured.any { it is MainUiEvent.StartNewChat })
@@ -200,36 +198,23 @@ class NavigationAndSettingsTest {
     composeRule.onNodeWithTag("page_card_files").performClick()
     assertTrue(captured.contains(MainUiEvent.SelectTab(com.shellpilot.app.domain.model.WorkspaceTab.FILES)))
     composeRule.onNodeWithTag("pages_switcher_overlay").assertDoesNotExist()
+    composeRule.onNodeWithTag("top_bar_new_chat_button").assertDoesNotExist()
   }
 
   @Test
-  fun `sidebar drawer lists searchable recent chats and pinned settings opens 7-section menu`() {
+  fun `sidebar drawer lists workspaces and reserves new conversations for the Agent screen`() {
     val captured = mutableListOf<MainUiEvent>()
-    val chats =
-      listOf(
-        RecentChatSummary(
-          projectId = "proj-api",
-          title = "edge-gateway-ts · Harden JWT",
-          preview = "Verified token rotation",
-          timestampLabel = "12:04",
-          messageCount = 4,
-          updatedAtMs = 200L,
-        ),
-        RecentChatSummary(
-          projectId = "proj-billing",
-          title = "billing-worker · Retry queue",
-          preview = "Added dead-letter backoff",
-          timestampLabel = "11:15",
-          messageCount = 2,
-          updatedAtMs = 100L,
-        ),
+    val billingProject =
+      sampleProject.copy(
+        id = "proj-billing",
+        name = "billing-worker",
+        branch = "develop",
       )
     var uiState by
       mutableStateOf(
         MainUiState(
           activeProject = sampleProject,
-          projects = listOf(sampleProject),
-          recentChats = chats,
+          projects = listOf(sampleProject, billingProject),
         )
       )
 
@@ -258,19 +243,16 @@ class NavigationAndSettingsTest {
     // Open collapsible sidebar drawer
     composeRule.onNodeWithTag("sidebar_menu_button").performClick()
     composeRule.onNodeWithTag("sidebar_drawer").assertIsDisplayed()
-    composeRule.onNodeWithTag("recent_chat_item_proj-api").assertIsDisplayed()
-    composeRule.onNodeWithTag("recent_chat_item_proj-billing").assertIsDisplayed()
+    composeRule.onNodeWithTag("sidebar_workspace_item_proj-api").assertIsDisplayed()
+    composeRule.onNodeWithTag("sidebar_workspace_item_proj-billing").assertIsDisplayed()
     composeRule.onNodeWithTag("sidebar_settings_button").assertIsDisplayed()
 
-    // Filter tabs & utility bar in themed drawer
-    composeRule.onNodeWithTag("sidebar_filter_tabs").assertIsDisplayed()
-    composeRule.onNodeWithTag("sidebar_filter_tab_All").assertIsDisplayed()
     composeRule.onNodeWithTag("sidebar_themes_button").assertIsDisplayed()
     composeRule.onNodeWithTag("sidebar_pages_button").assertIsDisplayed()
 
-    // New chat triggers event
-    composeRule.onNodeWithTag("sidebar_new_chat_button").performClick()
-    assertTrue(captured.any { it is MainUiEvent.StartNewChat })
+    composeRule.onNodeWithTag("sidebar_new_workspace_button").assertIsDisplayed().performClick()
+    assertTrue(captured.any { it == MainUiEvent.SetProjectSwitcherOpen(true) })
+    composeRule.onNodeWithTag("sidebar_new_chat_button").assertDoesNotExist()
 
     // Reopen drawer and tap pinned bottom Settings button
     composeRule.onNodeWithTag("sidebar_menu_button").performClick()

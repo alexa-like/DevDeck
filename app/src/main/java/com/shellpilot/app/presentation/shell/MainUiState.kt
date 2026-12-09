@@ -1,6 +1,5 @@
 package com.shellpilot.app.presentation.shell
 
-import android.app.Activity
 import com.shellpilot.app.domain.agent.HitlDecision
 import com.shellpilot.app.domain.model.AccountProfile
 import com.shellpilot.app.domain.model.AppUpdateState
@@ -30,7 +29,9 @@ import com.shellpilot.app.domain.model.ProotSetupProgress
 import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.ProviderKeySlot
 import com.shellpilot.app.domain.model.RecentChatSummary
+import com.shellpilot.app.domain.model.WorkspaceChatSummary
 import com.shellpilot.app.domain.model.RecentEditorFile
+import com.shellpilot.app.domain.model.RoutingPreference
 import com.shellpilot.app.domain.model.SandboxConnectionState
 import com.shellpilot.app.domain.model.SandboxUsageSnapshot
 import com.shellpilot.app.domain.model.SavedProviderConfig
@@ -57,6 +58,8 @@ data class MainUiState(
   val projects: List<ProjectContext>,
   val loopState: AgentLoopState = AgentLoopState.Idle,
   val messages: List<AgentMessage> = emptyList(),
+  val chats: List<WorkspaceChatSummary> = emptyList(),
+  val activeChatId: String? = null,
   val fileNodes: List<FileNode> = emptyList(),
   val expandedDirectories: Set<String> = emptySet(),
   val currentDirectory: String = "",
@@ -76,6 +79,7 @@ data class MainUiState(
   val llmConfig: LlmConfig = LlmConfig(),
   val providerConfigs: List<SavedProviderConfig> = emptyList(),
   val chatModelSelection: ChatModelSelection = ChatModelSelection.GlobalAuto,
+  val routingPreference: RoutingPreference = RoutingPreference.BALANCED,
   val selectedProviderIdForConfig: String = "openai",
   val isProviderDetailOpen: Boolean = false,
   val providerViewMode: ProviderViewMode = ProviderViewMode.LIST,
@@ -179,6 +183,7 @@ sealed interface MainUiEvent {
   data class SelectTab(val tab: WorkspaceTab) : MainUiEvent
   data class SetProjectSwitcherOpen(val open: Boolean) : MainUiEvent
   data class SelectProject(val project: ProjectContext) : MainUiEvent
+  data class SelectChat(val chatId: String) : MainUiEvent
   data class CreateProject(val name: String, val branch: String, val sandboxImage: String) : MainUiEvent
   data class RenameProject(val projectId: String, val newName: String) : MainUiEvent
   data class DeleteProject(val projectId: String) : MainUiEvent
@@ -289,7 +294,8 @@ sealed interface MainUiEvent {
   data class SetBiometricLockEnabled(val enabled: Boolean) : MainUiEvent
   data class SetVaultUnlocked(val unlocked: Boolean) : MainUiEvent
   data class SetVaultStatusMessage(val message: String?) : MainUiEvent
-  data class SignInWithGitHub(val activity: Activity) : MainUiEvent
+  data object SignInWithGitHub : MainUiEvent
+  data object CancelGitHubSignIn : MainUiEvent
   data object SignOutGitHub : MainUiEvent
   data object RefreshGitHubRepos : MainUiEvent
   data class SetGitRepoSheetOpen(val open: Boolean) : MainUiEvent
@@ -353,6 +359,7 @@ sealed interface MainUiEvent {
   data object CancelThemesPicker : MainUiEvent
   data class SetAgentMode(val mode: com.shellpilot.app.domain.model.AgentMode) : MainUiEvent
   data class SetAgentEffort(val effort: com.shellpilot.app.domain.model.AgentEffort) : MainUiEvent
+  data class SetRoutingPreference(val preference: RoutingPreference) : MainUiEvent
   data class SetThinkingEnabled(val enabled: Boolean) : MainUiEvent
   data class RegenerateAgentReply(val messageId: String) : MainUiEvent
   data object ClearPendingExternalPreview : MainUiEvent

@@ -203,7 +203,7 @@ class AgentPermissionOptimizationTest {
         val vault = SecureKeyVault(app, Dispatchers.IO, preferencesOverride = vaultPrefs)
         val fileRepo = LocalWorkspaceFileRepository(tempFolder.newFolder(wsName), Dispatchers.IO)
         val gitClient = GitHubRepositoryClient(vault, fileRepo, workspaceDao = db.workspaceDao())
-        val gitAuth = GitHubAuthManager(app, vault, gitClient)
+        val gitAuth = GitHubAuthManager(vault, gitClient)
         val sandbox = SandboxTerminalClient(fileRepo, Dispatchers.IO)
         val market = MarketStreamEngine()
         val llmClient = LiveAgentLlmClient(vault, fileRepo, OkHttpClient(), Dispatchers.IO)

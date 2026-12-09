@@ -4,8 +4,13 @@ import com.shellpilot.app.domain.diff.UnifiedDiffGenerator
 import com.shellpilot.app.domain.model.AgentMessage
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
+import com.shellpilot.app.domain.model.ExecutionPlan
+import com.shellpilot.app.domain.model.ExecutionPlanStatus
+import com.shellpilot.app.domain.model.ExecutionPlanStep
+import com.shellpilot.app.domain.model.ExecutionPlanStepStatus
 import com.shellpilot.app.domain.model.GitSyncAction
 import com.shellpilot.app.domain.model.ProjectContext
+import com.shellpilot.app.domain.model.ToolRiskLevel
 import com.shellpilot.app.domain.model.ToolExecutionResult
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,12 +29,14 @@ internal object MessageSerialization {
 
   fun toEntity(
     projectId: String,
+    chatId: String,
     index: Int,
     message: AgentMessage,
   ): ChatMessageEntity =
     ChatMessageEntity(
-      id = "${projectId}__${message.id}",
+      id = "${chatId}__${message.id}",
       projectId = projectId,
+      chatId = chatId,
       sequenceOrder = index.toLong(),
       isAgent = message.isAgent,
       timestampLabel = message.timestamp,
@@ -42,13 +49,14 @@ internal object MessageSerialization {
           totalTokens = message.totalTokens,
           contextPercent = message.contextPercent,
           latencyMs = message.latencyMs,
+          executionPlan = message.executionPlan,
         ),
     )
 
   fun ChatMessageEntity.toDomain(): AgentMessage {
     val meta = deserializeMessageMeta(toolResultsJson)
     return AgentMessage(
-      id = id.removePrefix("${projectId}__"),
+      id = id.removePrefix("${chatId}__").removePrefix("${projectId}__"),
       isAgent = isAgent,
       timestamp = timestampLabel,
       body = body,
@@ -58,6 +66,7 @@ internal object MessageSerialization {
       totalTokens = meta.totalTokens,
       contextPercent = meta.contextPercent,
       latencyMs = meta.latencyMs,
+      executionPlan = meta.executionPlan,
     )
   }
 
@@ -98,6 +107,19 @@ internal object MessageSerialization {
             is AgentToolCall.ListDir -> {
               put("path", call.path)
               put("depth", call.depth)
+            }
+            is AgentToolCall.SearchFiles -> {
+              put("query", call.query)
+              put("path", call.path)
+              put("limit", call.limit)
+            }
+            is AgentToolCall.WebSearch -> {
+              put("query", call.query)
+              put("limit", call.limit)
+            }
+            is AgentToolCall.Extension -> {
+              put("argumentsJson", call.argumentsJson)
+              put("riskLevel", call.riskLevel.name)
             }
             is AgentToolCall.QueryMarketSnapshot -> {
               put("symbols", JSONArray(call.symbols))
@@ -201,6 +223,27 @@ internal object MessageSerialization {
                 )
               )
 
+            "search_files" ->
+              add(
+                AgentToolCall.SearchFiles(
+                  id = id,
+                  query = obj.optString("query"),
+                  path = obj.optString("path", "."),
+                  limit = obj.optInt("limit", 10).coerceIn(1, 20),
+                  approvalStatus = status,
+                )
+              )
+
+            "web_search" ->
+              add(
+                AgentToolCall.WebSearch(
+                  id = id,
+                  query = obj.optString("query"),
+                  limit = obj.optInt("limit", 5).coerceIn(1, 10),
+                  approvalStatus = status,
+                )
+              )
+
             "query_market_snapshot" -> {
               val symsArr = obj.optJSONArray("symbols") ?: JSONArray()
               val syms = (0 until symsArr.length()).map { symsArr.optString(it) }
@@ -240,6 +283,21 @@ internal object MessageSerialization {
                 )
               )
             }
+
+            else -> {
+              val risk =
+                ToolRiskLevel.entries.firstOrNull { it.name == obj.optString("riskLevel") }
+                  ?: ToolRiskLevel.DESTRUCTIVE
+              add(
+                AgentToolCall.Extension(
+                  id = id,
+                  toolName = obj.optString("toolName"),
+                  argumentsJson = obj.optString("argumentsJson", "{}"),
+                  riskLevel = risk,
+                  approvalStatus = status,
+                )
+              )
+            }
           }
         }
       }
@@ -251,6 +309,7 @@ internal object MessageSerialization {
     val totalTokens: Int? = null,
     val contextPercent: Int? = null,
     val latencyMs: Long? = null,
+    val executionPlan: ExecutionPlan? = null,
   )
 
   private const val META_SENTINEL_ID = "__agent_meta__"
@@ -261,12 +320,14 @@ internal object MessageSerialization {
     totalTokens: Int? = null,
     contextPercent: Int? = null,
     latencyMs: Long? = null,
+    executionPlan: ExecutionPlan? = null,
   ): String {
     val hasMeta =
       !reasoning.isNullOrBlank() ||
         totalTokens != null ||
         contextPercent != null ||
-        latencyMs != null
+        latencyMs != null ||
+        executionPlan != null
     if (results.isEmpty() && !hasMeta) return "[]"
     val array = JSONArray()
     for (res in results) {
@@ -278,6 +339,7 @@ internal object MessageSerialization {
           put("jsonPayload", res.jsonPayload)
           put("summary", res.summary)
           if (res.exitCode != null) put("exitCode", res.exitCode)
+          if (res.durationMs != null) put("durationMs", res.durationMs)
         }
       array.put(obj)
     }
@@ -289,6 +351,7 @@ internal object MessageSerialization {
           if (totalTokens != null) put("totalTokens", totalTokens)
           if (contextPercent != null) put("contextPercent", contextPercent)
           if (latencyMs != null) put("latencyMs", latencyMs)
+          executionPlan?.let { put("executionPlan", serializeExecutionPlan(it)) }
         }
       )
     }
@@ -307,6 +370,8 @@ internal object MessageSerialization {
             totalTokens = if (obj.has("totalTokens")) obj.optInt("totalTokens") else null,
             contextPercent = if (obj.has("contextPercent")) obj.optInt("contextPercent") else null,
             latencyMs = if (obj.has("latencyMs")) obj.optLong("latencyMs") else null,
+            executionPlan =
+              obj.optJSONObject("executionPlan")?.let(::deserializeExecutionPlan),
           )
         }
       }
@@ -330,10 +395,60 @@ internal object MessageSerialization {
               jsonPayload = obj.optString("jsonPayload"),
               summary = obj.optString("summary"),
               exitCode = if (obj.has("exitCode")) obj.optInt("exitCode") else null,
+              durationMs = if (obj.has("durationMs")) obj.optLong("durationMs") else null,
             )
           )
         }
       }
     }.getOrDefault(emptyList())
+  }
+
+  private fun serializeExecutionPlan(plan: ExecutionPlan): JSONObject =
+    JSONObject().apply {
+      put("id", plan.id)
+      put("goal", plan.goal)
+      put("status", plan.status.name)
+      put("updatedAtMs", plan.updatedAtMs)
+      put(
+        "steps",
+        JSONArray().apply {
+          plan.steps.forEach { step ->
+            put(
+              JSONObject().apply {
+                put("toolCallId", step.toolCallId)
+                put("title", step.title)
+                put("detail", step.detail)
+                put("status", step.status.name)
+              }
+            )
+          }
+        },
+      )
+    }
+
+  private fun deserializeExecutionPlan(obj: JSONObject): ExecutionPlan {
+    val steps = obj.optJSONArray("steps") ?: JSONArray()
+    return ExecutionPlan(
+      id = obj.optString("id"),
+      goal = obj.optString("goal"),
+      steps =
+        (0 until steps.length()).mapNotNull { index ->
+          steps.optJSONObject(index)?.let { step ->
+            ExecutionPlanStep(
+              toolCallId = step.optString("toolCallId"),
+              title = step.optString("title"),
+              detail = step.optString("detail"),
+              status =
+                ExecutionPlanStepStatus.entries.firstOrNull {
+                  it.name == step.optString("status")
+                } ?: ExecutionPlanStepStatus.PENDING,
+            )
+          }
+        },
+      status =
+        ExecutionPlanStatus.entries.firstOrNull { it.name == obj.optString("status") }
+          ?: ExecutionPlanStatus.ACTIVE,
+      updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis()),
+    )
   }
 }

@@ -19,6 +19,7 @@ import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
+import com.shellpilot.app.domain.model.ChatModelSelection
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
 import com.shellpilot.app.domain.model.ProjectContext
@@ -78,6 +79,16 @@ class Phase5StreamingAndConnectionTest {
     val prefs = app.getSharedPreferences("phase5_vault_$name", Context.MODE_PRIVATE)
     prefs.edit().clear().commit()
     return SecureKeyVault(app, ioDispatcher = dispatcher, preferencesOverride = prefs)
+  }
+
+  private suspend fun configurePinnedOpenAiWithBackupKey(vault: SecureKeyVault) {
+    vault.storeKey(SecureKeyVault.ALIAS_OPENAI, "sk-test-primary".toCharArray())
+    vault.addProviderApiKey("openai", "Backup", "sk-test-backup".toCharArray()).getOrThrow()
+    vault
+      .setChatModelSelection(
+        ChatModelSelection.SpecificModel("openai", "OpenAI", "gpt-4o-mini")
+      )
+      .getOrThrow()
   }
 
   @Test
@@ -339,6 +350,176 @@ class Phase5StreamingAndConnectionTest {
             }
           }
 
+  @Test
+  fun `live client falls back after first-event deadline without losing the text stream`() = runBlocking {
+          val app = ApplicationProvider.getApplicationContext<Application>()
+          val vault = createIsolatedVault(app, "ttft_fallback", Dispatchers.IO)
+          configurePinnedOpenAiWithBackupKey(vault)
+          val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_ttft_fallback"), Dispatchers.IO)
+          repo.ensureProjectInitialized(sampleProject.id)
+          val server = MockWebServer()
+          server.start()
+          try {
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            server.enqueue(
+              MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .setBody(
+                  """data: {"choices":[{"delta":{"content":"Recovered"}}]}""" +
+                    "\n\ndata: [DONE]\n\n"
+                )
+            )
+            val client =
+              LiveAgentLlmClient(
+                keyVault = vault,
+                fileRepository = repo,
+                okHttpClient = OkHttpClient(),
+                ioDispatcher = Dispatchers.IO,
+                baseUrlOverride = server.url("/v1").toString(),
+                firstTokenTimeoutMs = 100L,
+              )
+            val streamed = StringBuilder()
+            val response =
+              client.planNextTurn(
+                project = sampleProject,
+                conversation = listOf(AgentMessage("u", false, "NOW", "Summarize gateway")),
+                workspaceFiles = emptyList(),
+                onTokenDelta = streamed::append,
+              ).getOrThrow()
+
+            assertEquals("Recovered", response.assistantMessage)
+            assertEquals("Recovered", streamed.toString())
+            assertTrue(server.takeRequest(2, TimeUnit.SECONDS) != null)
+            assertTrue(server.takeRequest(2, TimeUnit.SECONDS) != null)
+          } finally {
+            server.shutdown()
+          }
+  }
+
+  @Test
+  fun `orchestrator continues one interrupted text stream on a healthy key`() = runBlocking {
+          val app = ApplicationProvider.getApplicationContext<Application>()
+          val vault = createIsolatedVault(app, "stream_continue", Dispatchers.IO)
+          configurePinnedOpenAiWithBackupKey(vault)
+          val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_stream_continue"), Dispatchers.IO)
+          repo.ensureProjectInitialized(sampleProject.id)
+          val server = MockWebServer()
+          server.start()
+          try {
+            server.enqueue(
+              MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .setBody("""data: {"choices":[{"delta":{"content":"Partial "}}]}""" + "\n\n")
+            )
+            server.enqueue(
+              MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .setBody(
+                  """data: {"choices":[{"delta":{"content":"continued."}}]}""" +
+                    "\n\ndata: [DONE]\n\n"
+                )
+            )
+            val client =
+              LiveAgentLlmClient(
+                keyVault = vault,
+                fileRepository = repo,
+                okHttpClient = OkHttpClient(),
+                ioDispatcher = Dispatchers.IO,
+                baseUrlOverride = server.url("/v1").toString(),
+                firstTokenTimeoutMs = 1_000L,
+              )
+            val orchestrator =
+              AgentOrchestrator(
+                fileRepository = repo,
+                toolExecutor = FileToolExecutor(repo),
+                stepDelayMs = 0L,
+                dispatcher = Dispatchers.IO,
+                llmClient = client,
+              )
+
+            orchestrator.startTask(sampleProject, "Summarize gateway")
+            val terminal =
+              withTimeout(5_000L) {
+                orchestrator.loopState.first {
+                  it is AgentLoopState.Completed || it is AgentLoopState.Error
+                }
+              }
+
+            assertTrue("Expected recovery, got $terminal", terminal is AgentLoopState.Completed)
+            assertEquals("Partial continued.", orchestrator.messages.value.last().body)
+            assertEquals("LLM", orchestrator.messages.value.last().timestamp)
+            assertTrue(server.takeRequest(2, TimeUnit.SECONDS) != null)
+            assertTrue(server.takeRequest(2, TimeUnit.SECONDS) != null)
+            assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
+          } finally {
+            server.shutdown()
+          }
+  }
+
+  @Test
+  fun `orchestrator does not retry an interrupted tool call`() = runBlocking {
+          val app = ApplicationProvider.getApplicationContext<Application>()
+          val vault = createIsolatedVault(app, "tool_stream_interrupt", Dispatchers.IO)
+          configurePinnedOpenAiWithBackupKey(vault)
+          val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_tool_stream_interrupt"), Dispatchers.IO)
+          repo.ensureProjectInitialized(sampleProject.id)
+          val server = MockWebServer()
+          server.start()
+          try {
+            server.enqueue(
+              MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .setBody(
+                  """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"read_file","arguments":"{\"path\":"}}]}}]}""" +
+                    "\n\n"
+                )
+            )
+            server.enqueue(
+              MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .setBody("""data: {"choices":[{"delta":{"content":"must not run"}}]}""" + "\n\ndata: [DONE]\n\n")
+            )
+            val client =
+              LiveAgentLlmClient(
+                keyVault = vault,
+                fileRepository = repo,
+                okHttpClient = OkHttpClient(),
+                ioDispatcher = Dispatchers.IO,
+                baseUrlOverride = server.url("/v1").toString(),
+                firstTokenTimeoutMs = 1_000L,
+              )
+            val orchestrator =
+              AgentOrchestrator(
+                fileRepository = repo,
+                toolExecutor = FileToolExecutor(repo),
+                stepDelayMs = 0L,
+                dispatcher = Dispatchers.IO,
+                llmClient = client,
+              )
+
+            orchestrator.startTask(sampleProject, "Implement the requested change")
+            val terminal =
+              withTimeout(5_000L) {
+                orchestrator.loopState.first {
+                  it is AgentLoopState.Completed || it is AgentLoopState.Error
+                }
+              }
+
+            assertTrue("Expected safe finalization, got $terminal", terminal is AgentLoopState.Completed)
+            assertEquals("PARTIAL_TOOL", orchestrator.messages.value.last().timestamp)
+            assertTrue(orchestrator.messages.value.last().body.isBlank())
+            assertTrue(server.takeRequest(2, TimeUnit.SECONDS) != null)
+            assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
+          } finally {
+            server.shutdown()
+          }
+  }
+
         try {
           orchestrator.startTask(sampleProject, "Summarize gateway")
 
@@ -468,7 +649,7 @@ class Phase5StreamingAndConnectionTest {
             fileRepository = fileRepo,
             workspaceDao = db.workspaceDao(),
           )
-        val gitAuth = GitHubAuthManager(app, vault, gitClient)
+        val gitAuth = GitHubAuthManager(vault, gitClient)
         val sandbox = SandboxTerminalClient(fileRepo, Dispatchers.IO)
         val market = MarketStreamEngine()
         val llmClient =

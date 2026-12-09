@@ -10,6 +10,7 @@ import com.shellpilot.app.domain.model.ModelTierClassifier
 import com.shellpilot.app.domain.model.ProviderApiKeyEntry
 import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.ProviderModelInfo
+import com.shellpilot.app.domain.model.RoutingPreference
 import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.domain.repository.KeyVaultRepository
 import java.util.Locale
@@ -25,6 +26,42 @@ internal data class RoutedCandidate(
   val baseUrl: String,
   val keyAlias: String = provider.keystoreAlias,
 )
+
+internal data class RoutingTaskProfile(
+  val isComplex: Boolean,
+  val requiresTools: Boolean,
+  val requiresVision: Boolean,
+  val estimatedInputTokens: Int,
+)
+
+internal object RoutingTaskClassifier {
+  private val actionTerms =
+    listOf(
+      "implement", "edit", "write", "create", "delete", "run", "execute", "test",
+      "build", "refactor", "fix", "debug", "search files", "inspect files", "change",
+    )
+  private val complexTerms =
+    listOf(
+      "architect", "refactor", "security", "audit", "debug", "migrate", "optimize",
+      "review", "implement", "algorithm", "multi-step", "plan",
+    )
+  private val visionTerms =
+    listOf("attached image", "attached photo", "screenshot", "look at this image", "analyze this photo")
+
+  fun classify(conversation: List<AgentMessage>, workspaceFiles: List<String>): RoutingTaskProfile {
+    val latestPrompt = conversation.lastOrNull { !it.isAgent }?.body.orEmpty()
+    val prompt = latestPrompt.lowercase(Locale.US)
+    val estimatedTokens =
+      ((conversation.sumOf { it.body.length } + workspaceFiles.sumOf { it.length }) / 4 + 2_000)
+        .coerceAtLeast(1)
+    return RoutingTaskProfile(
+      isComplex = estimatedTokens >= 12_000 || complexTerms.any(prompt::contains),
+      requiresTools = actionTerms.any(prompt::contains),
+      requiresVision = visionTerms.any(prompt::contains),
+      estimatedInputTokens = estimatedTokens,
+    )
+  }
+}
 
 /**
  * Resolves ordered candidate (provider, model, key) tuples for [ChatModelSelection], handles
@@ -123,14 +160,17 @@ internal object ProviderModelRouter {
     keyVault: KeyVaultRepository,
     conversation: List<AgentMessage>,
     baseUrlOverride: String?,
+    workspaceFiles: List<String> = emptyList(),
+    routingPreference: RoutingPreference = RoutingPreference.BALANCED,
+    healthTracker: ProviderHealthTracker? = null,
   ): List<RoutedCandidate> {
     val selection = keyVault.observeChatModelSelection().value
     val providers = keyVault.observeProviderConfigs().value
     val legacyConfig = keyVault.observeLlmConfig().value
-    val latestPrompt = conversation.lastOrNull { !it.isAgent }?.body.orEmpty()
-    val preferHeavyModel = isComplexTask(latestPrompt)
+    val task = RoutingTaskClassifier.classify(conversation, workspaceFiles)
 
-    return when (selection) {
+    val candidates =
+      when (selection) {
       is ChatModelSelection.SpecificModel -> {
         val provider =
           providers.firstOrNull { it.providerId == selection.providerId }
@@ -169,10 +209,10 @@ internal object ProviderModelRouter {
         val keys = resolveOrderedKeys(provider, keyVault)
         if (keys.isEmpty()) return emptyList()
         val baseUrl = resolveCandidateBaseUrl(provider.baseUrl, baseUrlOverride)
-        val rankedModels = rankModelsForProvider(provider, preferHeavyModel)
+        val rankedModels = rankModelsForProvider(provider, task, routingPreference)
         buildList {
-          for (modelId in rankedModels) {
-            for ((alias, secret) in keys) {
+          for ((alias, secret) in keys) {
+            for (modelId in rankedModels) {
               add(
                 RoutedCandidate(
                   provider = provider,
@@ -193,11 +233,11 @@ internal object ProviderModelRouter {
           val keys = resolveOrderedKeys(provider, keyVault)
           if (keys.isEmpty()) continue
           val baseUrl = resolveCandidateBaseUrl(provider.baseUrl, baseUrlOverride)
-          val rankedModels = rankModelsForProvider(provider, preferHeavyModel)
+          val rankedModels = rankModelsForProvider(provider, task, routingPreference)
           val candidates =
             buildList {
-              for (modelId in rankedModels) {
-                for ((alias, secret) in keys) {
+              for ((alias, secret) in keys) {
+                for (modelId in rankedModels) {
                   add(
                     RoutedCandidate(
                       provider = provider,
@@ -250,11 +290,28 @@ internal object ProviderModelRouter {
         }
       }
     }
+
+    val eligible =
+      candidates
+        .filter { candidate ->
+          (healthTracker?.isAvailable(candidate) != false) &&
+            isEligible(candidate.provider, candidate.modelId, task)
+        }
+    return eligible
+      .withIndex()
+      .sortedWith(
+        compareBy<IndexedValue<RoutedCandidate>> {
+          candidatePriority(it.value, task, routingPreference)
+        }.thenBy { it.index }
+      )
+      .take(MAX_CANDIDATES_PER_TURN)
+      .map { it.value }
   }
 
   internal fun rankModelsForProvider(
     provider: SavedProviderConfig,
-    preferHeavyModel: Boolean,
+    task: RoutingTaskProfile,
+    routingPreference: RoutingPreference = RoutingPreference.BALANCED,
   ): List<String> {
     val rawIds =
       if (provider.enabledModelIds.isNotEmpty()) provider.enabledModelIds
@@ -263,10 +320,11 @@ internal object ProviderModelRouter {
 
     return rawIds
       .distinct()
+      .filter { isEligible(provider, it, task) }
       .sortedWith(
         compareBy<String>(
           { statusPriority(statusById[it] ?: ModelTestStatus.UNTESTED) },
-          { modelTaskPenalty(it, preferHeavyModel) },
+          { modelPriority(provider, it, task, routingPreference) },
         )
       )
   }
@@ -279,42 +337,104 @@ internal object ProviderModelRouter {
       ModelTestStatus.FAILED -> 2
     }
 
-  private fun modelTaskPenalty(modelId: String, preferHeavy: Boolean): Int {
+  private fun modelPriority(
+    provider: SavedProviderConfig,
+    modelId: String,
+    task: RoutingTaskProfile,
+    preference: RoutingPreference,
+  ): Int {
     val lower = modelId.lowercase(Locale.US)
-    val isHeavy =
-      lower.contains("pro") ||
-        lower.contains("opus") ||
-        lower.contains("sonnet") ||
-        lower.contains("large") ||
-        lower.contains("reasoner") ||
-        lower.contains("reasoning") ||
-        lower.contains("70b") ||
-        lower.contains("405b") ||
-        (lower.contains("gpt-4o") && !lower.contains("mini")) ||
-        lower.contains("o1") ||
-        lower.contains("o3")
-    val isFast =
-      lower.contains("mini") ||
-        lower.contains("flash") ||
-        lower.contains("haiku") ||
-        lower.contains("lite") ||
-        lower.contains("nano") ||
-        lower.contains("8b") ||
-        lower.contains("small")
-    return if (preferHeavy) {
-      when {
-        isHeavy -> 0
-        isFast -> 2
-        else -> 1
-      }
-    } else {
-      when {
-        isFast -> 0
-        isHeavy -> 2
-        else -> 1
-      }
+    val heavy = isHeavyModel(lower)
+    val fast = isFastModel(lower)
+    val info = modelInfo(provider, modelId)
+    return when (preference) {
+      RoutingPreference.FAST -> if (fast) 0 else if (heavy) 2 else 1
+      RoutingPreference.LOW_COST ->
+        when {
+          info?.tier == ModelTier.FREE -> 0
+          info?.inputPricePerMillion != null || info?.outputPricePerMillion != null -> 1
+          info?.tier == ModelTier.PAID -> 2
+          else -> 3
+        }
+      RoutingPreference.INTELLIGENCE_TOOLS -> if (heavy) 0 else if (fast) 2 else 1
+      RoutingPreference.BALANCED ->
+        if (task.isComplex) {
+          if (heavy) 0 else if (fast) 2 else 1
+        } else {
+          if (fast) 0 else if (heavy) 2 else 1
+        }
     }
   }
+
+  private fun candidatePriority(
+    candidate: RoutedCandidate,
+    task: RoutingTaskProfile,
+    preference: RoutingPreference,
+  ): Int {
+    val status = modelInfo(candidate.provider, candidate.modelId)?.testStatus ?: ModelTestStatus.UNTESTED
+    return statusPriority(status) * 10 + modelPriority(candidate.provider, candidate.modelId, task, preference)
+  }
+
+  private fun isEligible(
+    provider: SavedProviderConfig,
+    modelId: String,
+    task: RoutingTaskProfile,
+  ): Boolean {
+    val contextWindow = contextWindow(provider, modelId)
+    if (task.estimatedInputTokens > contextWindow) return false
+    if (task.requiresTools && !supportsToolCalling(provider, modelId)) return false
+    if (task.requiresVision && !supportsVision(provider, modelId)) return false
+    return true
+  }
+
+  private fun modelInfo(provider: SavedProviderConfig, modelId: String): ProviderModelInfo? =
+    provider.fetchedModels.firstOrNull { it.id.equals(modelId, ignoreCase = true) }
+      ?: PRECONFIGURED_MODELS[provider.providerId]?.firstOrNull {
+        it.id.equals(modelId, ignoreCase = true)
+      }
+
+  private fun contextWindow(provider: SavedProviderConfig, modelId: String): Int {
+    modelInfo(provider, modelId)?.contextWindowTokens?.takeIf { it > 0 }?.let { return it }
+    val lower = modelId.lowercase(Locale.US)
+    return when {
+      lower.contains("gemini-2") -> 1_000_000
+      lower.contains("claude") -> 200_000
+      lower.contains("gpt-4.1") -> 1_000_000
+      lower.contains("gpt-4o") -> 128_000
+      lower.contains("o3") || lower.contains("o1") -> 200_000
+      lower.contains("deepseek") || lower.contains("qwen") -> 64_000
+      lower.contains("llama") || lower.contains("mistral") -> 32_000
+      else -> 16_000
+    }
+  }
+
+  private fun supportsToolCalling(provider: SavedProviderConfig, modelId: String): Boolean {
+    modelInfo(provider, modelId)?.supportsToolCalling?.let { return it }
+    val lower = modelId.lowercase(Locale.US)
+    if (listOf("embedding", "embed-", "whisper", "moderation", "rerank", "tts", "image-").any(lower::contains)) {
+      return false
+    }
+    return listOf(
+      "gemini", "claude", "gpt-", "o1", "o3", "deepseek", "llama", "qwen",
+      "mistral", "mixtral", "command", "sonar",
+    ).any(lower::contains) && !lower.contains("gemma")
+  }
+
+  private fun supportsVision(provider: SavedProviderConfig, modelId: String): Boolean {
+    modelInfo(provider, modelId)?.supportsVision?.let { return it }
+    val lower = modelId.lowercase(Locale.US)
+    return listOf(
+      "gemini", "claude", "gpt-4o", "gpt-4.1", "qwen-vl", "llava", "pixtral",
+    ).any(lower::contains)
+  }
+
+  private fun isHeavyModel(lower: String): Boolean =
+    listOf("pro", "opus", "sonnet", "large", "reasoner", "reasoning", "70b", "405b", "gpt-4o", "o1", "o3")
+      .any(lower::contains) && !isFastModel(lower)
+
+  private fun isFastModel(lower: String): Boolean =
+    listOf("mini", "flash", "haiku", "lite", "nano", "8b", "small", "instant")
+      .any(lower::contains)
 
   internal fun isComplexTask(prompt: String): Boolean {
     if (prompt.length >= 220) return true
@@ -332,6 +452,11 @@ internal object ProviderModelRouter {
       "algorithm",
     ).any { lower.contains(it) }
   }
+
+  private const val MAX_CANDIDATES_PER_TURN = 3
+
+  private val PRECONFIGURED_MODELS =
+    com.shellpilot.app.domain.model.PRECONFIGURED_PROVIDERS.associate { it.id to it.defaultModels }
 
   fun resolveValidatedUrl(rawUrl: String): String {
     val clean = rawUrl.trim().trimEnd('/')
@@ -412,6 +537,9 @@ internal object ProviderModelRouter {
             displayName = display,
             tier = tier,
             pricingLabel = pricingLabel,
+            contextWindowTokens = obj.optInt("inputTokenLimit").takeIf { it > 0 },
+            supportsToolCalling = !id.contains("gemma", ignoreCase = true),
+            supportsVision = !id.contains("gemma", ignoreCase = true),
           )
         )
       }
@@ -434,6 +562,9 @@ internal object ProviderModelRouter {
             displayName = display,
             tier = tier,
             pricingLabel = pricingLabel,
+            contextWindowTokens = obj.optInt("max_input_tokens").takeIf { it > 0 },
+            supportsToolCalling = true,
+            supportsVision = true,
           )
         )
       }
@@ -461,6 +592,18 @@ internal object ProviderModelRouter {
         val pricingObj = obj.optJSONObject("pricing")
         val promptPrice = pricingObj?.optString("prompt")?.toDoubleOrNull()
         val completionPrice = pricingObj?.optString("completion")?.toDoubleOrNull()
+        val architecture = obj.optJSONObject("architecture")
+        val inputModalities = architecture?.optJSONArray("input_modalities")
+        val supportsVision =
+          inputModalities?.let { modalities ->
+            (0 until modalities.length()).any { modalities.optString(it) == "image" }
+          }
+        val supportedParameters = obj.optJSONArray("supported_parameters")
+        val supportsTools =
+          supportedParameters?.let { parameters ->
+            (0 until parameters.length()).any { parameters.optString(it) == "tools" }
+          }
+        val topProvider = obj.optJSONObject("top_provider")
         val (tier, pricingLabel) =
           ModelTierClassifier.classify(
             providerId = providerId,
@@ -474,6 +617,13 @@ internal object ProviderModelRouter {
             displayName = display,
             tier = tier,
             pricingLabel = pricingLabel,
+            contextWindowTokens =
+              obj.optInt("context_length").takeIf { it > 0 }
+                ?: topProvider?.optInt("context_length")?.takeIf { it > 0 },
+            inputPricePerMillion = promptPrice?.times(1_000_000.0),
+            outputPricePerMillion = completionPrice?.times(1_000_000.0),
+            supportsToolCalling = supportsTools,
+            supportsVision = supportsVision,
           )
         )
       }

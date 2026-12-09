@@ -35,7 +35,7 @@ Requirements: JDK 17, Android SDK Platform 36.1, and Android SDK Build Tools 36.
 
 On Windows, run `gradlew.bat :app:assembleDebug`.
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The build tolerates a missing `google-services.json`; Firebase-backed features may require project-specific configuration.
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Automated builds
 
@@ -51,6 +51,12 @@ In the private source repository, open **Settings → Secrets and variables → 
 The workflow fails if a signing secret or the distribution token is missing, removes the temporary decoded keystore after the run, and verifies the APK uses the established certificate fingerprint `05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e`. Use the same signing key as existing installs to allow in-place updates; a different certificate will fail verification.
 
 The in-app updater checks releases in `ShellPilot-Download`. Do not add source links, private commit identifiers, or signing secrets to public release notes or manifests.
+
+## Direct GitHub sign-in
+
+GitHub sign-in uses GitHub's OAuth device flow directly; it does not depend on Firebase. Create a GitHub OAuth App under **GitHub → Settings → Developer settings → OAuth Apps**, enable **Device flow**, and add its client ID as the repository Actions variable `GITHUB_OAUTH_CLIENT_ID` in the private source repository (**Settings → Secrets and variables → Actions → Variables**). The client ID is public app configuration, not a secret. For local builds, set the `GITHUB_OAUTH_CLIENT_ID` environment variable or the Gradle property `githubOAuthClientId`.
+
+The app shows a one-time code and opens GitHub's device authorization page. After the user approves, the access and rotating refresh tokens are stored in the encrypted Android key vault. ShellPilot requests `repo`, `read:user`, and `offline_access` to read and update private repositories, identify the user, and refresh expiring access tokens. GitHub OAuth Apps do not offer per-repository token restrictions: a user's approval grants this scope for repositories available to that account, even though the app lets them select which repository to work on. For strict selected-repository-only access, use a GitHub App with a backend token broker instead.
 
 ## License
 

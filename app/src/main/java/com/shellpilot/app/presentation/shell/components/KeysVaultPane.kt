@@ -3,6 +3,8 @@ package com.shellpilot.app.presentation.shell.components
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -116,7 +118,8 @@ fun KeysVaultPane(
   onSetMarketTelemetryEnabled: (Boolean) -> Unit,
   onClearStatusMessage: () -> Unit,
   onVaultStatusMessage: (String) -> Unit,
-  onSignInGitHub: (Activity) -> Unit,
+  onSignInGitHub: () -> Unit,
+  onCancelGitHubSignIn: () -> Unit,
   onSignOutGitHub: () -> Unit,
   onOpenRepoPicker: () -> Unit,
   onRequestGitPush: (commitMessage: String) -> Unit,
@@ -260,7 +263,7 @@ fun KeysVaultPane(
         }
       }
 
-      // 1. GitHub Firebase OAuth & Repo Sync Card
+      // 1. Direct GitHub OAuth & Repo Sync Card
       item {
         GitHubAuthSectionCard(
           authState = gitHubAuthState,
@@ -268,12 +271,9 @@ fun KeysVaultPane(
           commitMessage = commitMessageInput,
           onCommitMessageChange = { commitMessageInput = it },
           onSignInGitHub = {
-            if (activity != null) {
-              onSignInGitHub(activity)
-            } else {
-              onVaultStatusMessage("GitHub OAuth requires an active Activity.")
-            }
+            onSignInGitHub()
           },
+          onCancelSignIn = onCancelGitHubSignIn,
           onSignOutGitHub = onSignOutGitHub,
           onOpenRepoPicker = onOpenRepoPicker,
           onRequestGitPush = { onRequestGitPush(commitMessageInput) },
@@ -598,6 +598,7 @@ internal fun GitHubAuthSectionCard(
   commitMessage: String,
   onCommitMessageChange: (String) -> Unit,
   onSignInGitHub: () -> Unit,
+  onCancelSignIn: () -> Unit,
   onSignOutGitHub: () -> Unit,
   onOpenRepoPicker: () -> Unit,
   onRequestGitPush: () -> Unit,
@@ -626,13 +627,57 @@ internal fun GitHubAuthSectionCard(
           color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
-          text = "FIREBASE GITHUB",
+          text = "DIRECT GITHUB",
           style = ShellCodeTextStyles.toolBadge,
           color = ShellTheme.colors.secondaryText,
         )
       }
 
       when (authState) {
+        is GitHubAuthState.AwaitingDeviceAuthorization -> {
+          Text(
+            text = "Enter this one-time code on GitHub to authorize ShellPilot:",
+            style = MaterialTheme.typography.bodySmall,
+            color = ShellTheme.colors.secondaryText,
+          )
+          Surface(
+            shape = MaterialTheme.shapes.small,
+            color = ShellTheme.colors.surfaceSubtle,
+            border = BorderStroke(1.dp, ShellTheme.colors.border),
+          ) {
+            Text(
+              text = authState.userCode,
+              style = ShellCodeTextStyles.toolBadge,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.fillMaxWidth().padding(14.dp).testTag("github_device_user_code"),
+            )
+          }
+          Text(
+            text = "The code expires in about ${((authState.expiresInSeconds + 59) / 60)} minutes. GitHub OAuth grants the requested repo scope to repositories available to your account.",
+            style = MaterialTheme.typography.bodySmall,
+            color = ShellTheme.colors.secondaryText,
+          )
+          val context = LocalContext.current
+          Button(
+            onClick = {
+              context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(authState.verificationUri))
+              )
+            },
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+          ) {
+            Text("Open GitHub to authorize")
+          }
+          OutlinedButton(
+            onClick = onCancelSignIn,
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+          ) {
+            Text("Cancel sign-in")
+          }
+        }
+
         is GitHubAuthState.Connected -> {
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -795,9 +840,10 @@ internal fun GitHubAuthSectionCard(
             when (authState) {
               is GitHubAuthState.Unavailable -> authState.reason
               is GitHubAuthState.Error -> authState.message
-              GitHubAuthState.Authenticating -> "Completing GitHub OAuth sign-in..."
+              GitHubAuthState.Authenticating -> "Starting direct GitHub device sign-in..."
               GitHubAuthState.SignedOut ->
-                "Sign in with GitHub via Firebase OAuth (scopes: repo, read:user) or bind a fine-grained GitHub PAT below."
+                "Sign in directly with GitHub. You will approve ShellPilot using a one-time device code."
+              is GitHubAuthState.AwaitingDeviceAuthorization -> ""
               is GitHubAuthState.Connected -> ""
             }
           Text(
@@ -809,7 +855,9 @@ internal fun GitHubAuthSectionCard(
           )
           Button(
             onClick = onSignInGitHub,
-            enabled = authState !is GitHubAuthState.Authenticating,
+            enabled =
+              authState !is GitHubAuthState.Authenticating &&
+                authState !is GitHubAuthState.Unavailable,
             shape = MaterialTheme.shapes.small,
             elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
             colors =

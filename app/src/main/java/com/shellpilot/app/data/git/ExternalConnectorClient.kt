@@ -7,6 +7,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -44,6 +45,7 @@ class ExternalConnectorClient(
         when (type) {
           ExternalConnectorType.GITLAB -> verifyGitLab(type, baseUrl, resolvedToken)
           ExternalConnectorType.VERCEL -> verifyVercel(type, baseUrl, resolvedToken)
+          ExternalConnectorType.BRAVE_SEARCH -> verifyBraveSearch(type, baseUrl, resolvedToken)
         }
       }
     }
@@ -166,6 +168,47 @@ class ExternalConnectorClient(
       connectedHandle = handle,
       projectsSummary = projectsSummary,
       statusMessage = "Connected to Vercel ($handle)",
+      verificationSuccess = true,
+    )
+  }
+
+  private fun verifyBraveSearch(
+    type: ExternalConnectorType,
+    baseUrl: String,
+    token: String,
+  ): ExternalConnectorState {
+    val url =
+      "$baseUrl/web/search".toHttpUrl()
+        .newBuilder()
+        .addQueryParameter("q", "ShellPilot search API connection test")
+        .addQueryParameter("count", "1")
+        .build()
+    val request =
+      Request.Builder()
+        .url(url)
+        .header("X-Subscription-Token", token)
+        .header("Accept", "application/json")
+        .header("User-Agent", "ShellPilot-Android")
+        .get()
+        .build()
+
+    val resultCount =
+      okHttpClient.newCall(request).execute().use { response ->
+        val body = response.body?.string().orEmpty()
+        if (!response.isSuccessful) {
+          throw IllegalStateException(
+            "Brave Search HTTP ${response.code}: ${extractMessage(body, response.message)}"
+          )
+        }
+        JSONObject(body).optJSONObject("web")?.optJSONArray("results")?.length() ?: 0
+      }
+
+    return ExternalConnectorState(
+      type = type,
+      isConfigured = true,
+      connectedHandle = "Brave Search",
+      projectsSummary = "Search API ready · $resultCount test result(s)",
+      statusMessage = "Connected to Brave Search.",
       verificationSuccess = true,
     )
   }

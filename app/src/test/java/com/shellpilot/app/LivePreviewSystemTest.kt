@@ -371,7 +371,7 @@ class LivePreviewSystemTest {
   }
 
   @Test
-  fun `viewmodel creates preview on workspace edit and cleans up on start new chat`() {
+  fun `viewmodel creates preview on workspace edit and retains it on new chat`() {
     val app = ApplicationProvider.getApplicationContext<Application>()
     val vault = createIsolatedVault(app, "vm_lifecycle")
     val db = ShellPilotDatabase.createInMemory(app)
@@ -382,7 +382,7 @@ class LivePreviewSystemTest {
         fileRepository = fileRepo,
         workspaceDao = db.workspaceDao(),
       )
-    val gitAuth = GitHubAuthManager(app, vault, gitClient)
+    val gitAuth = GitHubAuthManager(vault, gitClient)
     val sbxClient = SandboxProviderClient(vault)
     val extClient = ExternalConnectorClient(vault)
     val sandbox = SandboxTerminalClient(fileRepo, sandboxProviderClient = sbxClient)
@@ -440,17 +440,16 @@ class LivePreviewSystemTest {
       assertEquals(LivePreviewStatus.RUNNING, vm.uiState.value.livePreviewState.status)
       assertNotNull(vm.uiState.value.livePreviewState.detectedSpec)
 
-      // Start new chat -> cleans up and resets live preview to IDLE
+      // Start a chat within the workspace -> the workspace preview remains active.
       vm.onEvent(MainUiEvent.StartNewChat)
-      val stopDeadline = System.currentTimeMillis() + 3000L
-      while (
-        vm.uiState.value.livePreviewState.status != LivePreviewStatus.IDLE &&
-        System.currentTimeMillis() < stopDeadline
-      ) {
+      val chatDeadline = System.currentTimeMillis() + 3000L
+      while (vm.uiState.value.chats.size < 2 && System.currentTimeMillis() < chatDeadline) {
         ShadowLooper.idleMainLooper()
         Thread.sleep(30)
       }
-      assertEquals(LivePreviewStatus.IDLE, vm.uiState.value.livePreviewState.status)
+      assertEquals(2, vm.uiState.value.chats.size)
+      assertEquals(LivePreviewStatus.RUNNING, vm.uiState.value.livePreviewState.status)
+      assertEquals("proj-api", vm.uiState.value.activeProject.id)
     } finally {
       livePreviewManager.close()
       sandbox.close()

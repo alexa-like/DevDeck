@@ -17,11 +17,77 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  build-branch-apk:
+    name: Test and build branch APK
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-36.1 build-tools;36.0.0
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Create temporary debug signing key
+        run: |
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Run unit tests
+        run: >-
+          ./gradlew --no-daemon :app:testDebugUnitTest
+          --tests "com.shellpilot.app.ProotRuntimeAndProvisionerTest"
+          --tests "com.shellpilot.app.AppUpdateClientTest"
+          --tests "com.shellpilot.app.PathSanitizerTest"
+          --tests "com.shellpilot.app.Phase4PersistenceAndWorkspaceTest"
+          --tests "com.shellpilot.app.ThemesAndChatRedesignTest"
+          --tests "com.shellpilot.app.MainViewModelTest"
+          --tests "com.shellpilot.app.GitHubOAuthDeviceFlowTest"
+
+      - name: Build debug APK
+        run: ./gradlew --no-daemon :app:assembleDebug
+
+      - name: Upload branch APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shellpilot-debug-apk-${{ github.run_number }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Remove temporary debug signing key
+        if: always()
+        run: rm -f -- debug.keystore
+
   build:
     name: Test and build signed release APK
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      GITHUB_OAUTH_CLIENT_ID: ${{ vars.GITHUB_OAUTH_CLIENT_ID }}
 
     steps:
       - name: Check out repository
@@ -84,6 +150,16 @@ jobs:
           --tests "com.shellpilot.app.Phase4PersistenceAndWorkspaceTest"
           --tests "com.shellpilot.app.ThemesAndChatRedesignTest"
           --tests "com.shellpilot.app.MainViewModelTest"
+          --tests "com.shellpilot.app.GitHubOAuthDeviceFlowTest"
+
+      - name: Check direct GitHub OAuth client ID
+        env:
+          GITHUB_OAUTH_CLIENT_ID: ${{ vars.GITHUB_OAUTH_CLIENT_ID }}
+        run: |
+          if [[ -z "$GITHUB_OAUTH_CLIENT_ID" ]]; then
+            echo "::error::Configure the GITHUB_OAUTH_CLIENT_ID Actions variable after creating a GitHub OAuth App with Device Flow enabled."
+            exit 1
+          fi
 
       - name: Determine Android build code
         id: build_identity

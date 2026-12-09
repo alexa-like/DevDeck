@@ -21,16 +21,19 @@ import com.shellpilot.app.domain.model.ProviderApiKeyEntry
 import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.ProviderKeySlot
 import com.shellpilot.app.domain.model.ProviderModelInfo
+import com.shellpilot.app.domain.model.RoutingPreference
 import com.shellpilot.app.domain.model.SandboxConnectionState
 import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.domain.model.SavedSandboxProviderConfig
 import com.shellpilot.app.domain.model.TerminalLine
 import com.shellpilot.app.domain.model.ToolExecutionResult
+import com.shellpilot.app.domain.model.WebSearchResult
 import com.shellpilot.app.domain.model.ProotDiagnosticReport
 import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
 import com.shellpilot.app.domain.model.ProotPackageUpdateCheck
 import com.shellpilot.app.domain.model.ProotSetupProgress
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -105,12 +108,13 @@ interface KeyVaultRepository {
 }
 
 /**
- * GitHub OAuth authentication port backed by Firebase Auth GitHub provider.
+ * Direct GitHub OAuth device-flow authentication port.
  */
 interface GitHubAuthPort {
   val authState: StateFlow<GitHubAuthState>
-  val isFirebaseConfigured: Boolean
   suspend fun refreshSession()
+  fun signInWithGitHub()
+  fun cancelSignIn()
   suspend fun signOut()
 }
 
@@ -158,6 +162,26 @@ data class LlmTurnResponse(
   val modelUsed: String,
 )
 
+sealed interface LlmStreamEvent {
+  data class TextDelta(val text: String) : LlmStreamEvent
+
+  data class ReasoningDelta(val text: String) : LlmStreamEvent
+
+  data class ToolCallStarted(val toolName: String? = null) : LlmStreamEvent
+
+  data class ProviderSelected(val providerId: String, val modelId: String) : LlmStreamEvent
+
+  data class Usage(val inputTokens: Int? = null, val outputTokens: Int? = null) : LlmStreamEvent
+
+  data object Finished : LlmStreamEvent
+}
+
+class LlmStreamInterruptedException(
+  val partialText: String,
+  val toolCallStarted: Boolean,
+  cause: Throwable,
+) : IOException("Provider stream ended before its completion marker.", cause)
+
 /**
  * Live streaming multi-provider LLM client (Gemini, Anthropic, OpenAI/Custom).
  */
@@ -182,6 +206,61 @@ interface AgentLlmClient {
     effort: AgentEffort = AgentEffort.MEDIUM,
     onTokenDelta: (String) -> Unit = {},
   ): Result<LlmTurnResponse>
+
+  suspend fun planNextTurnStream(
+    project: ProjectContext,
+    conversation: List<AgentMessage>,
+    workspaceFiles: List<String>,
+    mode: AgentMode = AgentMode.BUILD,
+    effort: AgentEffort = AgentEffort.MEDIUM,
+    routingPreference: RoutingPreference = RoutingPreference.BALANCED,
+    onEvent: (LlmStreamEvent) -> Unit,
+  ): Result<LlmTurnResponse> =
+    planNextTurn(
+      project = project,
+      conversation = conversation,
+      workspaceFiles = workspaceFiles,
+      mode = mode,
+      effort = effort,
+      onTokenDelta = { onEvent(LlmStreamEvent.TextDelta(it)) },
+    )
+
+  suspend fun continueAfterStreamFailure(
+    project: ProjectContext,
+    conversation: List<AgentMessage>,
+    workspaceFiles: List<String>,
+    partialAssistantText: String,
+    mode: AgentMode = AgentMode.BUILD,
+    effort: AgentEffort = AgentEffort.MEDIUM,
+    routingPreference: RoutingPreference = RoutingPreference.BALANCED,
+    onEvent: (LlmStreamEvent) -> Unit,
+  ): Result<LlmTurnResponse> {
+    val continuationConversation =
+      conversation +
+        AgentMessage(
+          id = "stream-resume-assistant",
+          isAgent = true,
+          timestamp = "CONTINUATION",
+          body = partialAssistantText,
+        ) +
+        AgentMessage(
+          id = "stream-resume-instruction",
+          isAgent = false,
+          timestamp = "CONTINUATION",
+          body =
+            "The previous response was interrupted. Continue from the exact end of the assistant " +
+              "text above. Do not repeat any of that text; provide only the continuation.",
+        )
+    return planNextTurnStream(
+      project = project,
+      conversation = continuationConversation,
+      workspaceFiles = workspaceFiles,
+      mode = mode,
+      effort = effort,
+      routingPreference = routingPreference,
+      onEvent = onEvent,
+    )
+  }
 }
 
 /** Local Ubuntu/PRoot execution port with optional remote sandbox transports. */
@@ -273,6 +352,11 @@ interface WorkspaceFileRepository {
   suspend fun ensureProjectInitialized(projectId: String)
   suspend fun listDir(projectId: String, relativePath: String, depth: Int = 3): Result<List<FileNode>>
   suspend fun readFile(projectId: String, relativePath: String): Result<String>
+  suspend fun readFilePrefix(
+    projectId: String,
+    relativePath: String,
+    maxChars: Int,
+  ): Result<String> = readFile(projectId, relativePath).map { it.take(maxChars.coerceAtLeast(0)) }
   suspend fun writeFile(projectId: String, relativePath: String, content: String): Result<Unit>
   suspend fun deleteFile(projectId: String, relativePath: String): Result<Unit>
   suspend fun renameFile(
@@ -290,6 +374,10 @@ interface WorkspaceFileRepository {
  */
 interface ToolExecutor {
   suspend fun dispatchToolCall(projectId: String, toolCall: AgentToolCall): ToolExecutionResult
+}
+
+interface WebSearchPort {
+  suspend fun search(query: String, maxResults: Int = 5): Result<List<WebSearchResult>>
 }
 
 /**

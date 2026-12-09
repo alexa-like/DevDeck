@@ -5,6 +5,7 @@ import com.shellpilot.app.data.local.db.MessageSerialization
 import com.shellpilot.app.data.local.db.MessageSerialization.toDomain
 import com.shellpilot.app.data.local.db.ProjectEntity
 import com.shellpilot.app.data.local.db.RecentEditorFileEntity
+import com.shellpilot.app.data.local.db.WorkspaceChatEntity
 import com.shellpilot.app.data.local.db.WorkspaceDao
 import com.shellpilot.app.data.local.db.WorkspaceNoteEntity
 import com.shellpilot.app.domain.model.AgentMessage
@@ -12,6 +13,7 @@ import com.shellpilot.app.domain.model.NoteStylePreset
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.RecentEditorFile
 import com.shellpilot.app.domain.model.WorkspaceNote
+import com.shellpilot.app.domain.model.WorkspaceChatSummary
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
 import com.shellpilot.app.domain.repository.WorkspaceShellRepository
 import java.util.UUID
@@ -47,6 +49,9 @@ class PersistentWorkspaceRepository(
               }
             }
           }
+        normalized.forEach { project ->
+          ensureDefaultChat(project.id)
+        }
         return@withContext normalized.map { it.toDomain() }
       }
       val now = System.currentTimeMillis()
@@ -66,6 +71,7 @@ class PersistentWorkspaceRepository(
       defaults.forEach { entity ->
         workspaceDao.upsertProject(entity)
         fileRepository.ensureProjectInitialized(entity.id)
+        ensureDefaultChat(entity.id)
       }
       defaults.map { it.toDomain() }
     }
@@ -103,6 +109,7 @@ class PersistentWorkspaceRepository(
           )
         workspaceDao.upsertProject(entity)
         fileRepository.ensureProjectInitialized(id)
+        ensureDefaultChat(id)
         entity.toDomain()
       }
     }
@@ -122,6 +129,7 @@ class PersistentWorkspaceRepository(
         val projects = workspaceDao.getProjectsOnce()
         require(projects.size > 1) { "Cannot delete the last remaining workspace." }
         workspaceDao.deleteMessagesForProject(projectId)
+        workspaceDao.deleteChatsForWorkspace(projectId)
         workspaceDao.deleteBaselinesForProject(projectId)
         workspaceDao.deleteRecentEditorFilesForProject(projectId)
         workspaceDao.deleteProjectById(projectId)
@@ -230,20 +238,12 @@ class PersistentWorkspaceRepository(
 
   suspend fun loadMessages(projectId: String, projectName: String): List<AgentMessage> =
     withContext(ioDispatcher) {
-      val saved = workspaceDao.getMessagesForProjectOnce(projectId)
-      if (saved.isNotEmpty()) {
-        return@withContext saved.map { it.toDomain() }
-      }
-      val welcome = defaultWelcomeMessage(projectName)
-      saveMessages(projectId, listOf(welcome))
-      listOf(welcome)
+      loadMessagesForChat(projectId, defaultChatId(projectId), projectName)
     }
 
   suspend fun saveMessages(projectId: String, messages: List<AgentMessage>) =
     withContext(ioDispatcher) {
-      val entities =
-        messages.mapIndexed { idx, msg -> MessageSerialization.toEntity(projectId, idx, msg) }
-      workspaceDao.replaceMessagesForProject(projectId, entities)
+      saveChatMessages(projectId, defaultChatId(projectId), messages)
     }
 
   suspend fun saveMessageChanges(
@@ -252,6 +252,99 @@ class PersistentWorkspaceRepository(
     messages: List<AgentMessage>,
   ): Boolean =
     withContext(ioDispatcher) {
+      saveChatMessageChanges(
+        workspaceId = projectId,
+        chatId = defaultChatId(projectId),
+        previousMessages = previousMessages,
+        messages = messages,
+      )
+    }
+
+  suspend fun clearMessages(projectId: String, projectName: String): List<AgentMessage> =
+    withContext(ioDispatcher) {
+      clearChatMessages(projectId, defaultChatId(projectId), projectName)
+    }
+
+  suspend fun loadWorkspaceChats(
+    workspaceId: String,
+    workspaceName: String,
+  ): List<WorkspaceChatSummary> =
+    withContext(ioDispatcher) {
+      ensureDefaultChat(workspaceId)
+      workspaceDao.getChatsForWorkspaceOnce(workspaceId).map { chat ->
+        chat.toSummary(workspaceName)
+      }
+    }
+
+  suspend fun createChat(
+    workspaceId: String,
+    workspaceName: String,
+  ): Result<WorkspaceChatSummary> =
+    withContext(ioDispatcher) {
+      runCatching {
+        ensureDefaultChat(workspaceId)
+        val existing = workspaceDao.getChatsForWorkspaceOnce(workspaceId)
+        val now = System.currentTimeMillis()
+        val chat =
+          WorkspaceChatEntity(
+            id = "chat-${UUID.randomUUID()}",
+            workspaceId = workspaceId,
+            title = "Chat ${existing.size + 1}",
+            createdAtMs = now,
+            updatedAtMs = now,
+          )
+        workspaceDao.upsertChat(chat)
+        saveChatMessages(
+          workspaceId = workspaceId,
+          chatId = chat.id,
+          messages = listOf(defaultWelcomeMessage(workspaceName).copy(id = "welcome-${chat.id}")),
+        )
+        chat.toSummary(workspaceName)
+      }
+    }
+
+  suspend fun loadMessagesForChat(
+    workspaceId: String,
+    chatId: String,
+    workspaceName: String,
+  ): List<AgentMessage> =
+    withContext(ioDispatcher) {
+      val chat = workspaceDao.getChatById(chatId)
+      require(chat != null && chat.workspaceId == workspaceId) {
+        "Chat does not belong to the active workspace."
+      }
+      val saved = workspaceDao.getMessagesForChatOnce(chatId)
+      if (saved.isNotEmpty()) {
+        return@withContext saved.map { it.toDomain() }
+      }
+      val welcome = defaultWelcomeMessage(workspaceName).copy(id = "welcome-$chatId")
+      saveChatMessages(workspaceId, chatId, listOf(welcome))
+      listOf(welcome)
+    }
+
+  suspend fun saveChatMessages(
+    workspaceId: String,
+    chatId: String,
+    messages: List<AgentMessage>,
+  ) =
+    withContext(ioDispatcher) {
+      requireChatBelongsToWorkspace(workspaceId, chatId)
+      val entities =
+        messages.mapIndexed { index, message ->
+          MessageSerialization.toEntity(workspaceId, chatId, index, message)
+        }
+      workspaceDao.replaceMessagesForChat(chatId, entities)
+      workspaceDao.updateChatTimestamp(chatId, System.currentTimeMillis())
+    }
+
+  suspend fun saveChatMessageChanges(
+    workspaceId: String,
+    chatId: String,
+    previousMessages: List<AgentMessage>,
+    messages: List<AgentMessage>,
+  ): Boolean =
+    withContext(ioDispatcher) {
+      requireChatBelongsToWorkspace(workspaceId, chatId)
       val previousById =
         previousMessages
           .mapIndexed { index, message -> message.id to (index to message) }
@@ -261,37 +354,44 @@ class PersistentWorkspaceRepository(
         messages.mapIndexedNotNull { index, message ->
           val previous = previousById[message.id]
           if (previous == null || previous.first != index || previous.second != message) {
-            MessageSerialization.toEntity(projectId, index, message)
+            MessageSerialization.toEntity(workspaceId, chatId, index, message)
           } else {
             null
           }
         }
-      val deletedIds = previousMessages.mapNotNull { message ->
-        message.id
-          .takeIf { it !in currentIds }
-          ?.let { "${projectId}__$it" }
-      }
+      val deletedIds =
+        previousMessages.mapNotNull { message ->
+          message.id
+            .takeIf { it !in currentIds }
+            ?.let { "${chatId}__$it" }
+        }
 
       if (changedEntities.isEmpty() && deletedIds.isEmpty()) {
         return@withContext false
       }
 
-      workspaceDao.applyMessageChanges(projectId, changedEntities, deletedIds)
+      workspaceDao.applyMessageChanges(chatId, changedEntities, deletedIds)
+      workspaceDao.updateChatTimestamp(chatId, System.currentTimeMillis())
       true
     }
 
-  suspend fun clearMessages(projectId: String, projectName: String): List<AgentMessage> =
+  suspend fun clearChatMessages(
+    workspaceId: String,
+    chatId: String,
+    workspaceName: String,
+  ): List<AgentMessage> =
     withContext(ioDispatcher) {
+      requireChatBelongsToWorkspace(workspaceId, chatId)
       val fresh =
         listOf(
           AgentMessage(
             id = "ready-${System.currentTimeMillis()}",
             isAgent = true,
             timestamp = "READY",
-            body = "Conversation cleared for '$projectName'. Workspace files and Keystore credentials remain intact.",
+            body = "Conversation cleared for '$workspaceName'. Workspace files and settings remain intact.",
           )
         )
-      saveMessages(projectId, fresh)
+      saveChatMessages(workspaceId, chatId, fresh)
       fresh
     }
 
@@ -322,6 +422,47 @@ class PersistentWorkspaceRepository(
         }
         .sortedByDescending { it.updatedAtMs }
     }
+
+  private suspend fun ensureDefaultChat(workspaceId: String) {
+    val existing = workspaceDao.getChatsForWorkspaceOnce(workspaceId)
+    if (existing.isEmpty()) {
+      val project = workspaceDao.getProjectById(workspaceId)
+      val createdAt = project?.createdAtMs ?: System.currentTimeMillis()
+      workspaceDao.upsertChat(
+        WorkspaceChatEntity(
+          id = defaultChatId(workspaceId),
+          workspaceId = workspaceId,
+          title = "Chat 1",
+          createdAtMs = createdAt,
+          updatedAtMs = project?.updatedAtMs ?: createdAt,
+        )
+      )
+    }
+  }
+
+  private suspend fun requireChatBelongsToWorkspace(workspaceId: String, chatId: String) {
+    require(workspaceDao.getChatById(chatId)?.workspaceId == workspaceId) {
+      "Chat does not belong to the active workspace."
+    }
+  }
+
+  private suspend fun WorkspaceChatEntity.toSummary(workspaceName: String): WorkspaceChatSummary {
+    val messages = workspaceDao.getMessagesForChatOnce(id).map { it.toDomain() }
+    val firstUserPrompt = messages.firstOrNull { !it.isAgent }?.body?.trim()
+    val latestMessage = messages.lastOrNull()
+    return WorkspaceChatSummary(
+      id = id,
+      workspaceId = workspaceId,
+      title = firstUserPrompt?.takeIf { it.isNotBlank() }?.take(28) ?: title,
+      preview =
+        latestMessage?.body?.replace('\n', ' ')?.trim()?.take(84)
+          ?: "New conversation in $workspaceName",
+      messageCount = messages.size,
+      updatedAtMs = updatedAtMs,
+    )
+  }
+
+  private fun defaultChatId(workspaceId: String): String = "chat-default-$workspaceId"
 
   override fun getAvailableProjects(): List<ProjectContext> =
     listOf(

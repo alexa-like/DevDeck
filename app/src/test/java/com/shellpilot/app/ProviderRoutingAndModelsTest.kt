@@ -1,6 +1,12 @@
 package com.shellpilot.app
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.shellpilot.app.data.llm.ProviderModelRouter
+import com.shellpilot.app.data.llm.ProviderHealthTracker
+import com.shellpilot.app.data.llm.ProviderHttpException
+import com.shellpilot.app.data.llm.RoutedCandidate
+import com.shellpilot.app.data.llm.RoutingTaskProfile
+import com.shellpilot.app.data.local.prefs.UserPreferencesRepository
 import com.shellpilot.app.domain.model.AgentMessage
 import com.shellpilot.app.domain.model.ChatModelSelection
 import com.shellpilot.app.domain.model.LlmConfig
@@ -13,19 +19,26 @@ import com.shellpilot.app.domain.model.ProviderApiKeyEntry
 import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.ProviderKeySlot
 import com.shellpilot.app.domain.model.ProviderModelInfo
+import com.shellpilot.app.domain.model.RoutingPreference
 import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.domain.model.SavedSandboxProviderConfig
 import com.shellpilot.app.domain.repository.KeyVaultRepository
+import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class ProviderRoutingAndModelsTest {
+  @get:Rule val tempFolder = TemporaryFolder()
 
   @Before
   fun setUp() {
@@ -162,6 +175,123 @@ class ProviderRoutingAndModelsTest {
       )
     assertEquals(listOf("sk-second-secret", "sk-first-secret"), secondCall.map { it.apiKey })
     assertEquals(listOf("gpt-4o-mini", "gpt-4o-mini"), secondCall.map { it.modelId })
+  }
+
+  @Test
+  fun `routing profiles rank fast and reasoning models and filter unsupported tools and context`() {
+    val provider =
+      SavedProviderConfig(
+        providerId = "openai",
+        displayName = "OpenAI",
+        slug = "openai",
+        protocol = LlmProviderType.OPENAI_COMPATIBLE,
+        baseUrl = "https://api.openai.com/v1",
+        keystoreAlias = "openai-key",
+        enabledModelIds = listOf("gpt-4o", "gpt-4o-mini", "text-embedding-3-small", "gpt-4.1"),
+      )
+    val simpleTask = RoutingTaskProfile(false, false, false, 1_000)
+    val fastOrder =
+      ProviderModelRouter.rankModelsForProvider(provider, simpleTask, RoutingPreference.FAST)
+    val intelligenceOrder =
+      ProviderModelRouter.rankModelsForProvider(
+        provider,
+        simpleTask,
+        RoutingPreference.INTELLIGENCE_TOOLS,
+      )
+    assertEquals("gpt-4o-mini", fastOrder.first())
+    assertEquals("gpt-4o", intelligenceOrder.first())
+
+    val toolTask = simpleTask.copy(requiresTools = true)
+    val toolModels = ProviderModelRouter.rankModelsForProvider(provider, toolTask)
+    assertFalse(toolModels.contains("text-embedding-3-small"))
+
+    val longContextTask = simpleTask.copy(estimatedInputTokens = 150_000)
+    val longContextModels =
+      ProviderModelRouter.rankModelsForProvider(provider, longContextTask, RoutingPreference.BALANCED)
+    assertTrue(longContextModels.contains("gpt-4.1"))
+    assertFalse(longContextModels.contains("gpt-4o-mini"))
+  }
+
+  @Test
+  fun `routing preference defaults to balanced and persists the selected profile`() = runTest {
+    val store =
+      PreferenceDataStoreFactory.create(
+        scope = backgroundScope,
+        produceFile = { File(tempFolder.root, "routing.preferences_pb") },
+      )
+    val repository = UserPreferencesRepository(store)
+
+    assertEquals(RoutingPreference.BALANCED, repository.preferencesFlow.first().routingPreference)
+
+    repository.setRoutingPreference(RoutingPreference.FAST)
+
+    assertEquals(RoutingPreference.FAST, repository.preferencesFlow.first().routingPreference)
+  }
+
+  @Test
+  fun `provider health applies Retry-After and disables only the rejected key fingerprint`() {
+    var now = 1_000L
+    val tracker = ProviderHealthTracker { now }
+    val provider =
+      SavedProviderConfig(
+        providerId = "openai",
+        displayName = "OpenAI",
+        slug = "openai",
+        protocol = LlmProviderType.OPENAI_COMPATIBLE,
+        baseUrl = "https://api.openai.com/v1",
+        keystoreAlias = "openai-key",
+      )
+    val candidate =
+      RoutedCandidate(
+        provider = provider,
+        modelId = "gpt-4o-mini",
+        apiKey = "old-key",
+        baseUrl = provider.baseUrl,
+      )
+
+    tracker.recordFailure(candidate, ProviderHttpException(429, 5_000L, "rate limited"))
+    assertFalse(tracker.isAvailable(candidate))
+    now += 5_001L
+    assertTrue(tracker.isAvailable(candidate))
+
+    tracker.recordFailure(candidate, ProviderHttpException(401, null, "invalid key"))
+    assertFalse(tracker.isAvailable(candidate))
+    assertTrue(tracker.isAvailable(candidate.copy(apiKey = "updated-key")))
+  }
+
+  @Test
+  fun `specific model candidates are pinned and fallback queue is capped at three`() = runTest {
+    val aliases = listOf("key-1", "key-2", "key-3", "key-4")
+    val provider =
+      SavedProviderConfig(
+        providerId = "openai",
+        displayName = "OpenAI",
+        slug = "openai",
+        protocol = LlmProviderType.OPENAI_COMPATIBLE,
+        baseUrl = "https://api.openai.com/v1",
+        keystoreAlias = aliases.first(),
+        isKeyConfigured = true,
+        apiKeys = aliases.mapIndexed { index, alias ->
+          ProviderApiKeyEntry("key-${index + 1}", alias, "Key ${index + 1}")
+        },
+        enabledModelIds = listOf("gpt-4o-mini", "gpt-4o"),
+      )
+    val vault =
+      FakeKeyVaultRepository(
+        providers = listOf(provider),
+        selection = ChatModelSelection.SpecificModel("openai", "OpenAI", "gpt-4o-mini"),
+        secrets = aliases.associateWith { "secret-$it" },
+      )
+
+    val candidates =
+      ProviderModelRouter.resolveCandidates(
+        keyVault = vault,
+        conversation = listOf(AgentMessage("user", false, "NOW", "hi")),
+        baseUrlOverride = null,
+      )
+
+    assertEquals(3, candidates.size)
+    assertTrue(candidates.all { it.modelId == "gpt-4o-mini" })
   }
 
   private class FakeKeyVaultRepository(

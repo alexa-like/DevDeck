@@ -68,7 +68,7 @@ class FilesAndIdeRedesignTest {
     val db = ShellPilotDatabase.createInMemory(app)
     val fileRepo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_$name"), Dispatchers.Unconfined)
     val gitClient = GitHubRepositoryClient(vault, fileRepo, workspaceDao = db.workspaceDao())
-    val gitAuth = GitHubAuthManager(app, vault, gitClient)
+    val gitAuth = GitHubAuthManager(vault, gitClient)
     val sbxClient = SandboxProviderClient(vault)
     val extClient = ExternalConnectorClient(vault)
     val sandbox = SandboxTerminalClient(fileRepo, sandboxProviderClient = sbxClient)

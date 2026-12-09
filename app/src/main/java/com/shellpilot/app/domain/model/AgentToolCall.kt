@@ -1,5 +1,7 @@
 package com.shellpilot.app.domain.model
 
+import org.json.JSONObject
+
 enum class ApprovalStatus {
   AUTO_PERMITTED,
   PENDING_APPROVAL,
@@ -20,6 +22,18 @@ data class ToolExecutionResult(
   val jsonPayload: String,
   val summary: String,
   val exitCode: Int? = null,
+  val durationMs: Long? = null,
+)
+
+data class ApprovalRequest(
+  val id: String,
+  val toolCallId: String,
+  val toolName: String,
+  val riskLevel: ToolRiskLevel,
+  val target: String,
+  val summary: String,
+  val diffPreview: String? = null,
+  val createdAtMs: Long = System.currentTimeMillis(),
 )
 
 /**
@@ -132,6 +146,65 @@ sealed interface AgentToolCall {
       copy(approvalStatus = status)
   }
 
+  data class SearchFiles(
+    override val id: String,
+    val query: String,
+    val path: String = ".",
+    val limit: Int = 10,
+    override val approvalStatus: ApprovalStatus = ApprovalStatus.AUTO_PERMITTED,
+  ) : AgentToolCall {
+    override val toolName: String = "search_files"
+    override val riskLevel: ToolRiskLevel = ToolRiskLevel.READ_ONLY
+    override val requiresHitlApproval: Boolean = false
+    override val schemaPayloadJson: String
+      get() =
+        """{"tool":"search_files","args":{"query":"${escapeJsonString(query)}","path":"${escapeJsonString(path)}","limit":$limit}}"""
+
+    override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
+      copy(approvalStatus = status)
+  }
+
+  data class WebSearch(
+    override val id: String,
+    val query: String,
+    val limit: Int = 5,
+    override val approvalStatus: ApprovalStatus = ApprovalStatus.AUTO_PERMITTED,
+  ) : AgentToolCall {
+    override val toolName: String = "web_search"
+    override val riskLevel: ToolRiskLevel = ToolRiskLevel.READ_ONLY
+    override val requiresHitlApproval: Boolean = false
+    override val schemaPayloadJson: String
+      get() = """{"tool":"web_search","args":{"query":"${escapeJsonString(query)}","limit":$limit}}"""
+
+    override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
+      copy(approvalStatus = status)
+  }
+
+  data class Extension(
+    override val id: String,
+    override val toolName: String,
+    val argumentsJson: String,
+    override val riskLevel: ToolRiskLevel,
+    override val approvalStatus: ApprovalStatus =
+      if (riskLevel == ToolRiskLevel.READ_ONLY) ApprovalStatus.AUTO_PERMITTED
+      else ApprovalStatus.PENDING_APPROVAL,
+  ) : AgentToolCall {
+    override val requiresHitlApproval: Boolean = riskLevel != ToolRiskLevel.READ_ONLY
+    override val schemaPayloadJson: String
+      get() =
+        runCatching {
+          JSONObject()
+            .put("tool", toolName)
+            .put("args", JSONObject(argumentsJson))
+            .toString()
+        }.getOrElse {
+          JSONObject().put("tool", toolName).put("args", JSONObject()).toString()
+        }
+
+    override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
+      copy(approvalStatus = status)
+  }
+
   data class QueryMarketSnapshot(
     override val id: String,
     val symbols: List<String> = listOf("BTC-USD", "ETH-USD", "SOL-USD"),
@@ -215,4 +288,18 @@ data class DiffLine(
   val type: DiffLineType,
   val content: String,
 )
+
+private fun escapeJsonString(value: String): String =
+  buildString(value.length + 8) {
+    value.forEach { ch ->
+      when (ch) {
+        '\\' -> append("\\\\")
+        '"' -> append("\\\"")
+        '\n' -> append("\\n")
+        '\r' -> append("\\r")
+        '\t' -> append("\\t")
+        else -> if (ch < ' ') append("\\u%04x".format(ch.code)) else append(ch)
+      }
+    }
+  }
 

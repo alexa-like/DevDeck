@@ -423,7 +423,8 @@ internal fun ConnectorsSettingsDetailPane(
   isKeyActionLocked: Boolean,
   onRequestBiometricUnlock: (() -> Unit) -> Unit,
   onVaultStatusMessage: (String) -> Unit,
-  onSignInGitHub: (Activity) -> Unit,
+  onSignInGitHub: () -> Unit,
+  onCancelGitHubSignIn: () -> Unit,
   onSignOutGitHub: () -> Unit,
   onOpenRepoPicker: () -> Unit,
   onRequestGitPush: (String) -> Unit,
@@ -445,12 +446,9 @@ internal fun ConnectorsSettingsDetailPane(
         commitMessage = commitMessageInput,
         onCommitMessageChange = { commitMessageInput = it },
         onSignInGitHub = {
-          if (activity != null) {
-            onSignInGitHub(activity)
-          } else {
-            onVaultStatusMessage("GitHub OAuth requires an active Activity.")
-          }
+          onSignInGitHub()
         },
+        onCancelSignIn = onCancelGitHubSignIn,
         onSignOutGitHub = {
           if (isKeyActionLocked) {
             onRequestBiometricUnlock { onSignOutGitHub() }

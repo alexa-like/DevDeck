@@ -40,6 +40,7 @@ class GitHubRepositoryClient(
 
   private val boundRepos = ConcurrentHashMap<String, Pair<String, String>>()
   private val baselineContents = ConcurrentHashMap<String, MutableMap<String, String>>()
+  @Volatile private var accessTokenRefreshHandler: (suspend () -> Unit)? = null
 
   init {
     val clean = apiBaseUrl.trimEnd('/')
@@ -72,7 +73,7 @@ class GitHubRepositoryClient(
         val token = requireToken()
         val body =
           executeGet(
-            "/user/repos?sort=updated&per_page=25&affiliation=owner,collaborator",
+            "/user/repos?sort=updated&per_page=25&affiliation=owner,collaborator,organization_member",
             token,
             accept = ACCEPT_JSON,
           )
@@ -432,6 +433,10 @@ class GitHubRepositoryClient(
 
   fun getBoundRepo(projectId: String): Pair<String, String>? = boundRepos[projectId]
 
+  fun setAccessTokenRefreshHandler(handler: suspend () -> Unit) {
+    accessTokenRefreshHandler = handler
+  }
+
   private fun fetchExistingFileSha(
     cleanRepo: String,
     encodedPath: String,
@@ -504,6 +509,7 @@ class GitHubRepositoryClient(
   }
 
   private suspend fun requireToken(): String {
+    accessTokenRefreshHandler?.invoke()
     return keyVault.readSecret(SecureKeyVault.ALIAS_GITHUB_PAT)
       ?: throw IllegalStateException("GitHub credential not bound. Sign in with GitHub or store a PAT in Keys Vault.")
   }

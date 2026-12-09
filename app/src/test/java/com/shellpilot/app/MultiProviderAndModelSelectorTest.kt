@@ -15,6 +15,7 @@ import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
 import com.shellpilot.app.data.security.SecureKeyVault
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
+import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ChatModelSelection
 import com.shellpilot.app.domain.model.LlmProviderType
 import com.shellpilot.app.domain.model.ModelTestStatus
@@ -22,6 +23,7 @@ import com.shellpilot.app.domain.model.PRECONFIGURED_PROVIDERS
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.ProviderModelInfo
 import com.shellpilot.app.domain.model.SavedProviderConfig
+import com.shellpilot.app.domain.model.ToolExecutionResult
 import com.shellpilot.app.presentation.shell.components.AgentWorkspacePane
 import com.shellpilot.app.presentation.shell.components.ProviderConfigSection
 import com.shellpilot.app.ui.theme.ShellPilotTheme
@@ -516,5 +518,53 @@ class MultiProviderAndModelSelectorTest {
       ChatModelSelection.ProviderAuto("google", "google", "Google Gemini"),
       selectedModel,
     )
+  }
+
+  @Test
+  fun `agent feed renders tool activity as compact single-line progress`() {
+    val readTool = AgentToolCall.ReadFile(id = "read-1", path = "src/Main.kt")
+    val message =
+      AgentMessage(
+        id = "tool-message",
+        isAgent = true,
+        timestamp = "TOOL",
+        body = "Reading file...",
+        toolCalls = listOf(readTool),
+        toolResults =
+          listOf(
+            ToolExecutionResult(
+              toolCallId = readTool.id,
+              toolName = readTool.toolName,
+              success = true,
+              jsonPayload = "{}",
+              summary = "Read 42 lines.",
+              durationMs = 1200L,
+            )
+          ),
+      )
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = true) {
+        AgentWorkspacePane(
+          loopState = AgentLoopState.Idle,
+          isAgentRunning = false,
+          messages = listOf(message),
+          pendingApprovalCount = 0,
+          llmConfig = com.shellpilot.app.domain.model.LlmConfig(),
+          isActiveLlmConfigured = true,
+          onSubmitPrompt = {},
+          onAbortAgent = {},
+          onClearChat = {},
+          onOpenKeysVault = {},
+          onInspectToolCall = {},
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("tool_progress_call_read-1").assertIsDisplayed()
+    composeRule.onNodeWithText("Reading src/Main.kt").assertIsDisplayed()
+    composeRule.onNodeWithText("1.2s").assertIsDisplayed()
+    composeRule.onNodeWithTag("tool_call_card_read-1").assertDoesNotExist()
+    composeRule.onNodeWithTag("tool_result_card_read-1").assertDoesNotExist()
   }
 }

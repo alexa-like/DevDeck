@@ -6,15 +6,25 @@ import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
 import com.shellpilot.app.domain.model.AgentMode
 import com.shellpilot.app.domain.model.AgentToolCall
+import com.shellpilot.app.domain.model.ApprovalRequest
 import com.shellpilot.app.domain.model.ApprovalStatus
+import com.shellpilot.app.domain.model.ExecutionPlan
+import com.shellpilot.app.domain.model.ExecutionPlanStatus
+import com.shellpilot.app.domain.model.ExecutionPlanStep
+import com.shellpilot.app.domain.model.ExecutionPlanStepStatus
 import com.shellpilot.app.domain.model.GitSyncAction
 import com.shellpilot.app.domain.model.ProjectContext
+import com.shellpilot.app.domain.model.RoutingPreference
 import com.shellpilot.app.domain.model.ToolExecutionResult
+import com.shellpilot.app.domain.model.ToolRiskLevel
 import com.shellpilot.app.domain.repository.AgentLlmClient
+import com.shellpilot.app.domain.repository.LlmStreamEvent
+import com.shellpilot.app.domain.repository.LlmStreamInterruptedException
 import com.shellpilot.app.domain.repository.SandboxTransport
 import com.shellpilot.app.domain.repository.ToolExecutor
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -30,6 +40,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 sealed interface HitlDecision {
   data object Approve : HitlDecision
@@ -98,6 +109,7 @@ class AgentOrchestrator(
     mode: com.shellpilot.app.domain.model.AgentMode = com.shellpilot.app.domain.model.AgentMode.BUILD,
     effort: com.shellpilot.app.domain.model.AgentEffort = com.shellpilot.app.domain.model.AgentEffort.MEDIUM,
     thinkingEnabled: Boolean = true,
+    routingPreference: RoutingPreference = RoutingPreference.BALANCED,
   ) {
     val cleanPrompt = userPrompt.trim()
     if (cleanPrompt.isEmpty()) return
@@ -117,7 +129,7 @@ class AgentOrchestrator(
     activeJob =
       scope.launch {
         try {
-          runAutonomousLoop(project, cleanPrompt, mode, effort, thinkingEnabled)
+          runAutonomousLoop(project, cleanPrompt, mode, effort, thinkingEnabled, routingPreference)
         } catch (ce: CancellationException) {
           throw ce
         } catch (t: Throwable) {
@@ -197,11 +209,12 @@ class AgentOrchestrator(
     mode: com.shellpilot.app.domain.model.AgentMode = com.shellpilot.app.domain.model.AgentMode.BUILD,
     effort: com.shellpilot.app.domain.model.AgentEffort = com.shellpilot.app.domain.model.AgentEffort.MEDIUM,
     thinkingEnabled: Boolean = true,
+    routingPreference: RoutingPreference = RoutingPreference.BALANCED,
   ) {
     val turnStartMs = System.currentTimeMillis()
     if (llmClient != null) {
       if (llmClient.isConfigured()) {
-        runLiveLlmLoop(project, mode, effort, turnStartMs, thinkingEnabled)
+        runLiveLlmLoop(project, mode, effort, turnStartMs, thinkingEnabled, routingPreference)
       } else {
         val msg =
           "No API key is bound for the active LLM provider. Open the Keys tab to bind a Gemini, Anthropic, or OpenAI key before running tasks."
@@ -420,13 +433,29 @@ class AgentOrchestrator(
     effort: AgentEffort = AgentEffort.MEDIUM,
     turnStartMs: Long = System.currentTimeMillis(),
     thinkingEnabled: Boolean = true,
+    routingPreference: RoutingPreference = RoutingPreference.BALANCED,
   ) {
     val client = llmClient ?: return
     var step = 1
     var executedCount = 0
+    var activePlan: ExecutionPlan? = null
+    var activePlanMessageId: String? = null
+    var continuationUsed = false
+
+    fun markPlanAborted() {
+      activePlan?.takeIf { it.status == ExecutionPlanStatus.ACTIVE }?.let { plan ->
+        activePlan = plan.copy(status = ExecutionPlanStatus.ABORTED, updatedAtMs = System.currentTimeMillis())
+        activePlanMessageId?.let { updateExecutionPlanMessage(it, requireNotNull(activePlan)) }
+      }
+    }
 
     while (step <= 10) {
-      currentCoroutineContext().ensureActive()
+      try {
+        currentCoroutineContext().ensureActive()
+      } catch (error: CancellationException) {
+        markPlanAborted()
+        throw error
+      }
       _loopState.value =
         AgentLoopState.Thinking(step, "Streaming plan from active BYOK LLM provider...")
 
@@ -443,48 +472,59 @@ class AgentOrchestrator(
       val streamLock = Any()
       var hasCreatedBubble = false
       var lastFlushMs = 0L
+      var continuationPrefix = ""
+      val conversationForTurn = _messages.value
+      val toolCallStarted = AtomicBoolean(false)
+      val onStreamEvent: (LlmStreamEvent) -> Unit = streamEvent@{ event ->
+        if (event is LlmStreamEvent.ToolCallStarted) {
+          toolCallStarted.set(true)
+          return@streamEvent
+        }
+        val delta = (event as? LlmStreamEvent.TextDelta)?.text ?: return@streamEvent
+        if (delta.isEmpty()) return@streamEvent
+        var snapshotToEmit: String? = null
+        var shouldCreate = false
+        synchronized(streamLock) {
+          streamBuffer.append(delta)
+          val now = System.currentTimeMillis()
+          if (!hasCreatedBubble) {
+            hasCreatedBubble = true
+            lastFlushMs = now
+            shouldCreate = true
+            snapshotToEmit = streamBuffer.toString()
+          } else if (now - lastFlushMs >= 50L) {
+            lastFlushMs = now
+            snapshotToEmit = streamBuffer.toString()
+          }
+        }
+        val text = snapshotToEmit ?: return@streamEvent
+        if (shouldCreate) {
+          appendMessage(
+            AgentMessage(
+              id = streamingMsgId,
+              isAgent = true,
+              timestamp = "STREAMING",
+              body = text,
+            )
+          )
+        } else {
+          upsertStreamingMessage(streamingMsgId, "STREAMING", text)
+        }
+      }
 
-      val turnResult =
+      var turn =
         try {
-          client.planNextTurn(
+          client.planNextTurnStream(
             project = project,
-            conversation = _messages.value,
+            conversation = conversationForTurn,
             workspaceFiles = workspaceFiles,
             mode = mode,
             effort = effort,
-            onTokenDelta = { delta ->
-              if (delta.isEmpty()) return@planNextTurn
-              var snapshotToEmit: String? = null
-              var shouldCreate = false
-              synchronized(streamLock) {
-                streamBuffer.append(delta)
-                val now = System.currentTimeMillis()
-                if (!hasCreatedBubble) {
-                  hasCreatedBubble = true
-                  lastFlushMs = now
-                  shouldCreate = true
-                  snapshotToEmit = streamBuffer.toString()
-                } else if (now - lastFlushMs >= 50L) {
-                  lastFlushMs = now
-                  snapshotToEmit = streamBuffer.toString()
-                }
-              }
-              val text = snapshotToEmit ?: return@planNextTurn
-              if (shouldCreate) {
-                appendMessage(
-                  AgentMessage(
-                    id = streamingMsgId,
-                    isAgent = true,
-                    timestamp = "STREAMING",
-                    body = text,
-                  )
-                )
-              } else {
-                upsertStreamingMessage(streamingMsgId, "STREAMING", text)
-              }
-            },
+            routingPreference = routingPreference,
+            onEvent = onStreamEvent,
           )
         } catch (ce: CancellationException) {
+          markPlanAborted()
           if (hasCreatedBubble) {
             val partial = synchronized(streamLock) { streamBuffer.toString().trim() }
             if (partial.isBlank()) {
@@ -496,13 +536,99 @@ class AgentOrchestrator(
           throw ce
         }
 
-      val turn =
-        turnResult.getOrElse { error ->
-          if (hasCreatedBubble) {
-            removeMessageById(streamingMsgId)
+      var turnValue = turn.getOrNull()
+      if (turnValue == null) {
+        val error = requireNotNull(turn.exceptionOrNull())
+        if (error is CancellationException) {
+          markPlanAborted()
+          throw error
+        }
+        val interrupted = error as? LlmStreamInterruptedException
+        val partialBeforeRecovery =
+          synchronized(streamLock) { streamBuffer.toString() }
+        val hasInterruptedToolCall = interrupted?.toolCallStarted == true || toolCallStarted.get()
+
+        if (hasInterruptedToolCall) {
+          activePlan?.let { plan ->
+            activePlan = plan.copy(status = ExecutionPlanStatus.FAILED, updatedAtMs = System.currentTimeMillis())
+            activePlanMessageId?.let { updateExecutionPlanMessage(it, requireNotNull(activePlan)) }
           }
-          _loopState.value =
-            AgentLoopState.Error(error.message ?: "Live LLM request failed.")
+          val partial = synchronized(streamLock) { streamBuffer.toString().trim() }
+          val timestamp = "PARTIAL_TOOL"
+          if (hasCreatedBubble) {
+            upsertStreamingMessage(streamingMsgId, timestamp, partial)
+          } else {
+            appendMessage(
+              AgentMessage(
+                id = streamingMsgId,
+                isAgent = true,
+                timestamp = timestamp,
+                body = partial,
+              )
+            )
+          }
+          _loopState.value = AgentLoopState.Completed("Tool request interrupted before execution.", executedCount)
+          return
+        }
+
+        if (partialBeforeRecovery.isNotBlank()) {
+          if (!continuationUsed) {
+            continuationUsed = true
+            val continuationResult =
+              try {
+                client.continueAfterStreamFailure(
+                  project = project,
+                  conversation = conversationForTurn,
+                  workspaceFiles = workspaceFiles,
+                  partialAssistantText = partialBeforeRecovery,
+                  mode = mode,
+                  effort = effort,
+                  routingPreference = routingPreference,
+                  onEvent = onStreamEvent,
+                )
+              } catch (cancelled: CancellationException) {
+                markPlanAborted()
+                val partial = synchronized(streamLock) { streamBuffer.toString().trim() }
+                if (hasCreatedBubble) {
+                  upsertStreamingMessage(streamingMsgId, "STOP", "$partial\n\n[Stream interrupted]")
+                }
+                throw cancelled
+              }
+            continuationResult.exceptionOrNull()?.let { continuationError ->
+              if (continuationError is CancellationException) {
+                markPlanAborted()
+                throw continuationError
+              }
+            }
+            turnValue = continuationResult.getOrNull()
+          }
+
+          if (turnValue == null) {
+            val partial = synchronized(streamLock) { streamBuffer.toString().trim() }
+            val timestamp = if (toolCallStarted.get()) "PARTIAL_TOOL" else "PARTIAL"
+            if (hasCreatedBubble) {
+              upsertStreamingMessage(streamingMsgId, timestamp, partial)
+            } else {
+              appendMessage(
+                AgentMessage(
+                  id = streamingMsgId,
+                  isAgent = true,
+                  timestamp = timestamp,
+                  body = partial,
+                )
+              )
+            }
+            _loopState.value = AgentLoopState.Completed("Partial response preserved after disconnect.", executedCount)
+            return
+          }
+          continuationPrefix = partialBeforeRecovery
+        } else {
+          activePlan?.let { plan ->
+            activePlan = plan.copy(status = ExecutionPlanStatus.FAILED, updatedAtMs = System.currentTimeMillis())
+            activePlanMessageId?.let { updateExecutionPlanMessage(it, requireNotNull(activePlan)) }
+          }
+          if (hasCreatedBubble) removeMessageById(streamingMsgId)
+          _loopState.value = AgentLoopState.Error(error.message ?: "Live LLM request failed.")
           appendMessage(
             AgentMessage(
               id = nextId("llm_err"),
@@ -513,11 +639,31 @@ class AgentOrchestrator(
           )
           return
         }
+      }
+      val turnResponse = requireNotNull(turnValue)
+      val completeAssistantBody =
+        if (continuationPrefix.isNotBlank()) {
+          continuationPrefix + removeLeadingOverlap(continuationPrefix, turnResponse.assistantMessage)
+        } else {
+          turnResponse.assistantMessage
+        }
 
-      if (turn.toolCalls.isEmpty()) {
+      if (turnResponse.toolCalls.isEmpty()) {
+        activePlan?.let { plan ->
+          val finalStatus =
+            when {
+              plan.steps.any { it.status == ExecutionPlanStepStatus.BLOCKED } ->
+                ExecutionPlanStatus.BLOCKED
+              plan.steps.any { it.status == ExecutionPlanStepStatus.FAILED } ->
+                ExecutionPlanStatus.FAILED
+              else -> ExecutionPlanStatus.COMPLETED
+            }
+          activePlan = plan.copy(status = finalStatus, updatedAtMs = System.currentTimeMillis())
+          activePlanMessageId?.let { updateExecutionPlanMessage(it, requireNotNull(activePlan)) }
+        }
         val rawBody =
-          turn.assistantMessage.ifBlank {
-            "Completed live LLM session (${turn.providerUsed.displayName} · ${turn.modelUsed})."
+          completeAssistantBody.ifBlank {
+          "Completed live LLM session (${turnResponse.providerUsed.displayName} · ${turnResponse.modelUsed})."
           }
         val (reasoning, finalBody) = extractReasoningAndBody(rawBody, thinkingEnabled)
         val (tokens, ctxPct, latency) = estimateStats(_messages.value, finalBody, turnStartMs)
@@ -549,25 +695,72 @@ class AgentOrchestrator(
         return
       }
 
-      if (turn.assistantMessage.isNotBlank()) {
+      if (turnResponse.assistantMessage.isNotBlank()) {
         if (hasCreatedBubble) {
-          upsertStreamingMessage(streamingMsgId, turn.providerUsed.name, turn.assistantMessage)
+          upsertStreamingMessage(streamingMsgId, turnResponse.providerUsed.name, completeAssistantBody)
         } else {
           appendMessage(
             AgentMessage(
               id = streamingMsgId,
               isAgent = true,
-              timestamp = turn.providerUsed.name,
-              body = turn.assistantMessage,
+              timestamp = turnResponse.providerUsed.name,
+              body = completeAssistantBody,
             )
           )
         }
       } else if (hasCreatedBubble) {
-        removeMessageById(streamingMsgId)
+        if (continuationPrefix.isNotBlank()) {
+          upsertStreamingMessage(streamingMsgId, turnResponse.providerUsed.name, continuationPrefix)
+        } else {
+          removeMessageById(streamingMsgId)
+        }
       }
 
-      for (rawCall in turn.toolCalls) {
-        currentCoroutineContext().ensureActive()
+      val newPlanSteps =
+        turnResponse.toolCalls.map { toolCall ->
+          ExecutionPlanStep(
+            toolCallId = toolCall.id,
+            title = toolCall.toolName,
+            detail = toolCall.schemaPayloadJson,
+          )
+        }
+      val previousPlan = activePlan
+      activePlan =
+        if (previousPlan == null) {
+          ExecutionPlan(
+            id = nextId("plan"),
+            goal = _messages.value.lastOrNull { !it.isAgent }?.body.orEmpty(),
+            steps = newPlanSteps,
+          )
+        } else {
+          previousPlan.copy(
+            steps = previousPlan.steps + newPlanSteps,
+            updatedAtMs = System.currentTimeMillis(),
+          )
+        }
+      val planMessageId =
+        activePlanMessageId ?: nextId("plan_msg").also { activePlanMessageId = it }
+      if (previousPlan == null) {
+        appendMessage(
+          AgentMessage(
+            id = planMessageId,
+            isAgent = true,
+            timestamp = "PLAN",
+            body = "Execution plan",
+            executionPlan = activePlan,
+          )
+        )
+      } else {
+        updateExecutionPlanMessage(planMessageId, requireNotNull(activePlan))
+      }
+
+      for (rawCall in turnResponse.toolCalls) {
+        try {
+          currentCoroutineContext().ensureActive()
+        } catch (error: CancellationException) {
+          markPlanAborted()
+          throw error
+        }
         val toolCall =
           if (rawCall is AgentToolCall.RunCommand) {
             val target = sandboxTransport?.currentEndpointUrl() ?: "local://ubuntu-proot"
@@ -575,15 +768,46 @@ class AgentOrchestrator(
           } else {
             rawCall
           }
+        val currentPlan = requireNotNull(activePlan)
+        activePlan =
+          updatePlanStep(
+            plan = currentPlan,
+            toolCallId = toolCall.id,
+            status =
+              if (toolCall.requiresHitlApproval) {
+                ExecutionPlanStepStatus.WAITING_FOR_APPROVAL
+              } else {
+                ExecutionPlanStepStatus.RUNNING
+              },
+          )
+        updateExecutionPlanMessage(planMessageId, requireNotNull(activePlan))
         val result =
-          if (mode == AgentMode.PLAN && !isToolAllowedInPlanMode(toolCall)) {
-            recordBlockedPlanModeTool(toolCall)
-          } else if (toolCall.requiresHitlApproval) {
-            awaitAndRunHitlTool(project.id, toolCall)
-          } else {
-            executeSafeTool(project.id, toolCall, "Running ${toolCall.toolName}...")
+          try {
+            if (mode == AgentMode.PLAN && !isToolAllowedInPlanMode(toolCall)) {
+              recordBlockedPlanModeTool(toolCall)
+            } else if (toolCall.requiresHitlApproval) {
+              awaitAndRunHitlTool(project.id, toolCall)
+            } else {
+              executeSafeTool(project.id, toolCall, "Running ${toolCall.toolName}...")
+            }
+          } catch (error: CancellationException) {
+            markPlanAborted()
+            throw error
           }
         executedCount++
+        activePlan =
+          updatePlanStep(
+            plan = requireNotNull(activePlan),
+            toolCallId = toolCall.id,
+            status =
+              when {
+                result.success -> ExecutionPlanStepStatus.COMPLETED
+                isBlockedResult(result) -> ExecutionPlanStepStatus.BLOCKED
+                else -> ExecutionPlanStepStatus.FAILED
+              },
+            detail = result.summary,
+          )
+        updateExecutionPlanMessage(planMessageId, requireNotNull(activePlan))
         _loopState.value = AgentLoopState.Observing(toolCall.toolName, result.summary)
         pauseCheckpoint()
       }
@@ -591,6 +815,10 @@ class AgentOrchestrator(
     }
 
     val capSummary = "Reached max autonomous live-LLM turn limit ($executedCount tool executions)."
+    activePlan?.let { plan ->
+      activePlan = plan.copy(status = ExecutionPlanStatus.FAILED, updatedAtMs = System.currentTimeMillis())
+      activePlanMessageId?.let { updateExecutionPlanMessage(it, requireNotNull(activePlan)) }
+    }
     val (tokens, ctxPct, latency) = estimateStats(_messages.value, capSummary, turnStartMs)
     _loopState.value = AgentLoopState.Completed(capSummary, executedCount)
     appendMessage(
@@ -610,7 +838,10 @@ class AgentOrchestrator(
     when (toolCall) {
       is AgentToolCall.ReadFile,
       is AgentToolCall.ListDir,
+      is AgentToolCall.SearchFiles,
+      is AgentToolCall.WebSearch,
       is AgentToolCall.QueryMarketSnapshot -> true
+      is AgentToolCall.Extension -> toolCall.riskLevel == ToolRiskLevel.READ_ONLY
       is AgentToolCall.GitSync -> toolCall.action == GitSyncAction.STATUS
       is AgentToolCall.WriteFile -> {
         val fileName = toolCall.path.substringAfterLast('/')
@@ -663,7 +894,7 @@ class AgentOrchestrator(
       )
     )
     pauseCheckpoint()
-    val result = toolExecutor.dispatchToolCall(projectId, toolCall)
+    val result = dispatchToolCallTimed(projectId, toolCall)
     attachToolResult(msgId, toolCall, result)
     return result
   }
@@ -689,7 +920,7 @@ class AgentOrchestrator(
       _loopState.value =
         AgentLoopState.ExecutingTool(approvedCall.toolName, approvedCall.schemaPayloadJson)
       pauseCheckpoint()
-      val result = toolExecutor.dispatchToolCall(projectId, approvedCall)
+      val result = dispatchToolCallTimed(projectId, approvedCall)
       attachToolResult(msgId, approvedCall, result)
       return result
     }
@@ -711,6 +942,15 @@ class AgentOrchestrator(
       AgentLoopState.AwaitingApproval(
         toolCall = initialToolCall,
         detail = "Review summary for ${initialToolCall.toolName}",
+        request =
+          ApprovalRequest(
+            id = "approval-${initialToolCall.id}",
+            toolCallId = initialToolCall.id,
+            toolName = initialToolCall.toolName,
+            riskLevel = initialToolCall.riskLevel,
+            target = initialToolCall.schemaPayloadJson,
+            summary = "Review summary for ${initialToolCall.toolName}",
+          ),
       )
 
     val decision =
@@ -737,7 +977,7 @@ class AgentOrchestrator(
         _loopState.value =
           AgentLoopState.ExecutingTool(approvedCall.toolName, approvedCall.schemaPayloadJson)
         pauseCheckpoint()
-        val result = toolExecutor.dispatchToolCall(projectId, approvedCall)
+        val result = dispatchToolCallTimed(projectId, approvedCall)
         attachToolResult(msgId, approvedCall, result)
         result
       }
@@ -758,7 +998,7 @@ class AgentOrchestrator(
         _loopState.value =
           AgentLoopState.ExecutingTool(editedCall.toolName, editedCall.schemaPayloadJson)
         pauseCheckpoint()
-        val result = toolExecutor.dispatchToolCall(projectId, editedCall)
+        val result = dispatchToolCallTimed(projectId, editedCall)
         attachToolResult(msgId, editedCall, result)
         result
       }
@@ -810,6 +1050,16 @@ class AgentOrchestrator(
         result
       }
     }
+  }
+
+  private suspend fun dispatchToolCallTimed(
+    projectId: String,
+    toolCall: AgentToolCall,
+  ): ToolExecutionResult {
+    val startedAtNanos = System.nanoTime()
+    val result = toolExecutor.dispatchToolCall(projectId, toolCall)
+    val elapsedMs = (System.nanoTime() - startedAtNanos) / 1_000_000L
+    return result.copy(durationMs = result.durationMs ?: elapsedMs)
   }
 
   private suspend fun selectTargetFilePath(projectId: String, prompt: String): String {
@@ -1062,6 +1312,16 @@ class AgentOrchestrator(
     return null to raw
   }
 
+  private fun removeLeadingOverlap(prefix: String, continuation: String): String {
+    val maxOverlap = minOf(prefix.length, continuation.length, 512)
+    for (overlap in maxOverlap downTo 1) {
+      if (prefix.regionMatches(prefix.length - overlap, continuation, 0, overlap)) {
+        return continuation.drop(overlap)
+      }
+    }
+    return continuation
+  }
+
   private fun estimateStats(
     conversation: List<AgentMessage>,
     replyBody: String,
@@ -1087,6 +1347,38 @@ class AgentOrchestrator(
       }
     }
   }
+
+  private fun updateExecutionPlanMessage(messageId: String, plan: ExecutionPlan) {
+    _messages.update { current ->
+      current.map { message ->
+        if (message.id == messageId) message.copy(executionPlan = plan) else message
+      }
+    }
+  }
+
+  private fun updatePlanStep(
+    plan: ExecutionPlan,
+    toolCallId: String,
+    status: ExecutionPlanStepStatus,
+    detail: String? = null,
+  ): ExecutionPlan =
+    plan.copy(
+      steps =
+        plan.steps.map { step ->
+          if (step.toolCallId == toolCallId) {
+            step.copy(status = status, detail = detail ?: step.detail)
+          } else {
+            step
+          }
+        },
+      updatedAtMs = System.currentTimeMillis(),
+    )
+
+  private fun isBlockedResult(result: ToolExecutionResult): Boolean =
+    runCatching {
+      JSONObject(result.jsonPayload).optString("status") in
+        setOf("blocked", "blocked_in_plan_mode", "rejected_by_operator")
+    }.getOrDefault(false)
 
   private fun attachToolResult(
     messageId: String,

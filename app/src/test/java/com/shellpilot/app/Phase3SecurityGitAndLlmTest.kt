@@ -115,7 +115,7 @@ class Phase3SecurityGitAndLlmTest {
   }
 
   @Test
-  fun `gitHubAuthManager reports Unavailable cleanly when google-services json is absent`() = runTest {
+  fun `gitHubAuthManager reports Unavailable when direct OAuth client ID is missing`() = runTest {
     val dispatcher = UnconfinedTestDispatcher(testScheduler)
     val app = ApplicationProvider.getApplicationContext<Application>()
     val vault = createIsolatedVault(app, "gh_unavail", dispatcher)
@@ -131,10 +131,9 @@ class Phase3SecurityGitAndLlmTest {
           apiBaseUrl = server.url("/").toString(),
           ioDispatcher = dispatcher,
         )
-      val authManager = GitHubAuthManager(app, vault, gitClient, dispatcher)
+      val authManager = GitHubAuthManager(vault, gitClient, dispatcher)
       authManager.refreshSession()
       assertTrue(authManager.authState.value is GitHubAuthState.Unavailable)
-      assertFalse(authManager.isFirebaseConfigured)
     } finally {
       server.shutdown()
     }

@@ -58,6 +58,15 @@ data class RecentChatSummary(
   val updatedAtMs: Long,
 )
 
+data class WorkspaceChatSummary(
+  val id: String,
+  val workspaceId: String,
+  val title: String,
+  val preview: String,
+  val messageCount: Int,
+  val updatedAtMs: Long,
+)
+
 enum class ExternalConnectorType(
   val displayName: String,
   val subtitle: String,
@@ -75,6 +84,12 @@ enum class ExternalConnectorType(
     subtitle = "Vercel Deployment & Project Access Token",
     keystoreAlias = "byok_vercel_token",
     defaultBaseUrl = "https://api.vercel.com",
+  ),
+  BRAVE_SEARCH(
+    displayName = "Brave Search",
+    subtitle = "Search API key; search queries are sent to Brave",
+    keystoreAlias = "byok_brave_search_api_key",
+    defaultBaseUrl = "https://api.search.brave.com/res/v1",
   ),
 }
 
@@ -98,13 +113,61 @@ enum class ThemeMode {
 sealed interface AgentLoopState {
   data object Idle : AgentLoopState
   data class Thinking(val step: Int, val detail: String) : AgentLoopState
-  data class AwaitingApproval(val toolCall: AgentToolCall, val detail: String) : AgentLoopState
-  data class ExecutingTool(val toolName: String, val target: String) : AgentLoopState
+  data class AwaitingApproval(
+    val toolCall: AgentToolCall,
+    val detail: String,
+    val request: ApprovalRequest =
+      ApprovalRequest(
+        id = toolCall.id,
+        toolCallId = toolCall.id,
+        toolName = toolCall.toolName,
+        riskLevel = toolCall.riskLevel,
+        target = toolCall.schemaPayloadJson,
+        summary = detail,
+      ),
+  ) : AgentLoopState
+  data class ExecutingTool(
+    val toolName: String,
+    val target: String,
+    val startedAtMs: Long = System.currentTimeMillis(),
+  ) : AgentLoopState
   data class Observing(val toolName: String, val summary: String) : AgentLoopState
   data class Completed(val summary: String, val stepsExecuted: Int) : AgentLoopState
   data class Error(val message: String) : AgentLoopState
   data class Aborted(val reason: String) : AgentLoopState
 }
+
+enum class ExecutionPlanStatus {
+  ACTIVE,
+  COMPLETED,
+  BLOCKED,
+  FAILED,
+  ABORTED,
+}
+
+enum class ExecutionPlanStepStatus {
+  PENDING,
+  RUNNING,
+  WAITING_FOR_APPROVAL,
+  COMPLETED,
+  FAILED,
+  BLOCKED,
+}
+
+data class ExecutionPlanStep(
+  val toolCallId: String,
+  val title: String,
+  val detail: String,
+  val status: ExecutionPlanStepStatus = ExecutionPlanStepStatus.PENDING,
+)
+
+data class ExecutionPlan(
+  val id: String,
+  val goal: String,
+  val steps: List<ExecutionPlanStep>,
+  val status: ExecutionPlanStatus = ExecutionPlanStatus.ACTIVE,
+  val updatedAtMs: Long = System.currentTimeMillis(),
+)
 
 data class ProjectContext(
   val id: String,
@@ -144,6 +207,7 @@ data class AgentMessage(
   val totalTokens: Int? = null,
   val contextPercent: Int? = null,
   val latencyMs: Long? = null,
+  val executionPlan: ExecutionPlan? = null,
 )
 
 data class FileNode(
@@ -159,6 +223,12 @@ data class WorkspaceFilePreview(
   val path: String,
   val content: String,
   val byteCount: Int,
+)
+
+data class WebSearchResult(
+  val title: String,
+  val url: String,
+  val description: String,
 )
 
 enum class TerminalStreamKind {
@@ -268,6 +338,11 @@ data class GitHubProfile(
 sealed interface GitHubAuthState {
   data object SignedOut : GitHubAuthState
   data object Authenticating : GitHubAuthState
+  data class AwaitingDeviceAuthorization(
+    val userCode: String,
+    val verificationUri: String,
+    val expiresInSeconds: Long,
+  ) : GitHubAuthState
   data class Connected(val profile: GitHubProfile) : GitHubAuthState
   data class Unavailable(val reason: String) : GitHubAuthState
   data class Error(val message: String) : GitHubAuthState

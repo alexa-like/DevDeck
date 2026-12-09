@@ -150,6 +150,7 @@ fun MainScreen(
   val scope = rememberCoroutineScope()
   val snackbarHostState = remember { SnackbarHostState() }
   var isPagesSwitcherOpen by remember { mutableStateOf(false) }
+  var allowWorkspaceCreationInSwitcher by remember { mutableStateOf(false) }
   var pageOrder by remember { mutableStateOf<List<SwitcherPageId>>(SwitcherPageId.entries.toList()) }
   var isCreateFileDialogOpen by remember { mutableStateOf(false) }
   var isCreateDirDialogOpen by remember { mutableStateOf(false) }
@@ -209,27 +210,18 @@ fun MainScreen(
     drawerState = drawerState,
     gesturesEnabled = !uiState.isSettingsOpen && !uiState.isThemesPickerOpen,
     drawerContent = {
-      val drawerFilterTabs =
-        remember(uiState.providerConfigs, uiState.sandboxProviders) {
-          (
-            uiState.providerConfigs.filter { it.isKeyConfigured }.map { it.displayName } +
-              uiState.sandboxProviders.map { it.displayName }
-          ).distinct()
-        }
       SidebarDrawerContent(
-        recentChats = uiState.recentChats,
+        projects = uiState.projects,
         activeProjectId = uiState.activeProject.id,
         accountProfile = uiState.accountProfile,
-        onSelectChat = { projectId ->
-          val target = uiState.projects.firstOrNull { it.id == projectId }
-          if (target != null) {
-            onEvent(MainUiEvent.SelectProject(target))
-            onEvent(MainUiEvent.SelectTab(WorkspaceTab.AGENT))
-          }
+        onSelectWorkspace = { project ->
+          onEvent(MainUiEvent.SelectProject(project))
+          onEvent(MainUiEvent.SelectTab(WorkspaceTab.AGENT))
           scope.launch { drawerState.close() }
         },
-        onStartNewChat = {
-          onEvent(MainUiEvent.StartNewChat)
+        onCreateWorkspace = {
+          allowWorkspaceCreationInSwitcher = true
+          onEvent(MainUiEvent.SetProjectSwitcherOpen(true))
           scope.launch { drawerState.close() }
         },
         onOpenSettings = {
@@ -246,10 +238,10 @@ fun MainScreen(
           isPagesSwitcherOpen = true
         },
         onOpenWorkspaceSwitcher = {
+          allowWorkspaceCreationInSwitcher = true
           scope.launch { drawerState.close() }
           onEvent(MainUiEvent.SetProjectSwitcherOpen(true))
         },
-        filterTabs = drawerFilterTabs,
       )
     },
     modifier = modifier.fillMaxSize(),
@@ -299,7 +291,10 @@ fun MainScreen(
               ShellTopBar(
                 uiState = uiState,
                 onOpenDrawer = { scope.launch { drawerState.open() } },
-                onOpenProjectSwitcher = { onEvent(MainUiEvent.SetProjectSwitcherOpen(true)) },
+                onOpenProjectSwitcher = {
+                  allowWorkspaceCreationInSwitcher = false
+                  onEvent(MainUiEvent.SetProjectSwitcherOpen(true))
+                },
                 onStartNewChat = { onEvent(MainUiEvent.StartNewChat) },
                 onOpenMarketSheet = { onEvent(MainUiEvent.SetMarketSheetOpen(true)) },
                 onOpenPendingApproval = openFirstPendingApproval,
@@ -345,10 +340,15 @@ fun MainScreen(
                         loopState = uiState.loopState,
                         isAgentRunning = uiState.isAgentRunning,
                         messages = uiState.messages,
+                        chats = uiState.chats,
+                        activeChatId = uiState.activeChatId,
+                        workspaceId = uiState.activeProject.id,
+                        onSelectChat = { onEvent(MainUiEvent.SelectChat(it)) },
                         pendingApprovalCount = uiState.pendingApprovalCount,
                         llmConfig = uiState.llmConfig,
                         providerConfigs = uiState.providerConfigs,
                         chatModelSelection = uiState.chatModelSelection,
+                        routingPreference = uiState.routingPreference,
                         isActiveLlmConfigured = uiState.isActiveLlmConfigured,
                         onSubmitPrompt = { prompt -> onEvent(MainUiEvent.SubmitAgentPrompt(prompt)) },
                         onAbortAgent = { onEvent(MainUiEvent.AbortAgent) },
@@ -362,6 +362,9 @@ fun MainScreen(
                         onInspectPendingHitl = openFirstPendingApproval,
                         onSelectChatModel = { selection ->
                           onEvent(MainUiEvent.SelectChatModel(selection))
+                        },
+                        onSelectRoutingPreference = { preference ->
+                          onEvent(MainUiEvent.SetRoutingPreference(preference))
                         },
                         sandboxProviders = uiState.sandboxProviders,
                         activeSandboxProviderId = uiState.activeSandboxProviderId,
@@ -617,7 +620,11 @@ fun MainScreen(
       },
       onRenameProject = { id, newName -> onEvent(MainUiEvent.RenameProject(id, newName)) },
       onDeleteProject = { id -> onEvent(MainUiEvent.DeleteProject(id)) },
-      onDismiss = { onEvent(MainUiEvent.SetProjectSwitcherOpen(false)) },
+      allowCreateProject = allowWorkspaceCreationInSwitcher,
+      onDismiss = {
+        allowWorkspaceCreationInSwitcher = false
+        onEvent(MainUiEvent.SetProjectSwitcherOpen(false))
+      },
     )
   }
 
@@ -831,16 +838,18 @@ private fun ShellTopBar(
               }
             }
 
-            IconButton(
-              onClick = onStartNewChat,
-              modifier =
-                Modifier.minimumInteractiveComponentSize().testTag("top_bar_new_chat_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Outlined.Add,
-                contentDescription = stringResource(R.string.action_new_chat),
-                tint = activeTheme.textPrimary,
-              )
+            if (uiState.activeTab == WorkspaceTab.AGENT) {
+              IconButton(
+                onClick = onStartNewChat,
+                modifier =
+                  Modifier.minimumInteractiveComponentSize().testTag("top_bar_new_chat_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Add,
+                  contentDescription = stringResource(R.string.action_new_chat),
+                  tint = activeTheme.textPrimary,
+                )
+              }
             }
           }
         }

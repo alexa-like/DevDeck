@@ -71,10 +71,11 @@ fun ProjectSwitcherSheet(
   onCreateProject: (name: String, branch: String, sandboxImage: String) -> Unit,
   onRenameProject: (projectId: String, newName: String) -> Unit,
   onDeleteProject: (projectId: String) -> Unit,
+  allowCreateProject: Boolean = true,
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  var showCreateForm by remember { mutableStateOf(false) }
+  var showCreateForm by remember(allowCreateProject) { mutableStateOf(false) }
   var newName by remember { mutableStateOf("") }
   var newBranch by remember { mutableStateOf("main") }
   var newImage by remember { mutableStateOf("node:22-alpine") }
@@ -107,20 +108,22 @@ fun ProjectSwitcherSheet(
           color = MaterialTheme.colorScheme.onSurface,
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
-          OutlinedButton(
-            onClick = { showCreateForm = !showCreateForm },
-            shape = MaterialTheme.shapes.extraSmall,
-            border = BorderStroke(1.dp, ShellTheme.colors.border),
-            modifier =
-              Modifier.heightIn(min = 48.dp).testTag("toggle_create_project_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.Add,
-              contentDescription = null,
-              modifier = Modifier.size(16.dp),
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("New", style = MaterialTheme.typography.labelSmall)
+          if (allowCreateProject) {
+            OutlinedButton(
+              onClick = { showCreateForm = !showCreateForm },
+              shape = MaterialTheme.shapes.extraSmall,
+              border = BorderStroke(1.dp, ShellTheme.colors.border),
+              modifier =
+                Modifier.heightIn(min = 48.dp).testTag("toggle_create_project_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Add,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text("New Workspace", style = MaterialTheme.typography.labelSmall)
+            }
           }
           Spacer(modifier = Modifier.width(4.dp))
           IconButton(onClick = onDismiss) {
@@ -137,7 +140,7 @@ fun ProjectSwitcherSheet(
         modifier = Modifier.fillMaxWidth().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        if (showCreateForm) {
+        if (allowCreateProject && showCreateForm) {
           Surface(
             shape = MaterialTheme.shapes.small,
             color = ShellTheme.colors.surfaceSubtle,

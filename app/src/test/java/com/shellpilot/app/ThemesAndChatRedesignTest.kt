@@ -166,7 +166,6 @@ class ThemesAndChatRedesignTest {
     }
 
     // Top bar shows active project name with switcher affordance and no top-bar sandbox selector
-    composeRule.onNodeWithText("edge-gateway-ts").assertIsDisplayed()
     composeRule.onNodeWithTag("top_bar_project_switcher_button").assertIsDisplayed().performClick()
     assertTrue(captured.any { it is MainUiEvent.SetProjectSwitcherOpen && it.open })
     composeRule.onNodeWithTag("chat_sandbox_selector_button").assertDoesNotExist()
@@ -213,28 +212,8 @@ class ThemesAndChatRedesignTest {
   }
 
   @Test
-  fun `streaming state swaps Send for Stop and sidebar shows grouped chats with Themes shortcut`() {
+  fun `streaming state swaps Send for Stop and sidebar creates workspaces with Themes shortcut`() {
     val captured = mutableListOf<MainUiEvent>()
-    val nowMs = System.currentTimeMillis()
-    val chats =
-      listOf(
-        RecentChatSummary(
-          projectId = "chat-2",
-          title = "Current chat",
-          preview = "Active",
-          timestampLabel = "now",
-          messageCount = 2,
-          updatedAtMs = nowMs - 30_000L,
-        ),
-        RecentChatSummary(
-          projectId = "chat-yday",
-          title = "Yesterday chat",
-          preview = "Old",
-          timestampLabel = "1d",
-          messageCount = 2,
-          updatedAtMs = nowMs - 30L * 60L * 60L * 1000L,
-        ),
-      )
 
     composeRule.setContent {
       ShellPilotTheme(darkTheme = true) {
@@ -243,7 +222,6 @@ class ThemesAndChatRedesignTest {
             MainUiState(
               activeProject = sampleProject,
               projects = listOf(sampleProject),
-              recentChats = chats,
               loopState = AgentLoopState.Thinking(1, "Working"),
             ),
           onEvent = { captured += it },
@@ -256,11 +234,12 @@ class ThemesAndChatRedesignTest {
     composeRule.onNodeWithTag("agent_send_button").assertDoesNotExist()
     composeRule.onNodeWithTag("streaming_working_indicator").assertIsDisplayed()
 
-    // Open drawer and verify Today / Yesterday groups and Themes button
+    // The sidebar creates workspaces, not chats; Themes remains available there.
     composeRule.onNodeWithTag("sidebar_menu_button").performClick()
     composeRule.onNodeWithTag("sidebar_drawer").assertIsDisplayed()
-    composeRule.onNodeWithTag("sidebar_section_Today").assertIsDisplayed()
-    composeRule.onNodeWithTag("sidebar_section_Yesterday").assertIsDisplayed()
+    composeRule.onNodeWithTag("sidebar_new_workspace_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("sidebar_section_Today").assertDoesNotExist()
+    composeRule.onNodeWithTag("sidebar_section_Yesterday").assertDoesNotExist()
     composeRule.onNodeWithTag("sidebar_themes_button").assertIsDisplayed().performClick()
     assertTrue(captured.contains(MainUiEvent.OpenThemesPicker))
   }

@@ -31,8 +31,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,6 +67,7 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -83,9 +84,11 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -116,13 +119,16 @@ import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.ChatBubbleStyle
 import com.shellpilot.app.domain.model.ChatModelSelection
+import com.shellpilot.app.domain.model.ExecutionPlan
+import com.shellpilot.app.domain.model.ExecutionPlanStepStatus
 import com.shellpilot.app.domain.model.LivePreviewState
 import com.shellpilot.app.domain.model.LivePreviewStatus
 import com.shellpilot.app.domain.model.LlmConfig
+import com.shellpilot.app.domain.model.RoutingPreference
 import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.domain.model.SavedSandboxProviderConfig
 import com.shellpilot.app.domain.model.ToolExecutionResult
-import com.shellpilot.app.domain.model.ToolRiskLevel
+import com.shellpilot.app.domain.model.WorkspaceChatSummary
 import com.shellpilot.app.ui.theme.AppThemeSpec
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
@@ -130,16 +136,23 @@ import com.shellpilot.app.ui.theme.ThemeBackdrop
 import com.shellpilot.app.ui.syntax.CodeLanguage
 import com.shellpilot.app.ui.syntax.SyntaxHighlighter
 import kotlin.math.sin
+import kotlinx.coroutines.delay
+import java.util.Locale
 
 @Composable
 fun AgentWorkspacePane(
   loopState: AgentLoopState,
   isAgentRunning: Boolean,
   messages: List<AgentMessage>,
+  chats: List<WorkspaceChatSummary> = emptyList(),
+  activeChatId: String? = null,
+  workspaceId: String = "",
+  onSelectChat: (String) -> Unit = {},
   pendingApprovalCount: Int,
   llmConfig: LlmConfig,
   providerConfigs: List<SavedProviderConfig> = emptyList(),
   chatModelSelection: ChatModelSelection = ChatModelSelection.GlobalAuto,
+  routingPreference: RoutingPreference = RoutingPreference.BALANCED,
   isActiveLlmConfigured: Boolean,
   onSubmitPrompt: (String) -> Unit,
   onAbortAgent: () -> Unit,
@@ -148,6 +161,7 @@ fun AgentWorkspacePane(
   onInspectToolCall: (AgentToolCall) -> Unit,
   onInspectPendingHitl: () -> Unit = {},
   onSelectChatModel: (ChatModelSelection) -> Unit = {},
+  onSelectRoutingPreference: (RoutingPreference) -> Unit = {},
   sandboxProviders: List<SavedSandboxProviderConfig> = emptyList(),
   activeSandboxProviderId: String = "docker_local",
   onSelectSandboxProvider: (String) -> Unit = {},
@@ -177,7 +191,7 @@ fun AgentWorkspacePane(
   userName: String = "Alex",
   modifier: Modifier = Modifier,
 ) {
-  val listState = rememberLazyListState()
+  val listState = remember(workspaceId, activeChatId) { LazyListState() }
   val activeTheme = ShellTheme.appTheme
   val isDark = activeTheme.mode == "dark"
   val context = LocalContext.current
@@ -186,6 +200,23 @@ fun AgentWorkspacePane(
       messages.filterNot { it.id.startsWith("welcome-") || it.id.startsWith("ready-") }
     }
   val isEmptyChat = visibleMessages.isEmpty() && !isAgentRunning
+  var currentTimeMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+  var wasNearBottom by remember(workspaceId, activeChatId) { mutableStateOf(true) }
+  val newestMessageId = visibleMessages.lastOrNull()?.id
+  val lastBodyLength = visibleMessages.lastOrNull()?.body?.length ?: 0
+
+  LaunchedEffect(listState) {
+    snapshotFlow { listState.firstVisibleItemIndex <= 1 }
+      .collect { nearBottom -> wasNearBottom = nearBottom }
+  }
+  LaunchedEffect(loopState) {
+    if (loopState is AgentLoopState.ExecutingTool) {
+      while (true) {
+        currentTimeMs = System.currentTimeMillis()
+        delay(250)
+      }
+    }
+  }
 
   LaunchedEffect(pendingExternalPreviewUrl) {
     val targetUrl = pendingExternalPreviewUrl
@@ -195,23 +226,15 @@ fun AgentWorkspacePane(
     }
   }
 
-  // 60fps Scroll Optimization:
-  // Animate scroll only when a NEW message is appended to avoid layout thrashing during 50ms streaming token updates.
-  // During streaming, snap to bottom only if already near bottom without interrupting user reading history.
-  LaunchedEffect(visibleMessages.size) {
-    if (visibleMessages.isNotEmpty()) {
-      listState.animateScrollToItem(visibleMessages.lastIndex)
+  LaunchedEffect(newestMessageId) {
+    if (newestMessageId != null && wasNearBottom) {
+      listState.animateScrollToItem(0)
     }
   }
 
-  val lastBodyLength = visibleMessages.lastOrNull()?.body?.length ?: 0
   LaunchedEffect(lastBodyLength) {
-    if (visibleMessages.isNotEmpty() && !listState.isScrollInProgress) {
-      val isNearBottom =
-        listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 >= visibleMessages.lastIndex - 1
-      if (isNearBottom) {
-        listState.scrollToItem(visibleMessages.lastIndex)
-      }
+    if (visibleMessages.isNotEmpty() && wasNearBottom) {
+      listState.scrollToItem(0)
     }
   }
 
@@ -223,6 +246,15 @@ fun AgentWorkspacePane(
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
+
+    if (chats.isNotEmpty()) {
+      ChatSwitcherRow(
+        chats = chats,
+        activeChatId = activeChatId,
+        onSelectChat = onSelectChat,
+        theme = activeTheme,
+      )
+    }
 
     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
       if (isEmptyChat && !livePreviewState.isTriggerVisible) {
@@ -237,26 +269,35 @@ fun AgentWorkspacePane(
       } else {
         LazyColumn(
           state = listState,
+          reverseLayout = true,
           modifier = Modifier.fillMaxSize().testTag("agent_message_list"),
-          contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 76.dp),
+          contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 76.dp, bottom = 10.dp),
           verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          item(key = "chat_timestamp_divider", contentType = { "timestamp_divider" }) {
-            ChatTimestampDivider(
-              label = "Today · Session active",
-              theme = activeTheme,
-            )
-          }
           items(
-            items = visibleMessages,
+            items = visibleMessages.asReversed(),
             key = { it.id },
-            contentType = { "message" },
+            contentType = {
+              when {
+                !it.isAgent -> "user_message"
+                it.toolCalls.isNotEmpty() || it.toolResults.isNotEmpty() -> "tool_progress"
+                else -> "assistant_message"
+              }
+            },
           ) { message ->
             AgentMessageBlock(
               message = message,
               theme = activeTheme,
+              loopState = loopState,
+              currentTimeMs = currentTimeMs,
               onInspectToolCall = onInspectToolCall,
               onRegenerateReply = { onRegenerateReply(message.id) },
+            )
+          }
+          item(key = "chat_timestamp_divider", contentType = { "timestamp_divider" }) {
+            ChatTimestampDivider(
+              label = "Today · Session active",
+              theme = activeTheme,
             )
           }
           if (isAgentRunning && visibleMessages.none { it.timestamp == "STREAMING" }) {
@@ -307,6 +348,8 @@ fun AgentWorkspacePane(
       providerConfigs = providerConfigs,
       chatModelSelection = chatModelSelection,
       onSelectChatModel = onSelectChatModel,
+      routingPreference = routingPreference,
+      onSelectRoutingPreference = onSelectRoutingPreference,
       agentMode = agentMode,
       agentEffort = agentEffort,
       onSelectAgentEffort = onSelectAgentEffort,
@@ -328,6 +371,51 @@ fun AgentWorkspacePane(
       onOpenFilesWorkspace = onOpenFilesWorkspace,
       onSubmitPrompt = onSubmitPrompt,
     )
+    }
+  }
+}
+
+@Composable
+private fun ChatSwitcherRow(
+  chats: List<WorkspaceChatSummary>,
+  activeChatId: String?,
+  onSelectChat: (String) -> Unit,
+  theme: AppThemeSpec,
+) {
+  Row(
+    modifier =
+      Modifier.fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = 14.dp, vertical = 7.dp)
+        .testTag("agent_chat_switcher"),
+    horizontalArrangement = Arrangement.spacedBy(7.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    chats.forEach { chat ->
+      val selected = chat.id == activeChatId
+      Surface(
+        onClick = { onSelectChat(chat.id) },
+        shape = CircleShape,
+        color = if (selected) theme.accent.copy(alpha = 0.16f) else Color.Transparent,
+        border =
+          BorderStroke(
+            1.dp,
+            if (selected) theme.accent.copy(alpha = 0.5f) else theme.border,
+          ),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier.testTag("agent_chat_tab_${chat.id}"),
+      ) {
+        Text(
+          text = chat.title,
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+          color = if (selected) theme.accent else theme.textSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.widthIn(max = 180.dp).padding(horizontal = 11.dp, vertical = 7.dp),
+        )
+      }
     }
   }
 }
@@ -597,6 +685,8 @@ private fun AgentComposerBar(
   providerConfigs: List<SavedProviderConfig>,
   chatModelSelection: ChatModelSelection,
   onSelectChatModel: (ChatModelSelection) -> Unit,
+  routingPreference: RoutingPreference,
+  onSelectRoutingPreference: (RoutingPreference) -> Unit,
   agentMode: AgentMode,
   agentEffort: AgentEffort,
   onSelectAgentEffort: (AgentEffort) -> Unit,
@@ -760,6 +850,8 @@ private fun AgentComposerBar(
               providerConfigs = providerConfigs,
               currentSelection = chatModelSelection,
               onSelectModel = onSelectChatModel,
+              routingPreference = routingPreference,
+              onSelectRoutingPreference = onSelectRoutingPreference,
               agentEffort = agentEffort,
               onSelectAgentEffort = onSelectAgentEffort,
               theme = activeTheme,
@@ -962,12 +1054,15 @@ private fun ChatInputModelSelector(
   providerConfigs: List<SavedProviderConfig>,
   currentSelection: ChatModelSelection,
   onSelectModel: (ChatModelSelection) -> Unit,
+  routingPreference: RoutingPreference,
+  onSelectRoutingPreference: (RoutingPreference) -> Unit,
   agentEffort: AgentEffort = AgentEffort.MEDIUM,
   onSelectAgentEffort: (AgentEffort) -> Unit = {},
   theme: AppThemeSpec = ShellTheme.appTheme,
 ) {
   var expanded by remember { mutableStateOf(false) }
   var showEffortSubmenu by remember { mutableStateOf(false) }
+  var showRoutingSubmenu by remember { mutableStateOf(false) }
   val groupedProviders =
     remember(providerConfigs) {
       providerConfigs
@@ -991,6 +1086,7 @@ private fun ChatInputModelSelector(
           .testTag("chat_model_selector_button")
           .clickable {
             showEffortSubmenu = false
+            showRoutingSubmenu = false
             expanded = true
           },
     ) {
@@ -1014,7 +1110,7 @@ private fun ChatInputModelSelector(
         )
         Icon(
           imageVector = Icons.Outlined.KeyboardArrowDown,
-          contentDescription = "Select chat model and thinking effort",
+          contentDescription = "Select model, routing priority, and thinking effort",
           tint = MaterialTheme.colorScheme.onSurface,
           modifier = Modifier.size(16.dp),
         )
@@ -1025,17 +1121,21 @@ private fun ChatInputModelSelector(
       expanded = expanded,
       onDismissRequest = {
         showEffortSubmenu = false
+        showRoutingSubmenu = false
         expanded = false
       },
       modifier = Modifier.widthIn(min = 250.dp).testTag("chat_model_dropdown"),
     ) {
-      if (showEffortSubmenu) {
+      if (showEffortSubmenu || showRoutingSubmenu) {
         Row(
           modifier =
             Modifier.fillMaxWidth()
-              .clickable { showEffortSubmenu = false }
+              .clickable {
+                showEffortSubmenu = false
+                showRoutingSubmenu = false
+              }
               .padding(horizontal = 12.dp, vertical = 8.dp)
-              .testTag("effort_submenu_back"),
+              .testTag(if (showEffortSubmenu) "effort_submenu_back" else "routing_submenu_back"),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -1046,41 +1146,80 @@ private fun ChatInputModelSelector(
             modifier = Modifier.size(18.dp),
           )
           Text(
-            text = "Thinking effort",
+            text = if (showEffortSubmenu) "Thinking effort" else "Routing priority",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             color = theme.textPrimary,
           )
         }
         HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-        AgentEffort.entries.forEach { effort ->
-          val isEffortSelected = effort == agentEffort
-          DropdownMenuItem(
-            text = {
-              Text(
-                text = effort.label,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (isEffortSelected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (isEffortSelected) theme.accent else MaterialTheme.colorScheme.onSurface,
-              )
-            },
-            trailingIcon = {
-              if (isEffortSelected) {
-                Icon(
-                  imageVector = Icons.Outlined.Check,
-                  contentDescription = "Selected",
-                  tint = theme.accent,
-                  modifier = Modifier.size(18.dp),
+        if (showEffortSubmenu) {
+          AgentEffort.entries.forEach { effort ->
+            val isEffortSelected = effort == agentEffort
+            DropdownMenuItem(
+              text = {
+                Text(
+                  text = effort.label,
+                  style = MaterialTheme.typography.bodyMedium,
+                  fontWeight = if (isEffortSelected) FontWeight.SemiBold else FontWeight.Normal,
+                  color = if (isEffortSelected) theme.accent else MaterialTheme.colorScheme.onSurface,
                 )
-              }
-            },
-            onClick = {
-              onSelectAgentEffort(effort)
-              showEffortSubmenu = false
-              expanded = false
-            },
-            modifier = Modifier.testTag("effort_option_${effort.name.lowercase()}"),
-          )
+              },
+              trailingIcon = {
+                if (isEffortSelected) {
+                  Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = "Selected",
+                    tint = theme.accent,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              },
+              onClick = {
+                onSelectAgentEffort(effort)
+                showEffortSubmenu = false
+                expanded = false
+              },
+              modifier = Modifier.testTag("effort_option_${effort.name.lowercase()}"),
+            )
+          }
+        } else {
+          RoutingPreference.entries.forEach { preference ->
+            val isSelected = preference == routingPreference
+            DropdownMenuItem(
+              text = {
+                Column {
+                  Text(
+                    text = preference.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isSelected) theme.accent else MaterialTheme.colorScheme.onSurface,
+                  )
+                  Text(
+                    text = preference.description,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ShellTheme.colors.secondaryText,
+                  )
+                }
+              },
+              trailingIcon = {
+                if (isSelected) {
+                  Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = "Selected",
+                    tint = theme.accent,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              },
+              onClick = {
+                onSelectRoutingPreference(preference)
+                showRoutingSubmenu = false
+                expanded = false
+              },
+              modifier = Modifier.testTag("routing_preference_${preference.name.lowercase()}"),
+            )
+          }
         }
       } else {
         var renderedEffortTrigger = false
@@ -1268,6 +1407,26 @@ private fun ChatInputModelSelector(
             onClick = { showEffortSubmenu = true },
           )
         }
+
+        HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
+        DropdownMenuItem(
+          text = {
+            Column {
+              Text(
+                text = "Routing priority",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = routingPreference.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = ShellTheme.colors.secondaryText,
+              )
+            }
+          },
+          onClick = { showRoutingSubmenu = true },
+          modifier = Modifier.testTag("routing_preference_trigger"),
+        )
       }
     }
   }
@@ -1863,6 +2022,8 @@ private fun CodeBlockCard(
 private fun AgentMessageBlock(
   message: AgentMessage,
   theme: AppThemeSpec,
+  loopState: AgentLoopState,
+  currentTimeMs: Long,
   onInspectToolCall: (AgentToolCall) -> Unit,
   onRegenerateReply: () -> Unit,
 ) {
@@ -1957,7 +2118,10 @@ private fun AgentMessageBlock(
       }
     }
 
-    if (message.body.isNotBlank()) {
+    val isToolStatusOnly =
+      message.toolCalls.isNotEmpty() &&
+        message.timestamp in setOf("TOOL", "HITL", "AUTO", "PLAN")
+    if (message.body.isNotBlank() && !isToolStatusOnly) {
       val segments = remember(message.body) { parseMessageSegments(message.body) }
       Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1986,6 +2150,30 @@ private fun AgentMessageBlock(
       }
     }
 
+    if (message.timestamp == "PARTIAL" || message.timestamp == "PARTIAL_TOOL") {
+      Text(
+        text =
+          if (message.timestamp == "PARTIAL_TOOL") {
+            "Tool request stopped before completion; no action was executed."
+          } else {
+            "Connection interrupted; partial response retained."
+          },
+        style = MaterialTheme.typography.labelSmall,
+        color = theme.textMuted,
+        modifier = Modifier.testTag("partial_stream_status_${message.id}"),
+      )
+    }
+
+    message.executionPlan?.let { plan ->
+      ExecutionPlanProgress(
+        plan = plan,
+        messageId = message.id,
+        theme = theme,
+        loopState = loopState,
+        currentTimeMs = currentTimeMs,
+      )
+    }
+
     if (isStreaming) {
       Text(
         text = "Working...",
@@ -1996,21 +2184,53 @@ private fun AgentMessageBlock(
     }
 
     if (message.toolCalls.isNotEmpty()) {
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      val resultByCallId = message.toolResults.associateBy { it.toolCallId }
+      Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.testTag("tool_progress_stream_${message.id}"),
+      ) {
         message.toolCalls.forEach { call ->
-          ToolCallSchemaRow(
-            toolCall = call,
-            onClick = { onInspectToolCall(call) },
+          val result = resultByCallId[call.id]
+          val executingTool = loopState as? AgentLoopState.ExecutingTool
+          val isActive =
+            result == null &&
+              executingTool != null &&
+              executingTool.toolName == call.toolName &&
+              executingTool.target == call.schemaPayloadJson
+          val isPending =
+            call.requiresHitlApproval && call.approvalStatus == ApprovalStatus.PENDING_APPROVAL
+          ToolProgressRow(
+            label = progressLabel(call),
+            status =
+              when {
+                result?.success == true -> ProgressStatus.SUCCESS
+                result != null -> ProgressStatus.FAILURE
+                isPending -> ProgressStatus.WAITING
+                call.approvalStatus == ApprovalStatus.REJECTED -> ProgressStatus.FAILURE
+                isActive -> ProgressStatus.RUNNING
+                else -> ProgressStatus.WAITING
+              },
+            durationMs =
+              result?.durationMs
+                ?: executingTool?.takeIf { isActive }?.let {
+                  (currentTimeMs - it.startedAtMs).coerceAtLeast(0L)
+                },
+            theme = theme,
+            onClick = if (isPending) ({ onInspectToolCall(call) }) else null,
+            testTag = "tool_progress_call_${call.id}",
           )
         }
-      }
-    }
-
-    if (message.toolResults.isNotEmpty()) {
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        message.toolResults.forEach { result ->
-          ToolResultObservationRow(result = result)
-        }
+        message.toolResults
+          .filterNot { result -> message.toolCalls.any { it.id == result.toolCallId } }
+          .forEach { result ->
+            ToolProgressRow(
+              label = "${result.toolName}: ${result.summary}",
+              status = if (result.success) ProgressStatus.SUCCESS else ProgressStatus.FAILURE,
+              durationMs = result.durationMs,
+              theme = theme,
+              testTag = "tool_progress_result_${result.toolCallId}",
+            )
+          }
       }
     }
 
@@ -2082,260 +2302,153 @@ private fun AgentMessageBlock(
   }
 }
 
+private enum class ProgressStatus {
+  RUNNING,
+  SUCCESS,
+  FAILURE,
+  WAITING,
+}
+
 @Composable
-private fun ToolResultObservationRow(result: ToolExecutionResult) {
-  var expanded by remember(result.toolCallId) { mutableStateOf(false) }
-
-  Surface(
-    shape = RoundedCornerShape(10.dp),
-    color = MaterialTheme.colorScheme.surface,
-    border =
-      BorderStroke(
-        1.dp,
-        if (result.success) ShellTheme.colors.border else ShellTheme.colors.dangerAccent,
-      ),
-    tonalElevation = 0.dp,
-    shadowElevation = 0.dp,
-    modifier =
-      Modifier.fillMaxWidth()
-        .testTag("tool_result_card_${result.toolCallId}")
-        .clickable { expanded = !expanded },
+private fun ExecutionPlanProgress(
+  plan: ExecutionPlan,
+  messageId: String,
+  theme: AppThemeSpec,
+  loopState: AgentLoopState,
+  currentTimeMs: Long,
+) {
+  Column(
+    modifier = Modifier.fillMaxWidth().testTag("execution_plan_progress_$messageId"),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
-    Column(
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Icon(
-          imageVector = if (result.success) Icons.Outlined.CheckCircle else Icons.Outlined.Close,
-          contentDescription = null,
-          tint =
-            if (result.success) ShellTheme.colors.diffAddedText else ShellTheme.colors.dangerAccent,
-          modifier = Modifier.size(15.dp),
-        )
-        Text(
-          text = result.toolName,
-          style = ShellCodeTextStyles.toolBadge,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-          text = result.summary,
-          style = MaterialTheme.typography.bodySmall,
-          color = ShellTheme.colors.secondaryText,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f),
-        )
-        Icon(
-          imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-          contentDescription = if (expanded) "Collapse output" else "Expand output",
-          tint = ShellTheme.colors.secondaryText,
-          modifier = Modifier.size(16.dp),
-        )
-      }
-
-      AnimatedVisibility(visible = expanded) {
-        SelectionContainer {
-          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-            Text(
-              text = result.summary,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-            if (result.jsonPayload.isNotBlank()) {
-              Text(
-                text = result.jsonPayload,
-                style = ShellCodeTextStyles.codeSnippet,
-                color = ShellTheme.colors.secondaryText,
-                modifier = Modifier.testTag("tool_result_payload_${result.toolCallId}"),
-              )
-            }
-          }
-        }
-      }
+    if (plan.goal.isNotBlank()) {
+      ToolProgressRow(
+        label = "Plan: ${plan.goal}",
+        status =
+          when {
+            plan.steps.any { it.status == ExecutionPlanStepStatus.RUNNING } -> ProgressStatus.RUNNING
+            plan.steps.any { it.status == ExecutionPlanStepStatus.FAILED } -> ProgressStatus.FAILURE
+            plan.steps.all { it.status == ExecutionPlanStepStatus.COMPLETED } -> ProgressStatus.SUCCESS
+            else -> ProgressStatus.WAITING
+          },
+        durationMs =
+          (loopState as? AgentLoopState.ExecutingTool)
+            ?.let { (currentTimeMs - it.startedAtMs).coerceAtLeast(0L) },
+        theme = theme,
+        testTag = "execution_plan_goal_$messageId",
+      )
+    }
+    plan.steps.forEachIndexed { index, step ->
+      ToolProgressRow(
+        label = step.title.ifBlank { step.detail },
+        status =
+          when (step.status) {
+            ExecutionPlanStepStatus.RUNNING -> ProgressStatus.RUNNING
+            ExecutionPlanStepStatus.COMPLETED -> ProgressStatus.SUCCESS
+            ExecutionPlanStepStatus.FAILED,
+            ExecutionPlanStepStatus.BLOCKED -> ProgressStatus.FAILURE
+            ExecutionPlanStepStatus.WAITING_FOR_APPROVAL,
+            ExecutionPlanStepStatus.PENDING -> ProgressStatus.WAITING
+          },
+        durationMs =
+          if (step.status == ExecutionPlanStepStatus.RUNNING) {
+            (loopState as? AgentLoopState.ExecutingTool)
+              ?.let { (currentTimeMs - it.startedAtMs).coerceAtLeast(0L) }
+          } else {
+            null
+          },
+        theme = theme,
+        testTag = "execution_plan_step_${messageId}_$index",
+      )
     }
   }
 }
 
-private fun formatToolTargetSummary(toolCall: AgentToolCall): String =
+@Composable
+private fun ToolProgressRow(
+  label: String,
+  status: ProgressStatus,
+  durationMs: Long?,
+  theme: AppThemeSpec,
+  onClick: (() -> Unit)? = null,
+  testTag: String,
+) {
+  val statusColor =
+    when (status) {
+      ProgressStatus.RUNNING -> theme.accent
+      ProgressStatus.SUCCESS -> ShellTheme.colors.diffAddedText
+      ProgressStatus.FAILURE -> theme.danger
+      ProgressStatus.WAITING -> theme.textMuted
+    }
+  Row(
+    modifier =
+      Modifier.fillMaxWidth()
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+        .padding(vertical = 2.dp)
+        .testTag(testTag),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    when (status) {
+      ProgressStatus.RUNNING ->
+        CircularProgressIndicator(
+          modifier = Modifier.size(13.dp),
+          color = statusColor,
+          strokeWidth = 1.5.dp,
+        )
+      ProgressStatus.SUCCESS ->
+        Icon(
+          imageVector = Icons.Outlined.Check,
+          contentDescription = "Completed",
+          tint = statusColor,
+          modifier = Modifier.size(14.dp),
+        )
+      ProgressStatus.FAILURE ->
+        Icon(
+          imageVector = Icons.Outlined.Close,
+          contentDescription = "Failed",
+          tint = statusColor,
+          modifier = Modifier.size(14.dp),
+        )
+      ProgressStatus.WAITING ->
+        Box(
+          modifier = Modifier.size(7.dp).background(statusColor, CircleShape),
+        )
+    }
+    Text(
+      text = label,
+      style = ShellCodeTextStyles.codeSnippet,
+      color = theme.textSecondary,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.weight(1f),
+    )
+    if (durationMs != null) {
+      Text(
+        text = String.format(Locale.US, "%.1fs", durationMs / 1000.0),
+        style = ShellCodeTextStyles.toolBadge,
+        color = theme.textMuted,
+        maxLines = 1,
+      )
+    }
+  }
+}
+
+private fun progressLabel(toolCall: AgentToolCall): String =
   when (toolCall) {
-    is AgentToolCall.ReadFile -> toolCall.path
-    is AgentToolCall.WriteFile -> "${toolCall.path} (${toolCall.proposedContent.lines().size} lines)"
-    is AgentToolCall.DeleteFile -> toolCall.path
-    is AgentToolCall.CreateDir -> toolCall.path
-    is AgentToolCall.ListDir -> toolCall.path
-    is AgentToolCall.QueryMarketSnapshot -> toolCall.symbols.joinToString(", ")
-    is AgentToolCall.RunCommand -> toolCall.command
+    is AgentToolCall.ReadFile -> "Reading ${toolCall.path}"
+    is AgentToolCall.WriteFile -> "Editing ${toolCall.path}"
+    is AgentToolCall.DeleteFile -> "Deleting ${toolCall.path}"
+    is AgentToolCall.CreateDir -> "Creating ${toolCall.path}"
+    is AgentToolCall.ListDir -> "Listing ${toolCall.path}"
+    is AgentToolCall.SearchFiles -> "Searching files for ${toolCall.query}"
+    is AgentToolCall.WebSearch -> "Searching the web for ${toolCall.query}"
+    is AgentToolCall.Extension -> "Running ${toolCall.toolName}"
+    is AgentToolCall.QueryMarketSnapshot -> "Reading market data: ${toolCall.symbols.joinToString(", ")}"
+    is AgentToolCall.RunCommand -> "Executing ${toolCall.command}"
     is AgentToolCall.GitSync ->
       listOfNotNull(
-        toolCall.action.name.lowercase(),
+        "Git ${toolCall.action.name.lowercase()}",
         toolCall.repoFullName.takeIf { it.isNotBlank() },
       ).joinToString(" · ")
   }
-
-@Composable
-private fun ToolCallSchemaRow(
-  toolCall: AgentToolCall,
-  onClick: () -> Unit,
-) {
-  var expanded by remember(toolCall.id) { mutableStateOf(false) }
-  val isPending =
-    toolCall.requiresHitlApproval && toolCall.approvalStatus == ApprovalStatus.PENDING_APPROVAL
-  val borderColor =
-    if (isPending && toolCall.riskLevel == ToolRiskLevel.DESTRUCTIVE) {
-      ShellTheme.colors.dangerAccent
-    } else if (isPending) {
-      MaterialTheme.colorScheme.onSurface
-    } else {
-      ShellTheme.colors.border
-    }
-
-  Surface(
-    shape = RoundedCornerShape(10.dp),
-    color = ShellTheme.colors.surfaceSubtle,
-    border = BorderStroke(1.dp, borderColor),
-    tonalElevation = 0.dp,
-    shadowElevation = 0.dp,
-    modifier =
-      Modifier.fillMaxWidth()
-        .testTag("tool_call_card_${toolCall.id}")
-        .clickable {
-          if (isPending) {
-            onClick()
-          } else {
-            expanded = !expanded
-          }
-        },
-  ) {
-    Column(
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Icon(
-          imageVector =
-            when (toolCall.approvalStatus) {
-              ApprovalStatus.APPROVED,
-              ApprovalStatus.AUTO_PERMITTED -> Icons.Outlined.CheckCircle
-              ApprovalStatus.REJECTED -> Icons.Outlined.Close
-              ApprovalStatus.PENDING_APPROVAL -> Icons.Outlined.Terminal
-            },
-          contentDescription = null,
-          tint =
-            if (isPending && toolCall.riskLevel == ToolRiskLevel.DESTRUCTIVE) {
-              ShellTheme.colors.dangerAccent
-            } else {
-              MaterialTheme.colorScheme.onSurface
-            },
-          modifier = Modifier.size(15.dp),
-        )
-        Text(
-          text = toolCall.toolName,
-          style = ShellCodeTextStyles.toolBadge,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-          text = formatToolTargetSummary(toolCall),
-          style = MaterialTheme.typography.bodySmall,
-          color = ShellTheme.colors.secondaryText,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f),
-        )
-        ApprovalPill(
-          status = toolCall.approvalStatus,
-          isDestructive = toolCall.riskLevel == ToolRiskLevel.DESTRUCTIVE,
-        )
-        if (!isPending) {
-          Icon(
-            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-            contentDescription = if (expanded) "Collapse details" else "Expand details",
-            tint = ShellTheme.colors.secondaryText,
-            modifier = Modifier.size(16.dp),
-          )
-        }
-      }
-
-      if (isPending) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Outlined.PlayArrow,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(14.dp),
-          )
-          Text(
-            text = "Tap to review diff & accept or decline",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-        }
-      }
-
-      AnimatedVisibility(visible = expanded) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-          Text(
-            text = toolCall.schemaPayloadJson,
-            style = ShellCodeTextStyles.codeSnippet,
-            color = ShellTheme.colors.secondaryText,
-            modifier = Modifier.testTag("tool_call_details_${toolCall.id}"),
-          )
-          if (toolCall.requiresHitlApproval) {
-            Text(
-              text = "Open full review sheet",
-              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-              color = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.clickable(onClick = onClick).padding(vertical = 2.dp),
-            )
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun ApprovalPill(
-  status: ApprovalStatus,
-  isDestructive: Boolean,
-) {
-  val label =
-    when (status) {
-      ApprovalStatus.AUTO_PERMITTED -> "SAFE · AUTO"
-      ApprovalStatus.PENDING_APPROVAL -> "HITL REVIEW"
-      ApprovalStatus.APPROVED -> "APPROVED"
-      ApprovalStatus.REJECTED -> "REJECTED"
-    }
-  val textColor =
-    when {
-      status == ApprovalStatus.PENDING_APPROVAL && isDestructive -> ShellTheme.colors.dangerAccent
-      status == ApprovalStatus.REJECTED -> ShellTheme.colors.dangerAccent
-      status == ApprovalStatus.APPROVED -> ShellTheme.colors.diffAddedText
-      status == ApprovalStatus.PENDING_APPROVAL -> MaterialTheme.colorScheme.onSurface
-      else -> ShellTheme.colors.secondaryText
-    }
-  Box(
-    modifier =
-      Modifier.background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.extraSmall)
-        .padding(horizontal = 6.dp, vertical = 2.dp),
-  ) {
-    Text(
-      text = label,
-      style = ShellCodeTextStyles.toolBadge,
-      color = textColor,
-    )
-  }
-}

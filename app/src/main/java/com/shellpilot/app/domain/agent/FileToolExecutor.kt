@@ -8,8 +8,11 @@ import com.shellpilot.app.domain.repository.GitSyncPort
 import com.shellpilot.app.domain.repository.MarketStreamSource
 import com.shellpilot.app.domain.repository.SandboxTransport
 import com.shellpilot.app.domain.repository.ToolExecutor
+import com.shellpilot.app.domain.repository.WebSearchPort
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
 import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal object JsonUtils {
   fun escape(value: String): String =
@@ -41,6 +44,8 @@ class FileToolExecutor(
   private val sandboxTransport: SandboxTransport? = null,
   private val marketStreamSource: MarketStreamSource? = null,
   private val gitSyncPort: GitSyncPort? = null,
+  private val webSearchPort: WebSearchPort? = null,
+  private val toolRegistry: AgentToolRegistry = AgentToolRegistry(),
 ) : ToolExecutor {
 
   override suspend fun dispatchToolCall(
@@ -106,6 +111,52 @@ class FileToolExecutor(
         )
       }
 
+      is AgentToolCall.SearchFiles -> searchWorkspaceFiles(projectId, toolCall)
+
+      is AgentToolCall.WebSearch -> {
+        val search = webSearchPort
+        if (search == null) {
+          return ToolExecutionResult(
+            toolCallId = toolCall.id,
+            toolName = toolCall.toolName,
+            success = false,
+            jsonPayload = """{"tool":"web_search","status":"unavailable"}""",
+            summary = "Web search is not configured. Connect Brave Search in Settings > Connectors.",
+          )
+        }
+        search.search(toolCall.query, toolCall.limit).fold(
+          onSuccess = { results ->
+            val payload =
+              JSONObject()
+                .put("tool", toolCall.toolName)
+                .put("status", "ok")
+                .put("query", toolCall.query)
+                .put(
+                  "results",
+                  JSONArray().apply {
+                    results.forEach { result ->
+                      put(
+                        JSONObject()
+                          .put("title", result.title)
+                          .put("url", result.url)
+                          .put("description", result.description)
+                      )
+                    }
+                  },
+                )
+                .toString()
+            ToolExecutionResult(
+              toolCallId = toolCall.id,
+              toolName = toolCall.toolName,
+              success = true,
+              jsonPayload = payload,
+              summary = "Found ${results.size} web result(s) for “${toolCall.query}”.",
+            )
+          },
+          onFailure = { error -> errorResult(toolCall, error) },
+        )
+      }
+
       is AgentToolCall.QueryMarketSnapshot -> {
         val snapshot = marketStreamSource?.telemetry?.value
         if (snapshot == null) {
@@ -136,6 +187,8 @@ class FileToolExecutor(
             "Queried ${filtered.size} symbols (${snapshot.totalIngested} ingested, ${snapshot.droppedOrConflated} conflated/dropped).",
         )
       }
+
+      is AgentToolCall.Extension -> toolRegistry.execute(projectId, toolCall)
 
       is AgentToolCall.WriteFile -> {
         val result = fileRepository.writeFile(projectId, toolCall.path, toolCall.proposedContent)
@@ -299,6 +352,91 @@ class FileToolExecutor(
     }
   }
 
+  private suspend fun searchWorkspaceFiles(
+    projectId: String,
+    toolCall: AgentToolCall.SearchFiles,
+  ): ToolExecutionResult {
+    val query = toolCall.query.trim()
+    if (query.length !in 2..MAX_FILE_SEARCH_QUERY_LENGTH) {
+      return errorResult(
+        toolCall,
+        IllegalArgumentException(
+          "File search query must be between 2 and $MAX_FILE_SEARCH_QUERY_LENGTH characters."
+        ),
+      )
+    }
+
+    val listing =
+      fileRepository.listDir(projectId, toolCall.path, depth = MAX_FILE_SEARCH_DEPTH)
+        .getOrElse { return errorResult(toolCall, it) }
+    val candidates =
+      listing
+        .asSequence()
+        .filterNot { it.isDirectory }
+        .filterNot { node ->
+          node.path.replace('\\', '/').split('/').any { it.lowercase(Locale.ROOT) in IGNORED_SEARCH_DIRS }
+        }
+        .filterNot { node -> isSensitiveSearchFile(node.path) }
+        .take(MAX_FILE_SEARCH_FILES)
+        .toList()
+    val matches = JSONArray()
+    val maxResults = toolCall.limit.coerceIn(1, MAX_FILE_SEARCH_RESULTS)
+    var unreadableFiles = 0
+    var inspectedFiles = 0
+    val needle = query.lowercase(Locale.ROOT)
+
+    for (node in candidates) {
+      if (matches.length() >= maxResults) break
+      val content = fileRepository.readFilePrefix(projectId, node.path, MAX_FILE_SEARCH_CHARS).getOrNull()
+      if (content == null) {
+        unreadableFiles++
+        continue
+      }
+      inspectedFiles++
+      if (content.contains('\u0000')) continue
+      val lines = content.lineSequence().iterator()
+      var lineNumber = 0
+      while (lines.hasNext() && matches.length() < maxResults) {
+        val line = lines.next()
+        lineNumber++
+        if (line.lowercase(Locale.ROOT).contains(needle)) {
+          matches.put(
+            JSONObject()
+              .put("path", node.path)
+              .put("line", lineNumber)
+              .put("snippet", line.trim().take(MAX_FILE_SEARCH_SNIPPET_CHARS))
+          )
+        }
+      }
+    }
+
+    val payload =
+      JSONObject()
+        .put("tool", toolCall.toolName)
+        .put("status", "ok")
+        .put("query", query)
+        .put("files_inspected", inspectedFiles)
+        .put("unreadable_files", unreadableFiles)
+        .put("truncated_file_set", candidates.size >= MAX_FILE_SEARCH_FILES)
+        .put("matches", matches)
+        .toString()
+    return ToolExecutionResult(
+      toolCallId = toolCall.id,
+      toolName = toolCall.toolName,
+      success = true,
+      jsonPayload = payload,
+      summary =
+        "Found ${matches.length()} match(es) in $inspectedFiles workspace file(s) for “$query”.",
+    )
+  }
+
+  private fun isSensitiveSearchFile(path: String): Boolean {
+    val name = path.substringAfterLast('/').substringAfterLast('\\').lowercase(Locale.ROOT)
+    return name.startsWith(".env") ||
+      name in SENSITIVE_SEARCH_FILE_NAMES ||
+      SENSITIVE_SEARCH_FILE_SUFFIXES.any { suffix -> name.endsWith(suffix) }
+  }
+
   private fun errorResult(
     toolCall: AgentToolCall,
     error: Throwable,
@@ -315,5 +453,20 @@ class FileToolExecutor(
       summary = "${toolCall.toolName} failed: $msg",
       exitCode = exitCode,
     )
+  }
+
+  private companion object {
+    const val MAX_FILE_SEARCH_DEPTH = 6
+    const val MAX_FILE_SEARCH_FILES = 300
+    const val MAX_FILE_SEARCH_RESULTS = 20
+    const val MAX_FILE_SEARCH_QUERY_LENGTH = 200
+    const val MAX_FILE_SEARCH_CHARS = 256_000
+    const val MAX_FILE_SEARCH_SNIPPET_CHARS = 280
+    val IGNORED_SEARCH_DIRS =
+      setOf(".git", ".gradle", ".ssh", "build", "node_modules", "private", "secrets", "vendor")
+    val SENSITIVE_SEARCH_FILE_NAMES =
+      setOf("credentials", "credentials.json", "id_rsa", "id_ed25519", "secrets.json")
+    val SENSITIVE_SEARCH_FILE_SUFFIXES =
+      setOf(".key", ".pem", ".p12", ".pfx", ".jks", ".keystore")
   }
 }

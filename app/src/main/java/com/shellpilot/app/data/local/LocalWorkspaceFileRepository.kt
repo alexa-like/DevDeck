@@ -149,6 +149,33 @@ class LocalWorkspaceFileRepository(
       }
     }
 
+  override suspend fun readFilePrefix(
+    projectId: String,
+    relativePath: String,
+    maxChars: Int,
+  ): Result<String> =
+    withContext(ioDispatcher) {
+      runCatching {
+        ensureProjectInitialized(projectId)
+        val sanitizer = sanitizerFor(projectId)
+        val target = sanitizer.resolveSafe(relativePath)
+        if (!target.exists() || target.isDirectory) {
+          throw IllegalArgumentException("File does not exist: $relativePath")
+        }
+        val limit = maxChars.coerceAtLeast(0)
+        target.bufferedReader(Charsets.UTF_8).use { reader ->
+          val result = StringBuilder(minOf(limit, 8_192))
+          val buffer = CharArray(minOf(limit, 8_192).coerceAtLeast(1))
+          while (result.length < limit) {
+            val read = reader.read(buffer, 0, minOf(buffer.size, limit - result.length))
+            if (read < 0) break
+            result.append(buffer, 0, read)
+          }
+          result.toString()
+        }
+      }
+    }
+
   override suspend fun writeFile(
     projectId: String,
     relativePath: String,

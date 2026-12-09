@@ -220,7 +220,7 @@ class Phase6PolishAndSecurityTest {
           fileRepository = fileRepo,
           workspaceDao = db.workspaceDao(),
         )
-      val gitAuth = GitHubAuthManager(app, vault, gitClient)
+      val gitAuth = GitHubAuthManager(vault, gitClient)
       val sandbox = SandboxTerminalClient(fileRepo, Dispatchers.IO)
       val market = MarketStreamEngine()
       val llmClient = LiveAgentLlmClient(vault, fileRepo, OkHttpClient(), Dispatchers.IO)
