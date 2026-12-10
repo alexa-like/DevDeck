@@ -6,6 +6,7 @@ import com.shellpilot.app.domain.model.ProotDiagnosticReport
 import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
 import com.shellpilot.app.domain.model.ProotPackageUpdateCheck
 import com.shellpilot.app.domain.model.ProotSetupProgress
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -103,4 +104,23 @@ class ProotProcessRunner(
       onOutputLine = onOutputLine,
       onExit = onExit,
     )
+
+  fun startBidirectionalCommand(
+    command: String,
+    workingDir: String,
+    projectId: String? = null,
+    extraEnv: Map<String, String> = emptyMap(),
+    onOutputLine: (isStderr: Boolean, line: String) -> Unit,
+    onExit: (Int) -> Unit,
+  ): Result<ProotBidirectionalProcess> =
+    linuxManager.startBidirectionalCommand(
+      command = command,
+      workingDir = workingDir,
+      projectId = projectId,
+      extraEnv = extraEnv,
+      onOutputLine = onOutputLine,
+      onExit = onExit,
+    )
+
+  fun rootfsDir(): File? = linuxManager.resolvedRootfsDir()
 }

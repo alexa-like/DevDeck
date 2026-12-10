@@ -143,6 +143,7 @@ data class MainUiState(
   val isProjectSwitcherOpen: Boolean = false,
   val isSandboxConfigOpen: Boolean = false,
   val isMarketSheetOpen: Boolean = false,
+  val isAgentMetricsDashboardOpen: Boolean = false,
   val selectedToolForApproval: AgentToolCall? = null,
   val selectedKeySlot: ProviderKeySlot? = null,
   val isSessionAutoAllowEnabled: Boolean = false,
@@ -574,4 +575,5 @@ sealed interface MainUiEvent {
   data class SignOutCliProvider(val cliId: String) : MainUiEvent
   data class TestCliProviderPrompt(val cliId: String) : MainUiEvent
   data class SaveCliProviderConfig(val config: CliProviderConfig) : MainUiEvent
+  data class SetAgentMetricsDashboardOpen(val open: Boolean) : MainUiEvent
 }

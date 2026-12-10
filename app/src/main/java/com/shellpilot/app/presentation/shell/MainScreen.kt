@@ -55,6 +55,7 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
@@ -132,6 +133,8 @@ import com.shellpilot.app.presentation.shell.components.ProjectSwitcherSheet
 import com.shellpilot.app.presentation.shell.components.SandboxConnectionSheet
 import com.shellpilot.app.presentation.shell.components.SettingsScreen
 import com.shellpilot.app.presentation.shell.components.SidebarDrawerContent
+import com.shellpilot.app.presentation.shell.components.AgentMetricsDashboardScreen
+import com.shellpilot.app.presentation.shell.components.AnimatedAgentIndicator
 import com.shellpilot.app.presentation.shell.components.SwitcherPageId
 import com.shellpilot.app.presentation.shell.components.TerminalPane
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
@@ -180,6 +183,10 @@ fun MainScreen(
     } finally {
       onEvent(MainUiEvent.ClearVercelOAuthUrl)
     }
+  }
+
+  BackHandler(enabled = uiState.isAgentMetricsDashboardOpen && !uiState.isSettingsOpen) {
+    onEvent(MainUiEvent.SetAgentMetricsDashboardOpen(false))
   }
 
   BackHandler(enabled = isPagesSwitcherOpen && !uiState.isSettingsOpen) {
@@ -288,6 +295,12 @@ fun MainScreen(
           uiState = uiState,
           onEvent = onEvent,
         )
+      } else if (uiState.isAgentMetricsDashboardOpen) {
+        AgentMetricsDashboardScreen(
+          uiState = uiState,
+          onEvent = onEvent,
+          onBack = { onEvent(MainUiEvent.SetAgentMetricsDashboardOpen(false)) },
+        )
     } else if (uiState.isThemesPickerOpen) {
       ThemesScreen(
         activeThemeId = uiState.themeId,
@@ -333,6 +346,7 @@ fun MainScreen(
                   onEvent(MainUiEvent.SetProjectSwitcherOpen(true))
                 },
                 onStartNewChat = { onEvent(MainUiEvent.StartNewChat) },
+                onOpenAgentDashboard = { onEvent(MainUiEvent.SetAgentMetricsDashboardOpen(true)) },
                 onOpenMarketSheet = { onEvent(MainUiEvent.SetMarketSheetOpen(true)) },
                 onOpenPendingApproval = openFirstPendingApproval,
                 onNavigateFilesUp = { onEvent(MainUiEvent.NavigateDirectoryUp) },
@@ -831,6 +845,7 @@ private fun ShellTopBar(
   onOpenDrawer: () -> Unit,
   onOpenProjectSwitcher: () -> Unit,
   onStartNewChat: () -> Unit,
+  onOpenAgentDashboard: () -> Unit,
   onOpenMarketSheet: () -> Unit,
   onOpenPendingApproval: () -> Unit,
   onNavigateFilesUp: () -> Unit,
@@ -958,6 +973,23 @@ private fun ShellTopBar(
             }
 
             if (uiState.activeTab == WorkspaceTab.AGENT) {
+              AnimatedAgentIndicator(
+                loopState = uiState.loopState,
+                modifier = Modifier.padding(horizontal = 4.dp),
+              )
+
+              IconButton(
+                onClick = onOpenAgentDashboard,
+                modifier =
+                  Modifier.minimumInteractiveComponentSize().testTag("open_agent_dashboard_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Star,
+                  contentDescription = "Agent SDK & Latency Dashboard",
+                  tint = activeTheme.textPrimary,
+                )
+              }
+
               IconButton(
                 onClick = onStartNewChat,
                 modifier =

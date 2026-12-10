@@ -915,6 +915,7 @@ private fun PreviewWebViewHost(
 
   AndroidView(
     factory = { ctx ->
+      com.shellpilot.app.data.browser.WebViewSanitizer.sanitize(ctx)
       runCatching { WebView.setWebContentsDebuggingEnabled(true) }
       WebView(ctx).apply {
         settings.javaScriptEnabled = true

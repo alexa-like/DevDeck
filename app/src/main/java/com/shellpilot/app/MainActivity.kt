@@ -17,6 +17,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.presentation.shell.MainUiEvent
+import com.shellpilot.app.data.browser.WebViewSanitizer
 import com.shellpilot.app.presentation.shell.MainScreen
 import com.shellpilot.app.presentation.shell.MainViewModel
 import com.shellpilot.app.ui.theme.ShellPilotTheme
@@ -26,6 +27,7 @@ class MainActivity : FragmentActivity() {
   private val mainViewModel: MainViewModel by viewModels()
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    WebViewSanitizer.sanitize(applicationContext)
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     setContent {

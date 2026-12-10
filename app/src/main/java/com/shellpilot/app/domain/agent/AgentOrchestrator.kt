@@ -94,6 +94,8 @@ class AgentOrchestrator(
   private val browserPort: BrowserAutomationPort? = null,
   private val permissionGateManager: PermissionGateManager = PermissionGateManager(),
   private val connectorRepository: ConnectorRepository? = null,
+  private val claudeAgentEngine: ClaudeAgentEngine? = null,
+  private val activeChatIdProvider: () -> String? = { null },
 ) {
   private val uncaughtScopeHandler =
     CoroutineExceptionHandler { _, error ->
@@ -104,6 +106,32 @@ class AgentOrchestrator(
 
   private val _loopState = MutableStateFlow<AgentLoopState>(AgentLoopState.Idle)
   val loopState: StateFlow<AgentLoopState> = _loopState.asStateFlow()
+
+  private val _activeEngineId = MutableStateFlow(ExistingAgentEngine.ENGINE_ID)
+  val activeEngineId: StateFlow<String> = _activeEngineId.asStateFlow()
+
+  val existingAgentEngine: ExistingAgentEngine by lazy {
+    ExistingAgentEngine(
+      llmClient = llmClient,
+      runner = { cfg, prompt ->
+        val turnStart = System.currentTimeMillis()
+        if (llmClient != null) {
+          runLiveLlmLoop(
+            project = cfg.project,
+            prompt = prompt,
+            mode = cfg.mode,
+            effort = cfg.effort,
+            turnStartMs = turnStart,
+            thinkingEnabled = cfg.thinkingEnabled,
+            routingPreference = cfg.routingPreference,
+            webSearchEnabled = cfg.webSearchEnabled,
+          )
+        }
+      },
+      onCancel = { abortInternal(emitAbortedState = false) },
+      dispatcher = dispatcher,
+    )
+  }
 
   private val _messages = MutableStateFlow(initialMessages)
   val messages: StateFlow<List<AgentMessage>> = _messages.asStateFlow()
@@ -265,6 +293,7 @@ class AgentOrchestrator(
         body = cleanPrompt,
       )
     )
+    _loopState.value = AgentLoopState.Thinking(0, "Routing agent request...")
 
     activeJob =
       scope.launch {
@@ -344,6 +373,7 @@ class AgentOrchestrator(
   }
 
   private fun abortInternal(emitAbortedState: Boolean) {
+    claudeAgentEngine?.abortActiveRun()
     pendingDeferred?.cancel(CancellationException("Aborted by operator"))
     pendingDeferred = null
     pendingConnectorDeferred?.cancel(CancellationException("Aborted by operator"))
@@ -365,6 +395,222 @@ class AgentOrchestrator(
     }
   }
 
+  private val claudeCallbacks =
+    object : ClaudeOrchestratorCallbacks {
+      override fun nextId(prefix: String): String = this@AgentOrchestrator.nextId(prefix)
+
+      override fun setLoopState(state: AgentLoopState) {
+        _loopState.value = state
+      }
+
+      override fun appendMessage(message: AgentMessage) {
+        this@AgentOrchestrator.appendMessage(message)
+      }
+
+      override fun upsertStreamingMessage(
+        messageId: String,
+        timestamp: String,
+        body: String,
+        reasoning: String?,
+        totalTokens: Int?,
+        contextPercent: Int?,
+        latencyMs: Long?,
+        webSources: List<WebSearchResult>?,
+      ) {
+        this@AgentOrchestrator.upsertStreamingMessage(
+          messageId = messageId,
+          timestamp = timestamp,
+          body = body,
+          reasoning = reasoning,
+          totalTokens = totalTokens,
+          contextPercent = contextPercent,
+          latencyMs = latencyMs,
+          webSources = webSources,
+        )
+      }
+
+      override fun removeMessageById(messageId: String) {
+        this@AgentOrchestrator.removeMessageById(messageId)
+      }
+
+      override fun updateToolCallInMessages(updated: AgentToolCall) {
+        this@AgentOrchestrator.updateToolCallInMessages(updated)
+      }
+
+      override fun updateExecutionPlanMessage(messageId: String, plan: ExecutionPlan) {
+        this@AgentOrchestrator.updateExecutionPlanMessage(messageId, plan)
+      }
+
+      override fun attachToolResult(
+        messageId: String,
+        updatedCall: AgentToolCall,
+        result: ToolExecutionResult,
+      ) {
+        this@AgentOrchestrator.attachToolResult(messageId, updatedCall, result)
+      }
+
+      override suspend fun capturePreEditCheckpoint(projectId: String, relativePath: String) {
+        this@AgentOrchestrator.capturePreEditCheckpoint(projectId, relativePath)
+      }
+
+      override suspend fun awaitHitlDecision(
+        toolCall: AgentToolCall,
+        msgId: String,
+      ): HitlDecision = awaitHitlApprovalForBridge(toolCall, msgId)
+
+      override suspend fun awaitConnectorConsent(
+        projectId: String,
+        call: AgentToolCall.Extension,
+        msgId: String,
+      ): ConnectorApprovalScope = awaitConnectorConsentForBridge(projectId, call, msgId)
+
+      override fun isAutoAllowSession(): Boolean = _autoAllowSession.value
+
+      override fun setAutoAllowSession(enabled: Boolean) {
+        _autoAllowSession.value = enabled
+      }
+
+      override fun isAlwaysAllowGlobal(): Boolean = _alwaysAllowGlobal.value
+
+      override fun setAlwaysAllowGlobal(enabled: Boolean) {
+        _alwaysAllowGlobal.value = enabled
+      }
+
+      override fun notifyWorkspaceFilesMutated(project: ProjectContext, paths: List<String>) {
+        if (paths.isNotEmpty()) {
+          runCatching { onWorkspaceFilesMutated?.invoke(project, paths) }
+        }
+      }
+
+      override fun activeChatId(): String? = activeChatIdProvider()
+    }
+
+  private suspend fun awaitHitlApprovalForBridge(
+    toolCall: AgentToolCall,
+    msgId: String,
+  ): HitlDecision {
+    appendMessage(
+      AgentMessage(
+        id = msgId,
+        isAgent = true,
+        timestamp = "HITL",
+        body = "Action '${toolCall.toolName}' requires Human-in-the-Loop approval before execution.",
+        toolCalls = listOf(toolCall),
+      )
+    )
+
+    val deferred = CompletableDeferred<HitlDecision>()
+    pendingDeferred = deferred
+    pendingToolId = toolCall.id
+    _loopState.value =
+      AgentLoopState.AwaitingApproval(
+        toolCall = toolCall,
+        detail = "Review summary for ${toolCall.toolName}",
+        request =
+          ApprovalRequest(
+            id = "approval-${toolCall.id}",
+            toolCallId = toolCall.id,
+            toolName = toolCall.toolName,
+            riskLevel = toolCall.riskLevel,
+            target = toolCall.schemaPayloadJson,
+            summary = "Review summary for ${toolCall.toolName}",
+          ),
+      )
+
+    val decision =
+      try {
+        deferred.await()
+      } finally {
+        pendingDeferred = null
+        pendingToolId = null
+      }
+
+    currentCoroutineContext().ensureActive()
+    return decision
+  }
+
+  private suspend fun awaitConnectorConsentForBridge(
+    projectId: String,
+    call: AgentToolCall.Extension,
+    msgId: String,
+  ): ConnectorApprovalScope {
+    val connectorId = requireNotNull(call.connectorId)
+    val connectorName = call.connectorName?.takeIf { it.isNotBlank() } ?: connectorId
+    val connectorType = call.connectorType ?: ConnectorType.MCP_SERVER
+
+    val needsConsent =
+      permissionGateManager.requiresConsent(
+        connectorId = connectorId,
+        connectorType = connectorType,
+        sessionId = currentSessionId,
+        workspaceId = projectId,
+      )
+
+    if (!needsConsent) {
+      val approvedCall = call.withApprovalStatus(ApprovalStatus.APPROVED)
+      appendMessage(
+        AgentMessage(
+          id = msgId,
+          isAgent = true,
+          timestamp = "AUTO",
+          body = "Trusted connector '$connectorName' auto-approved '${approvedCall.toolName}'.",
+          toolCalls = listOf(approvedCall),
+        )
+      )
+      return ConnectorApprovalScope.ONCE
+    }
+
+    val requestId = nextId("conn_req")
+    val consentRequest =
+      ConnectorApprovalRequest(
+        requestId = requestId,
+        toolCallId = call.id,
+        connectorId = connectorId,
+        connectorName = connectorName,
+        connectorType = connectorType,
+        toolName = call.toolName,
+        targetSummary = call.schemaPayloadJson,
+        argumentsJson = call.argumentsJson,
+        declaredPermissions = call.connectorPermissions,
+      )
+
+    appendMessage(
+      AgentMessage(
+        id = msgId,
+        isAgent = true,
+        timestamp = "CONNECTOR_CONSENT",
+        body = "$connectorName requests permission to execute external tool '${call.toolName}'.",
+        toolCalls = listOf(call),
+        connectorApprovalRequest = consentRequest,
+      )
+    )
+
+    val deferred = CompletableDeferred<ConnectorApprovalScope>()
+    pendingConnectorDeferred = deferred
+    pendingConnectorRequestId = requestId
+    pendingToolId = call.id
+    _loopState.value = AgentLoopState.AwaitingConnectorApproval(request = consentRequest, toolCall = call)
+
+    val decisionScope =
+      try {
+        deferred.await()
+      } finally {
+        pendingConnectorDeferred = null
+        pendingConnectorRequestId = null
+        pendingToolId = null
+      }
+
+    currentCoroutineContext().ensureActive()
+    permissionGateManager.recordDecision(
+      connectorId = connectorId,
+      sessionId = currentSessionId,
+      workspaceId = projectId,
+      scope = decisionScope,
+    )
+    updateConnectorApprovalDecision(msgId, consentRequest.copy(decision = decisionScope))
+    return decisionScope
+  }
+
   private suspend fun runAutonomousLoop(
     project: ProjectContext,
     prompt: String,
@@ -374,6 +620,50 @@ class AgentOrchestrator(
     routingPreference: RoutingPreference = RoutingPreference.BALANCED,
     webSearchEnabled: Boolean = false,
   ) {
+    if (claudeAgentEngine != null) {
+      when (
+        val decision =
+          claudeAgentEngine.evaluateRouting(
+            routingPreference = routingPreference,
+            hasExistingEngineFallback = llmClient != null,
+          )
+      ) {
+        is EngineRoutingDecision.UseClaudeSdk -> {
+          _activeEngineId.value = ClaudeAgentEngine.ENGINE_ID
+          claudeAgentEngine.runTask(
+            project = project,
+            prompt = prompt,
+            mode = mode,
+            effort = effort,
+            thinkingEnabled = thinkingEnabled,
+            webSearchEnabled = webSearchEnabled,
+            callbacks = claudeCallbacks,
+            preResolvedProvider = decision.resolved,
+          )
+          return
+        }
+
+        is EngineRoutingDecision.UseExistingEngine -> {
+          _activeEngineId.value = ExistingAgentEngine.ENGINE_ID
+        }
+
+        is EngineRoutingDecision.Failure -> {
+          _activeEngineId.value = ClaudeAgentEngine.ENGINE_ID
+          _loopState.value = AgentLoopState.Error(decision.message)
+          appendMessage(
+            AgentMessage(
+              id = nextId("err_claude_cfg"),
+              isAgent = true,
+              timestamp = "SETUP",
+              body = decision.message,
+            )
+          )
+          return
+        }
+      }
+    } else {
+      _activeEngineId.value = ExistingAgentEngine.ENGINE_ID
+    }
     val turnStartMs = System.currentTimeMillis()
     if (llmClient != null) {
       if (llmClient.isConfigured()) {

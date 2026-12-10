@@ -38,11 +38,15 @@ import com.shellpilot.app.data.local.db.ShellPilotDatabase
 import com.shellpilot.app.data.local.prefs.UserPreferencesRepository
 import com.shellpilot.app.data.local.prefs.UserPreferences
 import com.shellpilot.app.data.market.MarketStreamEngine
+import com.shellpilot.app.data.sandbox.ProotClaudeBridgeTransport
 import com.shellpilot.app.data.sandbox.SandboxProviderClient
 import com.shellpilot.app.data.sandbox.SandboxTerminalClient
 import com.shellpilot.app.data.security.SecureKeyVault
 import com.shellpilot.app.data.update.AppUpdateClient
 import com.shellpilot.app.domain.agent.AgentOrchestrator
+import com.shellpilot.app.domain.agent.ClaudeAgentEngine
+import com.shellpilot.app.domain.agent.ClaudeProviderResolver
+import com.shellpilot.app.domain.agent.ClaudeSessionStore
 import com.shellpilot.app.domain.agent.FileToolExecutor
 import com.shellpilot.app.domain.agent.HitlDecision
 import com.shellpilot.app.domain.model.AgentLoopState
@@ -254,12 +258,13 @@ class MainViewModel(
     val externalConnectorClient = ExternalConnectorClient(keyVault)
     val connectorRepository = ConnectorRepository(application, keyVault)
     val permissionGateManager = PermissionGateManager(connectorRepository)
-    val sandboxTransport: SandboxTransport =
+    val sandboxTerminalClient =
       SandboxTerminalClient(
         fileRepository = fileRepository,
         sandboxProviderClient = sandboxProviderClient,
         context = application,
       )
+    val sandboxTransport: SandboxTransport = sandboxTerminalClient
     val marketStreamSource: MarketStreamSource = MarketStreamEngine()
     val browserControllerService = BrowserControllerService(application)
     val healthTracker = ProviderHealthTracker()
@@ -320,33 +325,65 @@ class MainViewModel(
         sandboxProviderClient = sandboxProviderClient,
       )
     private val orchestratorRef = AtomicReference<AgentOrchestrator?>(null)
+    val activeChatIdRef = AtomicReference<(() -> String?)?>(null)
+    val fileToolExecutor =
+      FileToolExecutor(
+        fileRepository = fileRepository,
+        sandboxTransport = sandboxTransport,
+        marketStreamSource = marketStreamSource,
+        gitSyncPort = gitClient,
+        webSearchPort = BraveWebSearchClient(keyVault),
+        toolRegistry = agentToolRegistry,
+        onBeforeFileMutate = { projectId, relPath ->
+          orchestratorRef.get()?.capturePreEditCheckpoint(projectId, relPath)
+        },
+        onAfterFileMutated = { projectId, relPath ->
+          val proj =
+            workspaceRepository.getAvailableProjects().firstOrNull { it.id == projectId }
+              ?: ProjectContext(
+                id = projectId,
+                name = projectId,
+                branch = "main",
+                sandboxImage = "ubuntu:24.04",
+                remotePath = "/root/projects/$projectId",
+              )
+          livePreviewManager.awaitPostEditDiagnostics(proj, listOf(relPath))
+        },
+      )
+    val claudeBridgeTransport =
+      ProotClaudeBridgeTransport(
+        context = application,
+        sandboxTerminalClient = sandboxTerminalClient,
+      )
+    val claudeProviderResolver = ClaudeProviderResolver(keyVault = keyVault)
+    val claudeSessionStore =
+      object : ClaudeSessionStore {
+        override suspend fun getSessionId(chatId: String): String? =
+          userPreferencesRepository.getClaudeSessionId(chatId)
+
+        override suspend fun saveSessionId(chatId: String, sessionId: String) {
+          userPreferencesRepository.setClaudeSessionId(chatId, sessionId)
+        }
+
+        override suspend fun clearSessionId(chatId: String) {
+          userPreferencesRepository.clearClaudeSessionId(chatId)
+        }
+      }
+    val claudeAgentEngine =
+      ClaudeAgentEngine(
+        bridgeTransport = claudeBridgeTransport,
+        providerResolver = claudeProviderResolver,
+        fileRepository = fileRepository,
+        toolExecutor = fileToolExecutor,
+        toolRegistry = agentToolRegistry,
+        webSearchPort = keylessWebSearchClient,
+        browserPort = browserControllerService,
+        sessionStore = claudeSessionStore,
+      )
     val orchestrator =
       AgentOrchestrator(
         fileRepository = fileRepository,
-        toolExecutor =
-          FileToolExecutor(
-            fileRepository = fileRepository,
-            sandboxTransport = sandboxTransport,
-            marketStreamSource = marketStreamSource,
-            gitSyncPort = gitClient,
-            webSearchPort = BraveWebSearchClient(keyVault),
-            toolRegistry = agentToolRegistry,
-            onBeforeFileMutate = { projectId, relPath ->
-              orchestratorRef.get()?.capturePreEditCheckpoint(projectId, relPath)
-            },
-            onAfterFileMutated = { projectId, relPath ->
-              val proj =
-                workspaceRepository.getAvailableProjects().firstOrNull { it.id == projectId }
-                  ?: ProjectContext(
-                    id = projectId,
-                    name = projectId,
-                    branch = "main",
-                    sandboxImage = "ubuntu:24.04",
-                    remotePath = "/root/projects/$projectId",
-                  )
-              livePreviewManager.awaitPostEditDiagnostics(proj, listOf(relPath))
-            },
-          ),
+        toolExecutor = fileToolExecutor,
         initialMessages = workspaceRepository.getInitialMessages(),
         llmClient = llmClient,
         webSearchPort = keylessWebSearchClient,
@@ -357,6 +394,8 @@ class MainViewModel(
         browserPort = browserControllerService,
         permissionGateManager = permissionGateManager,
         connectorRepository = connectorRepository,
+        claudeAgentEngine = claudeAgentEngine,
+        activeChatIdProvider = { activeChatIdRef.get()?.invoke() },
       ).also { orchestratorRef.set(it) }
   }
 
@@ -385,6 +424,7 @@ class MainViewModel(
     enableStartupAutoProbe = true,
   ) {
     deps.backendUrlRef.set { effectiveBackendUrl() }
+    deps.activeChatIdRef.set { activeChatIdFlow.value }
     deps.vercelConnectorStateRef.set {
       _uiState.value.externalConnectors.firstOrNull { it.type == ExternalConnectorType.VERCEL }
     }
@@ -429,6 +469,7 @@ class MainViewModel(
   private var persistedMessagesSnapshot: List<AgentMessage> = emptyList()
   private var batchModelTestJob: Job? = null
   private var autoProbeJob: Job? = null
+  private var activeSelectionJob: Job? = null
   private val autoProbeCoordinator =
     ModelAutoProbeCoordinator(keyVault = keyVaultRepository, llmClient = llmClient)
   private val notificationCounter = AtomicLong(0L)
@@ -999,6 +1040,10 @@ class MainViewModel(
         _uiState.update { it.copy(isProjectSwitcherOpen = event.open) }
       }
 
+      is MainUiEvent.SetAgentMetricsDashboardOpen -> {
+        _uiState.update { it.copy(isAgentMetricsDashboardOpen = event.open) }
+      }
+
       is MainUiEvent.SelectProject -> {
         hasUserSelectedProject = true
         switchToProject(event.project)
@@ -1072,6 +1117,7 @@ class MainViewModel(
           if (selectedState.activeProject.id != projectId) return@launch
           val project = selectedState.activeProject
           val activeChatId = selectedState.activeChatId ?: return@launch
+          userPreferencesRepository.clearClaudeSessionId(activeChatId)
           val fresh =
             persistMessagesMutex.withLock {
               workspaceRepository.clearChatMessages(
@@ -1093,16 +1139,36 @@ class MainViewModel(
       }
 
       is MainUiEvent.SubmitAgentPrompt -> {
-        val state = _uiState.value
-        orchestrator.startTask(
-          project = state.activeProject,
-          userPrompt = event.prompt,
-          mode = state.agentMode,
-          effort = state.agentEffort,
-          thinkingEnabled = state.isThinkingEnabled,
-          routingPreference = state.routingPreference,
-          webSearchEnabled = event.webSearchEnabled,
-        )
+        val pendingSelection = activeSelectionJob
+        if (startupReady.isCompleted && (pendingSelection == null || !pendingSelection.isActive)) {
+          val state = _uiState.value
+          orchestrator.startTask(
+            project = state.activeProject,
+            userPrompt = event.prompt,
+            mode = state.agentMode,
+            effort = state.agentEffort,
+            thinkingEnabled = state.isThinkingEnabled,
+            routingPreference = state.routingPreference,
+            webSearchEnabled = event.webSearchEnabled,
+          )
+        } else {
+          val promptText = event.prompt
+          val webSearchEnabled = event.webSearchEnabled
+          viewModelScope.launch {
+            startupReady.await()
+            pendingSelection?.join()
+            val state = _uiState.value
+            orchestrator.startTask(
+              project = state.activeProject,
+              userPrompt = promptText,
+              mode = state.agentMode,
+              effort = state.agentEffort,
+              thinkingEnabled = state.isThinkingEnabled,
+              routingPreference = state.routingPreference,
+              webSearchEnabled = webSearchEnabled,
+            )
+          }
+        }
       }
 
       is MainUiEvent.AbortAgent -> {
@@ -4825,7 +4891,8 @@ class MainViewModel(
         fileActionError = null,
       )
     }
-    viewModelScope.launch {
+    activeSelectionJob?.cancel()
+    activeSelectionJob = viewModelScope.launch {
       if (_uiState.value.isPtyActive) {
         sandboxTransport.stopPtySession()
       }
@@ -4881,7 +4948,8 @@ class MainViewModel(
       )
     }
 
-    viewModelScope.launch {
+    activeSelectionJob?.cancel()
+    activeSelectionJob = viewModelScope.launch {
       startupReady.await()
       val chats = workspaceRepository.loadWorkspaceChats(project.id, project.name)
       val selectedChat = chats.firstOrNull { it.id == chatId }
@@ -5473,6 +5541,7 @@ class MainViewModel(
 
   override fun onCleared() {
     super.onCleared()
+    orchestrator.abort()
     browserControllerService.setUiCallbacks(null)
     browserControllerService.setAgentNavigationListener(null)
     _uiState.value.browserState.tabs.forEach { tab ->

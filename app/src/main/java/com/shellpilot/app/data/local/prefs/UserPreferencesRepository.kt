@@ -19,7 +19,9 @@ import com.shellpilot.app.domain.model.UiAccentPreset
 import com.shellpilot.app.domain.model.UiFontScale
 import com.shellpilot.app.ui.theme.DEFAULT_THEME_ID
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 data class UserPreferences(
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -39,6 +41,7 @@ data class UserPreferences(
   val jarvisConfig: JarvisConfig = JarvisConfig(),
   val sharedBackendUrl: String = "",
   val cliProviderConfigsJson: String = "",
+  val claudeSessionsJson: String = "",
 )
 
 /**
@@ -106,6 +109,7 @@ class UserPreferencesRepository(
           ),
         sharedBackendUrl = prefs[KEY_SHARED_BACKEND_URL].orEmpty(),
         cliProviderConfigsJson = prefs[KEY_CLI_PROVIDER_CONFIGS_JSON].orEmpty(),
+        claudeSessionsJson = prefs[KEY_CLAUDE_SESSIONS_JSON].orEmpty(),
       )
     }
 
@@ -191,6 +195,40 @@ class UserPreferencesRepository(
     dataStore.edit { it[KEY_CLI_PROVIDER_CONFIGS_JSON] = json }
   }
 
+  suspend fun getClaudeSessionId(chatId: String): String? {
+    val cleanId = chatId.trim()
+    if (cleanId.isEmpty()) return null
+    val raw = preferencesFlow.first().claudeSessionsJson
+    if (raw.isBlank()) return null
+    return runCatching {
+      JSONObject(raw).optString(cleanId, "").trim().takeIf { it.isNotEmpty() }
+    }.getOrNull()
+  }
+
+  suspend fun setClaudeSessionId(chatId: String, sessionId: String) {
+    val cleanChat = chatId.trim()
+    val cleanSession = sessionId.trim()
+    if (cleanChat.isEmpty() || cleanSession.isEmpty()) return
+    dataStore.edit { prefs ->
+      val existing = prefs[KEY_CLAUDE_SESSIONS_JSON].orEmpty()
+      val obj = runCatching { if (existing.isBlank()) JSONObject() else JSONObject(existing) }.getOrElse { JSONObject() }
+      obj.put(cleanChat, cleanSession)
+      prefs[KEY_CLAUDE_SESSIONS_JSON] = obj.toString()
+    }
+  }
+
+  suspend fun clearClaudeSessionId(chatId: String) {
+    val cleanChat = chatId.trim()
+    if (cleanChat.isEmpty()) return
+    dataStore.edit { prefs ->
+      val existing = prefs[KEY_CLAUDE_SESSIONS_JSON].orEmpty()
+      if (existing.isBlank()) return@edit
+      val obj = runCatching { JSONObject(existing) }.getOrNull() ?: return@edit
+      obj.remove(cleanChat)
+      prefs[KEY_CLAUDE_SESSIONS_JSON] = obj.toString()
+    }
+  }
+
   companion object {
     private val storesByPath = java.util.concurrent.ConcurrentHashMap<String, DataStore<Preferences>>()
 
@@ -239,5 +277,6 @@ class UserPreferencesRepository(
     private val KEY_JARVIS_BACKGROUND_LISTENING = booleanPreferencesKey("jarvis_background_listening")
     private val KEY_SHARED_BACKEND_URL = stringPreferencesKey("shared_backend_url")
     private val KEY_CLI_PROVIDER_CONFIGS_JSON = stringPreferencesKey("cli_provider_configs_json")
+    private val KEY_CLAUDE_SESSIONS_JSON = stringPreferencesKey("claude_sessions_json")
   }
 }

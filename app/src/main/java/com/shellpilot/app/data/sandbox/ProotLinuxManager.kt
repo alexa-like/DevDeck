@@ -10,8 +10,10 @@ import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
 import com.shellpilot.app.domain.model.ProotPackageUpdateCheck
 import com.shellpilot.app.domain.model.ProotSetupProgress
 import com.shellpilot.app.domain.model.SandboxConnectionState
+import java.io.BufferedWriter
 import java.io.File
 import java.io.OutputStream
+import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
@@ -68,6 +70,8 @@ class ProotLinuxManager(
     ensureEnvironmentInitialized()
     refreshEnvironmentSnapshot()
   }
+
+  fun resolvedRootfsDir(): File? = rootfsDir
 
   private fun ensureEnvironmentInitialized() {
     try {
@@ -713,6 +717,31 @@ class ProotLinuxManager(
     )
   }
 
+  fun startBidirectionalCommand(
+    command: String,
+    workingDir: String,
+    projectId: String? = null,
+    extraEnv: Map<String, String> = emptyMap(),
+    onOutputLine: (isStderr: Boolean, line: String) -> Unit,
+    onExit: (Int) -> Unit,
+  ): Result<ProotBidirectionalProcess> = runCatching {
+    ensureProotRuntimeLibs()
+    rootfsDir?.let { ubuntuProvisioner.ensureRootfsBaselineConfig(it) }
+    val pb =
+      buildProcessBuilder(
+        command = command,
+        workingDir = workingDir,
+        projectId = projectId,
+        extraEnv = extraEnv,
+      )
+    val process = pb.start()
+    ProotBidirectionalProcess(
+      process = process,
+      onOutputLine = onOutputLine,
+      onExit = onExit,
+    )
+  }
+
   suspend fun executeCommand(
     command: String,
     workingDir: String,
@@ -1002,6 +1031,100 @@ class ProotBackgroundProcess(
       runCatching { process.destroy() }
       runCatching {
         if (!process.waitFor(400, TimeUnit.MILLISECONDS)) {
+          process.destroyForcibly()
+        }
+      }
+    }
+  }
+}
+
+class ProotBidirectionalProcess(
+  private val process: Process,
+  private val onOutputLine: (isStderr: Boolean, line: String) -> Unit,
+  private val onExit: (Int) -> Unit,
+) {
+  private val stopped = AtomicBoolean(false)
+  private val writeLock = Any()
+  private val stdinWriter = BufferedWriter(OutputStreamWriter(process.outputStream, StandardCharsets.UTF_8))
+
+  val isAlive: Boolean
+    get() = !stopped.get() && process.isAlive
+
+  init {
+    val stdoutThread =
+      Thread {
+        try {
+          process.inputStream.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+            var line: String? = null
+            while (!stopped.get() && reader.readLine().also { line = it } != null) {
+              val captured = line ?: continue
+              onOutputLine(false, captured)
+            }
+          }
+        } catch (_: Exception) {}
+      }.apply {
+        name = "ProotBridgeStdout"
+        isDaemon = true
+        start()
+      }
+
+    val stderrThread =
+      Thread {
+        try {
+          process.errorStream.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+            var line: String? = null
+            while (!stopped.get() && reader.readLine().also { line = it } != null) {
+              val captured = line ?: continue
+              onOutputLine(true, captured)
+            }
+          }
+        } catch (_: Exception) {}
+      }.apply {
+        name = "ProotBridgeStderr"
+        isDaemon = true
+        start()
+      }
+
+    Thread {
+      val code = runCatching { process.waitFor() }.getOrDefault(-1)
+      runCatching { stdoutThread.join(2000L) }
+      runCatching { stderrThread.join(2000L) }
+      if (!stopped.get()) {
+        onExit(code)
+      }
+    }.apply {
+      name = "ProotBridgeWaiter"
+      isDaemon = true
+      start()
+    }
+  }
+
+  fun writeLine(line: String): Boolean {
+    if (stopped.get() || !process.isAlive) return false
+    return runCatching {
+      synchronized(writeLock) {
+        stdinWriter.write(line)
+        stdinWriter.newLine()
+        stdinWriter.flush()
+      }
+      true
+    }.getOrDefault(false)
+  }
+
+  fun closeStdin() {
+    runCatching {
+      synchronized(writeLock) {
+        stdinWriter.close()
+      }
+    }
+  }
+
+  fun stop() {
+    if (stopped.compareAndSet(false, true)) {
+      closeStdin()
+      runCatching { process.destroy() }
+      runCatching {
+        if (!process.waitFor(500, TimeUnit.MILLISECONDS)) {
           process.destroyForcibly()
         }
       }

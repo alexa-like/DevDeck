@@ -151,6 +151,7 @@ class BrowserControllerService(
     hostContext: Context,
     desktopMode: Boolean,
   ): WebView {
+    WebViewSanitizer.sanitize(hostContext)
     ensureWebContentsDebuggingEnabled()
     ensureTelemetrySession(tabId)
 
