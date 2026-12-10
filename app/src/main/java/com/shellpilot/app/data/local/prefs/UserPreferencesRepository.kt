@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.shellpilot.app.domain.model.AccountProfile
 import com.shellpilot.app.domain.model.ChatBubbleStyle
+import com.shellpilot.app.domain.model.JarvisConfig
 import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.domain.model.RoutingPreference
 import com.shellpilot.app.domain.model.UiAccentPreset
@@ -35,6 +36,7 @@ data class UserPreferences(
   val accountProfile: AccountProfile = AccountProfile(),
   val floatingSwitcherXFraction: Float = 1.0f,
   val floatingSwitcherYFraction: Float = 0.5f,
+  val jarvisConfig: JarvisConfig = JarvisConfig(),
 )
 
 /**
@@ -87,6 +89,17 @@ class UserPreferencesRepository(
         accountProfile = account,
         floatingSwitcherXFraction = (prefs[KEY_FLOATING_SWITCHER_X] ?: 1.0f).coerceIn(0f, 1f),
         floatingSwitcherYFraction = (prefs[KEY_FLOATING_SWITCHER_Y] ?: 0.5f).coerceIn(0f, 1f),
+        jarvisConfig =
+          JarvisConfig(
+            isEnabled = prefs[KEY_JARVIS_ENABLED] ?: true,
+            wakeWordEnabled = prefs[KEY_JARVIS_WAKE_WORD] ?: true,
+            wakeWordPhrase = prefs[KEY_JARVIS_WAKE_PHRASE] ?: "hey jarvis",
+            voiceOutputEnabled = prefs[KEY_JARVIS_VOICE_OUTPUT] ?: true,
+            voiceName = prefs[KEY_JARVIS_VOICE_NAME] ?: "en-US-default",
+            autoExecuteMid = prefs[KEY_JARVIS_AUTO_MID] ?: true,
+            autoExecuteCritical = prefs[KEY_JARVIS_AUTO_CRITICAL] ?: false,
+            speechRate = (prefs[KEY_JARVIS_SPEECH_RATE] ?: 1.0f).coerceIn(0.5f, 2.0f),
+          ),
       )
     }
 
@@ -149,6 +162,19 @@ class UserPreferencesRepository(
     }
   }
 
+  suspend fun setJarvisConfig(config: JarvisConfig) {
+    dataStore.edit {
+      it[KEY_JARVIS_ENABLED] = config.isEnabled
+      it[KEY_JARVIS_WAKE_WORD] = config.wakeWordEnabled
+      it[KEY_JARVIS_WAKE_PHRASE] = config.wakeWordPhrase.trim().ifEmpty { "hey jarvis" }
+      it[KEY_JARVIS_VOICE_OUTPUT] = config.voiceOutputEnabled
+      it[KEY_JARVIS_VOICE_NAME] = config.voiceName
+      it[KEY_JARVIS_AUTO_MID] = config.autoExecuteMid
+      it[KEY_JARVIS_AUTO_CRITICAL] = config.autoExecuteCritical
+      it[KEY_JARVIS_SPEECH_RATE] = config.speechRate.coerceIn(0.5f, 2.0f)
+    }
+  }
+
   companion object {
     private val storesByPath = java.util.concurrent.ConcurrentHashMap<String, DataStore<Preferences>>()
 
@@ -185,5 +211,13 @@ class UserPreferencesRepository(
     private val KEY_ACCOUNT_AVATAR_PRESET = intPreferencesKey("account_avatar_preset")
     private val KEY_FLOATING_SWITCHER_X = floatPreferencesKey("floating_switcher_x")
     private val KEY_FLOATING_SWITCHER_Y = floatPreferencesKey("floating_switcher_y")
+    private val KEY_JARVIS_ENABLED = booleanPreferencesKey("jarvis_enabled")
+    private val KEY_JARVIS_WAKE_WORD = booleanPreferencesKey("jarvis_wake_word")
+    private val KEY_JARVIS_WAKE_PHRASE = stringPreferencesKey("jarvis_wake_phrase")
+    private val KEY_JARVIS_VOICE_OUTPUT = booleanPreferencesKey("jarvis_voice_output")
+    private val KEY_JARVIS_VOICE_NAME = stringPreferencesKey("jarvis_voice_name")
+    private val KEY_JARVIS_AUTO_MID = booleanPreferencesKey("jarvis_auto_mid")
+    private val KEY_JARVIS_AUTO_CRITICAL = booleanPreferencesKey("jarvis_auto_critical")
+    private val KEY_JARVIS_SPEECH_RATE = floatPreferencesKey("jarvis_speech_rate")
   }
 }

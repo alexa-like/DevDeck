@@ -118,6 +118,8 @@ import com.shellpilot.app.presentation.shell.components.FileExplorerPane
 import com.shellpilot.app.presentation.shell.components.FilesBreadcrumbHeader
 import com.shellpilot.app.presentation.shell.components.GitHubBranchPrSheet
 import com.shellpilot.app.presentation.shell.components.GitHubRepoPickerSheet
+import com.shellpilot.app.presentation.shell.components.JarvisChatOverlay
+import com.shellpilot.app.presentation.shell.components.JarvisFloatingHud
 import com.shellpilot.app.presentation.shell.components.KeySlotEditorSheet
 import com.shellpilot.app.presentation.shell.components.LivePreviewModalDialog
 import com.shellpilot.app.presentation.shell.components.LivePreviewPaneContent
@@ -172,11 +174,18 @@ fun MainScreen(
   }
 
   BackHandler(
+    enabled = uiState.isJarvisChatOpen && !uiState.isSettingsOpen && !uiState.isThemesPickerOpen
+  ) {
+    onEvent(MainUiEvent.SetJarvisChatOpen(false))
+  }
+
+  BackHandler(
     enabled =
       !drawerState.isOpen &&
         !isPagesSwitcherOpen &&
         !uiState.isSettingsOpen &&
         !uiState.isPreviewViewerOpen &&
+        !uiState.isJarvisChatOpen &&
         uiState.activeTab == WorkspaceTab.FILES &&
         uiState.selectedFilePreview == null &&
         uiState.currentDirectory.isNotEmpty()
@@ -190,6 +199,7 @@ fun MainScreen(
         !isPagesSwitcherOpen &&
         !uiState.isSettingsOpen &&
         !uiState.isPreviewViewerOpen &&
+        !uiState.isJarvisChatOpen &&
         (uiState.activeTab != WorkspaceTab.FILES ||
           (uiState.selectedFilePreview == null && uiState.currentDirectory.isEmpty())) &&
         uiState.activeTab != WorkspaceTab.AGENT
@@ -608,6 +618,49 @@ fun MainScreen(
             onClick = { isPagesSwitcherOpen = true },
           )
         }
+
+        if (uiState.jarvisConfig.isEnabled && !isPagesSwitcherOpen && !uiState.isJarvisChatOpen) {
+          JarvisFloatingHud(
+            jarvisState = uiState.jarvisState,
+            onClick = { onEvent(MainUiEvent.SetJarvisChatOpen(true)) },
+            modifier =
+              Modifier.align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 58.dp, end = 12.dp),
+          )
+        }
+
+        JarvisChatOverlay(
+          isOpen = uiState.isJarvisChatOpen,
+          jarvisState = uiState.jarvisState,
+          messages = uiState.jarvisMessages,
+          voiceOutputEnabled = uiState.jarvisConfig.voiceOutputEnabled,
+          liveTranscript = uiState.jarvisLiveTranscript,
+          voiceError = uiState.jarvisVoiceError,
+          onClose = { onEvent(MainUiEvent.SetJarvisChatOpen(false)) },
+          onSendQuery = { query -> onEvent(MainUiEvent.SendJarvisQuery(query)) },
+          onToggleVoiceInput = { onEvent(MainUiEvent.ToggleJarvisVoiceInput) },
+          onToggleVoiceOutput = { enabled ->
+            onEvent(
+              MainUiEvent.UpdateJarvisConfig(
+                uiState.jarvisConfig.copy(voiceOutputEnabled = enabled)
+              )
+            )
+          },
+          onReplayAudio = { messageId ->
+            onEvent(MainUiEvent.ReplayJarvisMessageAudio(messageId))
+          },
+          onResolveApproval = { messageId, approve ->
+            onEvent(MainUiEvent.ResolveJarvisApproval(messageId, approve))
+          },
+          onPermissionDenied = {
+            onEvent(
+              MainUiEvent.SetJarvisVoiceError(
+                "Microphone permission is required for voice input."
+              )
+            )
+          },
+        )
 
         AnimatedVisibility(
           visible = isPagesSwitcherOpen,

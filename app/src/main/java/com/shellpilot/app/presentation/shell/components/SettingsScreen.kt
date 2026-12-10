@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Extension
@@ -436,6 +437,8 @@ private fun SettingsMenuList(
             "${uiState.providerConfigs.count { !it.requiresApiKey || it.isKeyConfigured }} READY"
           SettingsSection.LLM_USAGE ->
             "${uiState.providerConfigs.count { it.isKeyConfigured }} KEYS"
+          SettingsSection.JARVIS ->
+            if (uiState.jarvisConfig.isEnabled) "ACTIVE" else "OFF"
           SettingsSection.SANDBOX ->
             uiState.sandboxProviders
               .firstOrNull { it.providerId == uiState.activeSandboxProviderId }
@@ -536,6 +539,7 @@ private fun sectionIcon(section: SettingsSection): ImageVector =
     SettingsSection.APPEARANCE -> Icons.Outlined.Palette
     SettingsSection.PROVIDERS -> Icons.Outlined.Hub
     SettingsSection.LLM_USAGE -> Icons.Outlined.Tune
+    SettingsSection.JARVIS -> Icons.Outlined.AutoAwesome
     SettingsSection.SANDBOX -> Icons.Outlined.Dns
     SettingsSection.ENVIRONMENT_VARIABLES -> Icons.Outlined.Tune
     SettingsSection.CONNECTORS -> Icons.Outlined.Extension
@@ -627,6 +631,12 @@ private fun SettingsSectionContent(
         onSetMarketTelemetryEnabled = { enabled ->
           onEvent(MainUiEvent.SetMarketTelemetryEnabled(enabled))
         },
+      )
+
+    SettingsSection.JARVIS ->
+      JarvisSettingsPane(
+        config = uiState.jarvisConfig,
+        onUpdateConfig = { config -> onEvent(MainUiEvent.UpdateJarvisConfig(config)) },
       )
 
     SettingsSection.LLM_USAGE ->

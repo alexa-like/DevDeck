@@ -15,6 +15,7 @@ import com.shellpilot.app.domain.agent.AgentToolRegistry
 import com.shellpilot.app.domain.agent.ConnectorToolPlugins
 import com.shellpilot.app.domain.agent.PermissionGateManager
 import com.shellpilot.app.data.git.GitHubRepositoryClient
+import com.shellpilot.app.data.jarvis.JarvisEngine
 import com.shellpilot.app.data.llm.LiveAgentLlmClient
 import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
 import com.shellpilot.app.data.local.PersistentWorkspaceRepository
@@ -56,6 +57,7 @@ import com.shellpilot.app.domain.browser.BrowserUrlValidator
 import com.shellpilot.app.domain.browser.ValidatedBrowserTarget
 import com.shellpilot.app.domain.model.BrowserState
 import com.shellpilot.app.domain.model.BrowserTabState
+import com.shellpilot.app.domain.model.JarvisState
 import com.shellpilot.app.domain.model.NoteStylePreset
 import com.shellpilot.app.domain.model.RecentEditorFile
 import com.shellpilot.app.domain.model.SettingsSection
@@ -128,6 +130,39 @@ class MainViewModel(
 ) : AndroidViewModel(application) {
 
   private val openRouterOAuthPkce = OpenRouterOAuthPkce()
+  private var jarvisEngineInstance: JarvisEngine? = null
+
+  private fun getOrCreateJarvisEngine(): JarvisEngine {
+    jarvisEngineInstance?.let { return it }
+    val executor =
+      FileToolExecutor(
+        fileRepository = fileRepository,
+        sandboxTransport = sandboxTransport,
+        marketStreamSource = marketStreamSource,
+        gitSyncPort = gitSyncPort,
+        webSearchPort = BraveWebSearchClient(keyVaultRepository),
+      )
+    return JarvisEngine(
+      context = getApplication(),
+      llmClient = llmClient,
+      toolExecutor = executor,
+    ).also { engine ->
+      jarvisEngineInstance = engine
+      engine.updateConfig(_uiState.value.jarvisConfig)
+      engine.state
+        .onEach { state -> _uiState.update { it.copy(jarvisState = state) } }
+        .launchIn(viewModelScope)
+      engine.messages
+        .onEach { msgs -> _uiState.update { it.copy(jarvisMessages = msgs) } }
+        .launchIn(viewModelScope)
+      engine.liveTranscript
+        .onEach { transcript -> _uiState.update { it.copy(jarvisLiveTranscript = transcript) } }
+        .launchIn(viewModelScope)
+      engine.voiceError
+        .onEach { error -> _uiState.update { it.copy(jarvisVoiceError = error) } }
+        .launchIn(viewModelScope)
+    }
+  }
 
   constructor(application: Application) : this(
     application = application,
@@ -262,6 +297,7 @@ class MainViewModel(
   @Volatile private var hasUserModifiedAlwaysAllow: Boolean = false
   @Volatile private var hasUserSelectedProject: Boolean = false
   @Volatile private var hasUserMovedFloatingSwitcher: Boolean = false
+  @Volatile private var hasUserModifiedJarvis: Boolean = false
   private val startupReady = CompletableDeferred<Unit>()
   private val persistMessagesMutex = Mutex()
   private var persistedMessagesChatId: String? = null
@@ -357,6 +393,8 @@ class MainViewModel(
               if (hasUserModifiedAppearance) current.chatBubbleStyle else prefs.chatBubbleStyle,
             routingPreference =
               if (hasUserModifiedRoutingPreference) current.routingPreference else prefs.routingPreference,
+            jarvisConfig =
+              if (hasUserModifiedJarvis) current.jarvisConfig else prefs.jarvisConfig,
             isThemeLoaded = true,
           )
         }
@@ -410,6 +448,8 @@ class MainViewModel(
               floatingSwitcherYFraction =
                 if (hasUserMovedFloatingSwitcher) current.floatingSwitcherYFraction
                 else prefs.floatingSwitcherYFraction,
+              jarvisConfig =
+                if (hasUserModifiedJarvis) current.jarvisConfig else prefs.jarvisConfig,
               projects = seededProjects,
               activeProject = targetProject,
               chats = chats,
@@ -443,6 +483,8 @@ class MainViewModel(
               floatingSwitcherYFraction =
                 if (hasUserMovedFloatingSwitcher) current.floatingSwitcherYFraction
                 else prefs.floatingSwitcherYFraction,
+              jarvisConfig =
+                if (hasUserModifiedJarvis) current.jarvisConfig else prefs.jarvisConfig,
             )
           }
           refreshRecentChatsInternal(_uiState.value.projects)
@@ -3678,6 +3720,128 @@ class MainViewModel(
             }
         }
       }
+
+      is MainUiEvent.UpdateJarvisConfig -> {
+        hasUserModifiedJarvis = true
+        _uiState.update { it.copy(jarvisConfig = event.config) }
+        jarvisEngineInstance?.updateConfig(event.config)
+        viewModelScope.launch {
+          userPreferencesRepository.setJarvisConfig(event.config)
+        }
+      }
+
+      is MainUiEvent.SetJarvisChatOpen -> {
+        val engine = getOrCreateJarvisEngine()
+        if (event.isOpen) {
+          engine.clearVoiceError()
+        } else {
+          engine.stopVoiceInput()
+          engine.stopSpeaking()
+        }
+        _uiState.update {
+          it.copy(
+            isJarvisChatOpen = event.isOpen,
+            jarvisMessages = engine.messages.value,
+            jarvisVoiceError = if (event.isOpen) null else it.jarvisVoiceError,
+          )
+        }
+      }
+
+      is MainUiEvent.SendJarvisQuery -> {
+        val query = event.query.trim()
+        if (query.isEmpty()) return
+        val engine = getOrCreateJarvisEngine()
+        val state = _uiState.value
+        val workspaceFiles = state.fileNodes.filter { !it.isDirectory }.map { it.path }
+        viewModelScope.launch {
+          try {
+            engine.processQuery(
+              query = query,
+              projectContext = state.activeProject,
+              workspaceFiles = workspaceFiles,
+              config = state.jarvisConfig,
+            )
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (err: Throwable) {
+            _uiState.update {
+              it.copy(
+                jarvisState = JarvisState.IDLE,
+                jarvisVoiceError = err.localizedMessage ?: "Failed to process JARVIS query.",
+              )
+            }
+          }
+        }
+      }
+
+      is MainUiEvent.ToggleJarvisVoiceInput -> {
+        val engine = getOrCreateJarvisEngine()
+        if (_uiState.value.jarvisState == JarvisState.LISTENING) {
+          engine.stopVoiceInput()
+        } else {
+          engine.startVoiceInput(_uiState.value.jarvisConfig) { spokenQuery, inputSource ->
+            val currentState = _uiState.value
+            val workspaceFiles = currentState.fileNodes.filter { !it.isDirectory }.map { it.path }
+            viewModelScope.launch {
+              try {
+                engine.processQuery(
+                  query = spokenQuery,
+                  projectContext = currentState.activeProject,
+                  workspaceFiles = workspaceFiles,
+                  config = currentState.jarvisConfig,
+                  source = inputSource,
+                )
+              } catch (cancelled: CancellationException) {
+                throw cancelled
+              } catch (err: Throwable) {
+                _uiState.update {
+                  it.copy(
+                    jarvisState = JarvisState.IDLE,
+                    jarvisVoiceError = err.localizedMessage ?: "Failed to process voice command.",
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+
+      is MainUiEvent.StopJarvisVoiceInput -> {
+        jarvisEngineInstance?.stopVoiceInput()
+      }
+
+      is MainUiEvent.ReplayJarvisMessageAudio -> {
+        val engine = getOrCreateJarvisEngine()
+        engine.replayMessageAudio(event.messageId, _uiState.value.jarvisConfig)
+      }
+
+      is MainUiEvent.ResolveJarvisApproval -> {
+        val engine = getOrCreateJarvisEngine()
+        val currentState = _uiState.value
+        viewModelScope.launch {
+          try {
+            engine.resolvePendingApproval(
+              messageId = event.messageId,
+              projectId = currentState.activeProject.id,
+              approve = event.approve,
+              config = currentState.jarvisConfig,
+            )
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (err: Throwable) {
+            _uiState.update {
+              it.copy(
+                jarvisState = JarvisState.IDLE,
+                jarvisVoiceError = err.localizedMessage ?: "Failed to execute approved action.",
+              )
+            }
+          }
+        }
+      }
+
+      is MainUiEvent.SetJarvisVoiceError -> {
+        _uiState.update { it.copy(jarvisVoiceError = event.message) }
+      }
     }
   }
 
@@ -4401,6 +4565,7 @@ class MainViewModel(
       browserControllerService.destroyTab(tab.id)
     }
     livePreviewManager.close()
+    jarvisEngineInstance?.release()
     (marketStreamSource as? MarketStreamEngine)?.close()
     (sandboxTransport as? SandboxTerminalClient)?.close()
   }

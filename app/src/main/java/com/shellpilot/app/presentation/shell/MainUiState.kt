@@ -20,6 +20,9 @@ import com.shellpilot.app.domain.model.GitHubAuthState
 import com.shellpilot.app.domain.model.GitHubRepoSummary
 import com.shellpilot.app.domain.model.GitWorkspaceSyncState
 import com.shellpilot.app.domain.model.BrowserState
+import com.shellpilot.app.domain.model.JarvisConfig
+import com.shellpilot.app.domain.model.JarvisMessage
+import com.shellpilot.app.domain.model.JarvisState
 import com.shellpilot.app.domain.model.LivePreviewState
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
@@ -142,6 +145,8 @@ data class MainUiState(
   val jarvisState: JarvisState = JarvisState.IDLE,
   val jarvisMessages: List<JarvisMessage> = emptyList(),
   val isJarvisChatOpen: Boolean = false,
+  val jarvisLiveTranscript: String = "",
+  val jarvisVoiceError: String? = null,
   val prootDiagnosticReport: ProotDiagnosticReport = ProotDiagnosticReport(),
   val isRuntimeDiagnosticOpen: Boolean = false,
   val appUpdateState: AppUpdateState = AppUpdateState(),
@@ -491,4 +496,9 @@ sealed interface MainUiEvent {
   data class UpdateJarvisConfig(val config: JarvisConfig) : MainUiEvent
   data class SendJarvisQuery(val query: String) : MainUiEvent
   data class SetJarvisChatOpen(val isOpen: Boolean) : MainUiEvent
+  data object ToggleJarvisVoiceInput : MainUiEvent
+  data object StopJarvisVoiceInput : MainUiEvent
+  data class ReplayJarvisMessageAudio(val messageId: String) : MainUiEvent
+  data class ResolveJarvisApproval(val messageId: String, val approve: Boolean) : MainUiEvent
+  data class SetJarvisVoiceError(val message: String?) : MainUiEvent
 }

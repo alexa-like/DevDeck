@@ -6,10 +6,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -260,9 +262,12 @@ class NavigationAndSettingsTest {
 
     composeRule.onNodeWithTag("settings_screen").assertIsDisplayed()
     SettingsSection.entries.forEach { section ->
-      composeRule.onNodeWithTag("settings_section_card_${section.name.lowercase()}").assertIsDisplayed()
+      val tag = "settings_section_card_${section.name.lowercase()}"
+      composeRule.onNodeWithTag("settings_menu_list").performScrollToNode(hasTestTag(tag))
+      composeRule.onNodeWithTag(tag).assertIsDisplayed()
     }
 
+    composeRule.onNodeWithTag("settings_menu_list").performScrollToNode(hasTestTag("settings_section_card_sandbox"))
     composeRule.onNodeWithTag("settings_section_card_sandbox").performClick()
     composeRule.onNodeWithTag("settings_proot_runtime_card").assertIsDisplayed()
     composeRule.onNodeWithTag("open_runtime_diagnostics_from_settings").performClick()
