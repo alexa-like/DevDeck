@@ -134,6 +134,7 @@ import com.shellpilot.app.domain.model.ExecutionPlanStepStatus
 import com.shellpilot.app.domain.model.LivePreviewState
 import com.shellpilot.app.domain.model.LivePreviewStatus
 import com.shellpilot.app.domain.model.LlmConfig
+import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.QuickSetupConnectorPrompt
 import com.shellpilot.app.domain.model.RiskLevel
 import com.shellpilot.app.domain.model.RoutingPreference
@@ -174,6 +175,9 @@ fun AgentWorkspacePane(
   onInspectPendingHitl: () -> Unit = {},
   onSelectChatModel: (ChatModelSelection) -> Unit = {},
   onSelectRoutingPreference: (RoutingPreference) -> Unit = {},
+  isAutoPingingModels: Boolean = false,
+  onPingAllReadyModels: () -> Unit = {},
+  onSwitchToFastestFreeModel: () -> Unit = {},
   sandboxProviders: List<SavedSandboxProviderConfig> = emptyList(),
   activeSandboxProviderId: String = "docker_local",
   onSelectSandboxProvider: (String) -> Unit = {},
@@ -418,6 +422,9 @@ fun AgentWorkspacePane(
       onSelectChatModel = onSelectChatModel,
       routingPreference = routingPreference,
       onSelectRoutingPreference = onSelectRoutingPreference,
+      isAutoPingingModels = isAutoPingingModels,
+      onPingAllReadyModels = onPingAllReadyModels,
+      onSwitchToFastestFreeModel = onSwitchToFastestFreeModel,
       agentMode = agentMode,
       agentEffort = agentEffort,
       onSelectAgentEffort = onSelectAgentEffort,
@@ -758,6 +765,9 @@ private fun AgentComposerBar(
   onSelectChatModel: (ChatModelSelection) -> Unit,
   routingPreference: RoutingPreference,
   onSelectRoutingPreference: (RoutingPreference) -> Unit,
+  isAutoPingingModels: Boolean,
+  onPingAllReadyModels: () -> Unit,
+  onSwitchToFastestFreeModel: () -> Unit,
   agentMode: AgentMode,
   agentEffort: AgentEffort,
   onSelectAgentEffort: (AgentEffort) -> Unit,
@@ -982,6 +992,9 @@ private fun AgentComposerBar(
               onSelectModel = onSelectChatModel,
               routingPreference = routingPreference,
               onSelectRoutingPreference = onSelectRoutingPreference,
+              isAutoPingingModels = isAutoPingingModels,
+              onPingAllReadyModels = onPingAllReadyModels,
+              onSwitchToFastestFreeModel = onSwitchToFastestFreeModel,
               agentEffort = agentEffort,
               onSelectAgentEffort = onSelectAgentEffort,
               theme = activeTheme,
@@ -1186,6 +1199,9 @@ private fun ChatInputModelSelector(
   onSelectModel: (ChatModelSelection) -> Unit,
   routingPreference: RoutingPreference,
   onSelectRoutingPreference: (RoutingPreference) -> Unit,
+  isAutoPingingModels: Boolean = false,
+  onPingAllReadyModels: () -> Unit = {},
+  onSwitchToFastestFreeModel: () -> Unit = {},
   agentEffort: AgentEffort = AgentEffort.MEDIUM,
   onSelectAgentEffort: (AgentEffort) -> Unit = {},
   theme: AppThemeSpec = ShellTheme.appTheme,
@@ -1194,23 +1210,38 @@ private fun ChatInputModelSelector(
   var showEffortSubmenu by remember { mutableStateOf(false) }
   var showRoutingSubmenu by remember { mutableStateOf(false) }
   val groupedProviders =
-    remember(providerConfigs) {
+    remember(providerConfigs, routingPreference) {
       providerConfigs
         .filter {
           (!it.requiresApiKey || it.isKeyConfigured) &&
             it.enabledModelIds.isNotEmpty()
+        }
+        .filter { provider ->
+          routingPreference != RoutingPreference.ALWAYS_FREE ||
+            provider.enabledModelIds.any { provider.isAlwaysFreeModel(it) }
         }
         .sortedWith(
           compareByDescending<SavedProviderConfig> { it.providerId == "openrouter" || it.slug == "openrouter" }
             .thenBy { it.displayName }
         )
     }
+  val pillLabel =
+    if (routingPreference == RoutingPreference.ALWAYS_FREE && currentSelection is ChatModelSelection.GlobalAuto) {
+      "Free Auto · ${agentEffort.label}"
+    } else {
+      "${currentSelection.displayLabel()} · ${agentEffort.label}"
+    }
 
   Box {
     Surface(
       shape = CircleShape,
       color = ShellTheme.colors.surfaceSubtle,
-      border = BorderStroke(1.dp, ShellTheme.colors.border),
+      border =
+        BorderStroke(
+          1.dp,
+          if (routingPreference == RoutingPreference.ALWAYS_FREE) theme.accent.copy(alpha = 0.65f)
+          else ShellTheme.colors.border,
+        ),
       tonalElevation = 0.dp,
       shadowElevation = 0.dp,
       modifier =
@@ -1231,11 +1262,11 @@ private fun ChatInputModelSelector(
         Icon(
           imageVector = Icons.Outlined.AutoAwesome,
           contentDescription = null,
-          tint = MaterialTheme.colorScheme.onSurface,
+          tint = if (routingPreference == RoutingPreference.ALWAYS_FREE) theme.accent else MaterialTheme.colorScheme.onSurface,
           modifier = Modifier.size(14.dp),
         )
         Text(
-          text = "${currentSelection.displayLabel()} · ${agentEffort.label}",
+          text = pillLabel,
           style = ShellCodeTextStyles.toolBadge,
           color = MaterialTheme.colorScheme.onSurface,
           maxLines = 1,
@@ -1257,7 +1288,7 @@ private fun ChatInputModelSelector(
         showRoutingSubmenu = false
         expanded = false
       },
-      modifier = Modifier.widthIn(min = 250.dp).testTag("chat_model_dropdown"),
+      modifier = Modifier.widthIn(min = 264.dp).testTag("chat_model_dropdown"),
     ) {
       if (showEffortSubmenu || showRoutingSubmenu) {
         Row(
@@ -1357,13 +1388,81 @@ private fun ChatInputModelSelector(
       } else {
         var renderedEffortTrigger = false
         val isGlobalAutoSelected = currentSelection is ChatModelSelection.GlobalAuto
+        val isAlwaysFreeActive = routingPreference == RoutingPreference.ALWAYS_FREE
+
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Surface(
+            onClick = {
+              onSelectRoutingPreference(
+                if (isAlwaysFreeActive) RoutingPreference.BALANCED else RoutingPreference.ALWAYS_FREE
+              )
+            },
+            shape = CircleShape,
+            color = if (isAlwaysFreeActive) theme.accent.copy(alpha = 0.16f) else ShellTheme.colors.surfaceSubtle,
+            border = BorderStroke(1.dp, if (isAlwaysFreeActive) theme.accent else ShellTheme.colors.border),
+            modifier = Modifier.weight(1f).testTag("always_free_mode_toggle"),
+          ) {
+            Text(
+              text = if (isAlwaysFreeActive) "Always Free ✓" else "Always Free",
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = if (isAlwaysFreeActive) theme.accent else MaterialTheme.colorScheme.onSurface,
+              textAlign = TextAlign.Center,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            )
+          }
+
+          Surface(
+            onClick = {
+              if (!isAutoPingingModels) {
+                onPingAllReadyModels()
+              }
+            },
+            shape = CircleShape,
+            color = ShellTheme.colors.surfaceSubtle,
+            border = BorderStroke(1.dp, ShellTheme.colors.border),
+            modifier = Modifier.testTag("chat_ping_ready_models_button"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              if (isAutoPingingModels) {
+                CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp)
+                Text(
+                  text = "Pinging",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = theme.accent,
+                )
+              } else {
+                Icon(
+                  imageVector = Icons.Outlined.Refresh,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSurface,
+                  modifier = Modifier.size(12.dp),
+                )
+                Text(
+                  text = "Ping Ready",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+              }
+            }
+          }
+        }
+        HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
 
         Text(
           text = "Model",
           style = MaterialTheme.typography.labelLarge,
           fontWeight = FontWeight.SemiBold,
           color = theme.textSecondary,
-          modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
         )
 
         DropdownMenuItem(
@@ -1475,20 +1574,83 @@ private fun ChatInputModelSelector(
               )
             }
 
-            provider.enabledModelIds.forEach { modelId ->
+            val displayedModelIds =
+              remember(provider.enabledModelIds, provider.fetchedModels, routingPreference) {
+                val baseIds =
+                  if (routingPreference == RoutingPreference.ALWAYS_FREE) {
+                    provider.enabledModelIds.filter { provider.isAlwaysFreeModel(it) }
+                  } else {
+                    provider.enabledModelIds
+                  }
+                baseIds.sortedWith(
+                  compareBy<String> { modelId ->
+                    when (provider.fetchedModels.firstOrNull { it.id == modelId }?.testStatus) {
+                      ModelTestStatus.PASSED -> 0
+                      ModelTestStatus.TESTING -> 1
+                      ModelTestStatus.UNTESTED, null -> 2
+                      ModelTestStatus.FAILED -> 3
+                    }
+                  }.thenBy { modelId ->
+                    provider.fetchedModels.firstOrNull { it.id == modelId }?.lastLatencyMs ?: Long.MAX_VALUE
+                  }
+                )
+              }
+
+            displayedModelIds.forEach { modelId ->
+              val modelInfo = provider.fetchedModels.firstOrNull { it.id == modelId }
+              val isFreeModel = provider.isAlwaysFreeModel(modelId)
               val isModelSelected =
                 currentSelection is ChatModelSelection.SpecificModel &&
                   currentSelection.providerId == provider.providerId &&
                   currentSelection.modelId == modelId
               DropdownMenuItem(
                 text = {
-                  Text(
-                    text = modelId.substringAfterLast('/'),
-                    style = ShellCodeTextStyles.codeSnippet,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    if (modelInfo != null && modelInfo.testStatus != ModelTestStatus.UNTESTED) {
+                      val dotColor =
+                        when (modelInfo.testStatus) {
+                          ModelTestStatus.PASSED -> ShellTheme.colors.diffAddedText
+                          ModelTestStatus.FAILED -> MaterialTheme.colorScheme.error
+                          ModelTestStatus.TESTING -> theme.accent
+                          ModelTestStatus.UNTESTED -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                      Box(
+                        modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor),
+                      )
+                    }
+                    Text(
+                      text = modelId.substringAfterLast('/'),
+                      style = ShellCodeTextStyles.codeSnippet,
+                      color = MaterialTheme.colorScheme.onSurface,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isFreeModel) {
+                      Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = theme.accent.copy(alpha = 0.14f),
+                      ) {
+                        Text(
+                          text = "FREE",
+                          style = MaterialTheme.typography.labelSmall,
+                          color = theme.accent,
+                          modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                      }
+                    }
+                    val latencyMs = modelInfo?.lastLatencyMs
+                    if (latencyMs != null) {
+                      Text(
+                        text = "${latencyMs}ms",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ShellTheme.colors.secondaryText,
+                      )
+                    }
+                  }
                 },
                 trailingIcon = {
                   if (isModelSelected) {

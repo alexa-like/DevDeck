@@ -15,6 +15,7 @@ import com.shellpilot.app.domain.model.GitWorkspaceSyncState
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
 import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
+import com.shellpilot.app.domain.model.ModelProbeResult
 import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.ProviderApiKeyEntry
@@ -98,6 +99,14 @@ interface KeyVaultRepository {
     status: ModelTestStatus,
     message: String? = null,
   ): Result<Unit>
+  suspend fun updateModelProbeResult(
+    providerId: String,
+    modelId: String,
+    status: ModelTestStatus,
+    message: String? = null,
+    latencyMs: Long? = null,
+    testedAtMs: Long? = null,
+  ): Result<Unit> = updateModelTestStatus(providerId, modelId, status, message)
   suspend fun addManualProviderModel(
     providerId: String,
     modelId: String,
@@ -221,6 +230,22 @@ interface AgentLlmClient {
     Result.failure(UnsupportedOperationException("Not implemented"))
   suspend fun testSingleModel(provider: SavedProviderConfig, modelId: String): Result<String> =
     Result.failure(UnsupportedOperationException("Not implemented"))
+  suspend fun probeModelQuick(
+    provider: SavedProviderConfig,
+    modelId: String,
+  ): Result<ModelProbeResult> {
+    val startNs = System.nanoTime()
+    return testSingleModel(provider, modelId).map { summary ->
+      val elapsed = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+      ModelProbeResult(
+        providerId = provider.providerId,
+        modelId = modelId,
+        success = true,
+        latencyMs = elapsed,
+        message = summary,
+      )
+    }
+  }
   suspend fun planNextTurn(
     project: ProjectContext,
     conversation: List<AgentMessage>,

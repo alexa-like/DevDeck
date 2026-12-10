@@ -1506,23 +1506,43 @@ internal fun ProviderDetailView(
                           }
                         }
 
-                        if (model.tier != ModelTier.UNKNOWN) {
+                        if (model.isAlwaysFree || model.tier != ModelTier.UNKNOWN) {
+                          val badgeText =
+                            when {
+                              model.isAlwaysFree -> "ALWAYS FREE"
+                              else -> model.tier.badge
+                            }
+                          val isFreeBadge = model.isAlwaysFree || model.tier == ModelTier.FREE
                           Surface(
                             shape = MaterialTheme.shapes.extraSmall,
                             color = ShellTheme.colors.surfaceSubtle,
                             border =
                               BorderStroke(
                                 1.dp,
-                                if (model.tier == ModelTier.FREE) ShellTheme.colors.diffAddedText
+                                if (isFreeBadge) ShellTheme.colors.diffAddedText
                                 else ShellTheme.colors.border,
                               ),
                           ) {
                             Text(
-                              text = model.tier.badge,
+                              text = badgeText,
                               style = ShellCodeTextStyles.toolBadge,
                               color =
-                                if (model.tier == ModelTier.FREE) ShellTheme.colors.diffAddedText
+                                if (isFreeBadge) ShellTheme.colors.diffAddedText
                                 else ShellTheme.colors.secondaryText,
+                              modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            )
+                          }
+                        }
+                        if (model.lastLatencyMs != null) {
+                          Surface(
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = ShellTheme.colors.surfaceSubtle,
+                            border = BorderStroke(1.dp, ShellTheme.colors.border),
+                          ) {
+                            Text(
+                              text = "${model.lastLatencyMs}ms",
+                              style = ShellCodeTextStyles.toolBadge,
+                              color = MaterialTheme.colorScheme.primary,
                               modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                             )
                           }

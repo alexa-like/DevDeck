@@ -115,6 +115,9 @@ data class MainUiState(
   val isFetchingModels: Boolean = false,
   val isBatchTestingModels: Boolean = false,
   val testingModelIds: Set<String> = emptySet(),
+  val isAutoPingingModels: Boolean = false,
+  val lastAutoPingSummary: String? = null,
+  val lastAutoPingAtMs: Long = 0L,
   val isTestingLlmConnection: Boolean = false,
   val sandboxProviders: List<SavedSandboxProviderConfig> = emptyList(),
   val activeSandboxProviderId: String = "docker_local",
@@ -342,6 +345,11 @@ sealed interface MainUiEvent {
   ) : MainUiEvent
   data class DismissNotification(val id: Long) : MainUiEvent
   data class SelectChatModel(val selection: ChatModelSelection) : MainUiEvent
+  data class PingAllReadyModels(
+    val alwaysFreeOnly: Boolean = false,
+    val forceAll: Boolean = true,
+  ) : MainUiEvent
+  data class SwitchToFastestFreeModel(val alwaysFreeOnly: Boolean = true) : MainUiEvent
   data class SelectSandboxConfigProvider(val providerId: String) : MainUiEvent
   data class TestSandboxProviderConnection(
     val providerId: String,
@@ -414,6 +422,7 @@ sealed interface MainUiEvent {
   data class SetSharedBackendUrl(val url: String) : MainUiEvent
   data object SyncSharedBackend : MainUiEvent
   data class TestSharedBackendConnection(val urlOverride: String = "") : MainUiEvent
+  data class VerifyBackendDeepLink(val url: String = "") : MainUiEvent
   data object OpenLivePreview : MainUiEvent
   data object CloseLivePreview : MainUiEvent
   data object StartOrResumeLivePreview : MainUiEvent

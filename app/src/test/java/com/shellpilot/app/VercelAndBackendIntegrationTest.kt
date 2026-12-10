@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.shellpilot.app.data.auth.VercelOAuthPkce
@@ -39,12 +40,15 @@ import com.shellpilot.app.domain.model.ExternalConnectorType
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
 import com.shellpilot.app.domain.model.ModelTestStatus
+import com.shellpilot.app.domain.model.ModelTier
 import com.shellpilot.app.domain.model.PRECONFIGURED_PROVIDERS
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.ProviderApiKeyEntry
+import com.shellpilot.app.domain.model.ProviderCatalogEntry
 import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.ProviderKeySlot
 import com.shellpilot.app.domain.model.ProviderModelInfo
+import com.shellpilot.app.domain.model.RoutingPreference
 import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.domain.model.SavedSandboxProviderConfig
 import com.shellpilot.app.domain.model.ToolRiskLevel
@@ -1047,8 +1051,9 @@ class VercelAndBackendIntegrationTest {
     }
 
   @Test
-  fun `llmProvidersAndUsagePane shows Test Connection button and displays health ping latency and status`() {
+  fun `llmProvidersAndUsagePane shows Test Connection and Sync Now buttons with no manual URL input field`() {
     var testedUrl: String? = null
+    var syncClicked = false
     composeRule.setContent {
       ShellPilotTheme {
         LlmProvidersAndUsagePane(
@@ -1067,7 +1072,11 @@ class VercelAndBackendIntegrationTest {
           onStatusMessage = {},
           sharedBackendUrl = "",
           effectiveBackendUrl = "https://shellpilot.vercel.app",
-          backendCapabilities = BackendCapabilities(),
+          backendCapabilities =
+            BackendCapabilities(
+              backendVersion = "2026.12.2",
+              features = listOf("live_keyless_catalog", "shared_model_health"),
+            ),
           backendHealthPing =
             BackendHealthPingResult(
               baseUrl = "https://shellpilot.vercel.app",
@@ -1078,22 +1087,181 @@ class VercelAndBackendIntegrationTest {
               statusLabel = "Online · HTTP 200",
             ),
           onTestSharedBackendConnection = { testedUrl = it },
+          onSyncSharedBackend = { syncClicked = true },
         )
       }
     }
 
-    composeRule.onNodeWithTag("shared_backend_url_input").assertIsDisplayed()
+    // Manual URL text input and Save URL button must not exist
+    composeRule.onNodeWithTag("shared_backend_url_input").assertDoesNotExist()
+    composeRule.onNodeWithTag("shared_backend_save_button").assertDoesNotExist()
+
+    // Info surface, Test Connection, and Sync Now must be displayed
+    composeRule.onNodeWithTag("shared_backend_info_surface").assertIsDisplayed()
     composeRule.onNodeWithTag("shared_backend_test_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("shared_backend_sync_button").assertIsDisplayed()
     composeRule.onNodeWithTag("shared_backend_ping_status").assertIsDisplayed()
     composeRule.onNodeWithText("Online · HTTP 200").assertIsDisplayed()
     composeRule.onNodeWithText("84 ms · 3 models").assertIsDisplayed()
+    composeRule.onNodeWithText("v2026.12.2").assertIsDisplayed()
+
+    composeRule.onNodeWithTag("shared_backend_test_button").performClick()
+    assertEquals("https://shellpilot.vercel.app", testedUrl)
+
+    composeRule.onNodeWithTag("shared_backend_sync_button").performClick()
+    assertTrue(syncClicked)
+  }
+
+  @Test
+  fun `normalizeBackendRootUrl strips full endpoint paths, handles bare hosts and quotes, and preserves loopback`() {
+    val client = ShellPilotBackendClient()
+
+    // Strips endpoint suffixes accidentally entered by user or environment
+    assertEquals("https://my-backend.vercel.app", client.normalizeBackendRootUrl("https://my-backend.vercel.app/api/health"))
+    assertEquals("https://my-backend.vercel.app", client.normalizeBackendRootUrl("https://my-backend.vercel.app/api/capabilities"))
+    assertEquals("https://my-backend.vercel.app", client.normalizeBackendRootUrl("https://my-backend.vercel.app/api/catalog"))
+    assertEquals("https://my-backend.vercel.app", client.normalizeBackendRootUrl("https://my-backend.vercel.app/api/telemetry"))
+    assertEquals("https://my-backend.vercel.app", client.normalizeBackendRootUrl("https://my-backend.vercel.app/api"))
+    assertEquals("https://my-backend.vercel.app", client.normalizeBackendRootUrl("https://my-backend.vercel.app/"))
+
+    // Strips surrounding quotes
+    assertEquals("https://quoted-backend.vercel.app", client.normalizeBackendRootUrl("\"https://quoted-backend.vercel.app\""))
+    assertEquals("https://quoted-backend.vercel.app", client.normalizeBackendRootUrl("'https://quoted-backend.vercel.app'"))
+
+    // Auto-prepends https:// to bare hosts
+    assertEquals("https://bare-host.vercel.app", client.normalizeBackendRootUrl("bare-host.vercel.app"))
+    assertEquals("https://bare-host.vercel.app", client.normalizeBackendRootUrl("bare-host.vercel.app/api/health"))
+
+    // Preserves local loopback http
+    assertEquals("http://localhost:3000", client.normalizeBackendRootUrl("http://localhost:3000"))
+    assertEquals("http://127.0.0.1:8080", client.normalizeBackendRootUrl("http://127.0.0.1:8080/api/health"))
+
+    // Rejects remote insecure http
+    assertNull(client.normalizeBackendRootUrl("http://insecure-backend.com"))
+  }
+
+  @Test
+  fun `remote catalog update merges new models into existing fetchedModels and activates effectiveEnabled without app edits`() =
+    runBlocking {
+      val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+      val vault = SecureKeyVault(app, ioDispatcher = Dispatchers.Unconfined)
+
+      // Initial state has standard default models
+      val initialPollinations = vault.observeProviderConfigs().value.first { it.providerId == "pollinations" }
+      val initialModelIds = initialPollinations.fetchedModels.map { it.id }
+      assertTrue(initialModelIds.contains("openai"))
+
+      // Simulate a new model added to Vercel's /api/catalog without updating the app
+      val newRemoteModel =
+        ProviderModelInfo(
+          id = "deepseek-r1-free",
+          displayName = "DeepSeek R1 (Free)",
+          tier = ModelTier.FREE,
+          isAlwaysFree = true,
+          supportsToolCalling = true,
+        )
+      val updatedCatalogEntry =
+        ProviderCatalogEntry(
+          id = "pollinations",
+          slug = "pollinations",
+          displayName = "Pollinations AI",
+          protocol = LlmProviderType.OPENAI_COMPATIBLE,
+          defaultBaseUrl = "https://gen.pollinations.ai/v1",
+          defaultModel = "openai",
+          keystoreAlias = "byok_pollinations_keyless",
+          requiresApiKey = false,
+          defaultModels = initialPollinations.fetchedModels + listOf(newRemoteModel),
+        )
+
+      vault.applyKeylessCatalogOverrides(listOf(updatedCatalogEntry))
+
+      val updatedPollinations = vault.observeProviderConfigs().value.first { it.providerId == "pollinations" }
+      val updatedModelIds = updatedPollinations.fetchedModels.map { it.id }
+      assertTrue(updatedModelIds.contains("deepseek-r1-free"))
+      assertTrue(updatedPollinations.enabledModelIds.contains("deepseek-r1-free"))
+    }
+
+  @Test
+  fun `freeLlmManagerCard renders mode toggles ping button fastest free action and quick switcher`() {
+    val providers =
+      listOf(
+        SavedProviderConfig(
+          providerId = "pollinations",
+          displayName = "Pollinations AI",
+          slug = "pollinations",
+          protocol = LlmProviderType.OPENAI_COMPATIBLE,
+          baseUrl = "https://gen.pollinations.ai/v1",
+          keystoreAlias = "byok_pollinations_keyless",
+          defaultModel = "openai",
+          fetchedModels = listOf(
+            ProviderModelInfo(
+              id = "openai",
+              displayName = "OpenAI GPT-4o-mini",
+              tier = ModelTier.FREE,
+              isAlwaysFree = true,
+              testStatus = ModelTestStatus.PASSED,
+              lastLatencyMs = 42L,
+            )
+          ),
+          enabledModelIds = listOf("openai"),
+          requiresApiKey = false,
+        )
+      )
+
+    var chosenPreference: RoutingPreference? = null
+    var pingAllClicked = false
+    var fastestFreeClicked = false
+    var selectedChatModel: ChatModelSelection? = null
+
+    composeRule.setContent {
+      ShellPilotTheme {
+        LlmProvidersAndUsagePane(
+          providerConfigs = providers,
+          isTestingKey = false,
+          keyValidationMessage = null,
+          keyValidationSuccess = null,
+          revealedKeySecretsByAlias = emptyMap(),
+          onTestProviderKey = { _, _, _, _, _ -> },
+          onSavePreconfiguredKey = { _, _ -> },
+          onRevokeApiKey = {},
+          onSetKeyRoutingMode = { _, _ -> },
+          onRequestSecretRevealAuth = {},
+          onRevealProviderKey = {},
+          onHideProviderKey = {},
+          onStatusMessage = {},
+          routingPreference = RoutingPreference.BALANCED,
+          chatModelSelection = ChatModelSelection.GlobalAuto,
+          isAutoPingingModels = false,
+          lastAutoPingSummary = "Pinged 1 model(s): 1 ready, 0 unavailable · Fastest: openai (42ms)",
+          onSelectRoutingPreference = { chosenPreference = it },
+          onSelectChatModel = { selectedChatModel = it },
+          onPingAllReadyModels = { pingAllClicked = true },
+          onSwitchToFastestFreeModel = { fastestFreeClicked = true },
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("free_llm_manager_card").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("free_manager_mode_always_free").performScrollTo().performClick()
+    assertEquals(RoutingPreference.ALWAYS_FREE, chosenPreference)
+
+    composeRule.onNodeWithTag("ping_all_ready_models_button").performScrollTo().performClick()
+    assertTrue(pingAllClicked)
+
+    composeRule.onNodeWithTag("switch_fastest_free_button").performScrollTo().performClick()
+    assertTrue(fastestFreeClicked)
+
+    composeRule.onNodeWithTag("auto_ping_summary_banner").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("42ms").performScrollTo().assertIsDisplayed()
 
     composeRule
-      .onNodeWithTag("shared_backend_url_input")
-      .performTextInput("https://custom-proxy.vercel.app")
-    composeRule.onNodeWithTag("shared_backend_test_button").performClick()
-
-    assertEquals("https://custom-proxy.vercel.app", testedUrl)
+      .onNodeWithTag("quick_switch_model_pollinations_openai")
+      .performScrollTo()
+      .performClick()
+    assertEquals(
+      ChatModelSelection.SpecificModel("pollinations", "Pollinations AI", "openai"),
+      selectedChatModel,
+    )
   }
 
   private class FakeKeyVaultRepository(

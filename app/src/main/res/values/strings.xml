@@ -105,4 +105,8 @@
     <string name="vercel_deploy_action_approve">Approve &amp; Deploy</string>
     <string name="shared_backend_title">Shared Telemetry &amp; Live Keyless Catalog</string>
     <string name="shared_backend_sync">Sync Now</string>
+    <string name="free_llm_manager_title">Free &amp; Smart Model Router</string>
+    <string name="action_ping_ready_models">Ping All Ready</string>
+    <string name="action_fastest_free">Fastest Free</string>
+    <string name="label_always_free">ALWAYS FREE</string>
 </resources>

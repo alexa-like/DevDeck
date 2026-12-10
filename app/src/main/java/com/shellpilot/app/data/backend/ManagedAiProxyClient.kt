@@ -81,7 +81,9 @@ class ManagedAiProxyClient(
   val state: StateFlow<ManagedBackendState> = _state.asStateFlow()
 
   fun resetForUrlChange(rawBaseUrl: String): String {
-    val normalized = backendClient.normalizeValidBaseUrl(rawBaseUrl).orEmpty()
+    val normalized =
+      (backendClient.normalizeBackendRootUrl(rawBaseUrl)
+        ?: backendClient.normalizeValidBaseUrl(rawBaseUrl)).orEmpty()
     _state.update { current ->
       if (normalized.isBlank()) {
         ManagedBackendState(
@@ -106,7 +108,9 @@ class ManagedAiProxyClient(
     silent: Boolean = !force,
     timeoutMs: Long = if (force) MANUAL_SYNC_TIMEOUT_MS else preRoutingSyncTimeoutMs,
   ): Result<BackendSyncResult?> {
-    val resolvedUrl = backendClient.normalizeValidBaseUrl(backendUrlProvider()).orEmpty()
+    val resolvedUrl =
+      (backendClient.normalizeBackendRootUrl(backendUrlProvider())
+        ?: backendClient.normalizeValidBaseUrl(backendUrlProvider())).orEmpty()
     if (resolvedUrl.isBlank()) {
       _state.update {
         it.copy(
@@ -192,12 +196,15 @@ class ManagedAiProxyClient(
           }
           val syncedIds =
             (ManagedBackendState.DEFAULT_KEYLESS_PROVIDER_IDS + res.keylessProviders.map { it.id }).toSet()
+          val versionLabel = res.capabilities.backendVersion?.let { " · v$it" }.orEmpty()
+          val featuresCount = res.capabilities.features.size
+          val featLabel = if (featuresCount > 0) " · $featuresCount feature(s)" else ""
           val summary =
-            "Synced ${res.keylessProviders.size} keyless provider(s), ${res.healthModels.size} health metric(s)" +
+            "Synced ${res.keylessProviders.size} keyless provider(s), ${res.healthModels.size} health metric(s)$versionLabel$featLabel" +
               when {
                 res.capabilities.supportsManagedProxy -> " · Managed proxy + failover"
                 res.capabilities.oauthEnabled -> " · Vercel OAuth ready"
-                else -> " · Hobby/Team token mode"
+                else -> " · Direct keyless mode"
               }
           val completedAt = nowMs()
           _state.update {
@@ -238,11 +245,13 @@ class ManagedAiProxyClient(
   suspend fun pingHealth(rawBaseUrl: String): Result<BackendHealthPingResult> {
     val result = backendClient.pingHealth(rawBaseUrl)
     result.onSuccess { ping ->
+      val activeUrl = backendUrlProvider()
       val normalizedActive =
         _state.value.effectiveBaseUrl.ifBlank {
-          backendClient.normalizeValidBaseUrl(backendUrlProvider()).orEmpty()
+          (backendClient.normalizeBackendRootUrl(activeUrl)
+            ?: backendClient.normalizeValidBaseUrl(activeUrl)).orEmpty()
         }
-      if (normalizedActive == ping.baseUrl) {
+      if (normalizedActive.isBlank() || normalizedActive == ping.baseUrl) {
         _state.update {
           it.copy(
             isReachable = ping.ok,

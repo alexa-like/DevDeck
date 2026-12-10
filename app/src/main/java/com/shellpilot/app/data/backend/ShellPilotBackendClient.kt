@@ -26,6 +26,8 @@ data class BackendCapabilities(
   val requiresDeveloperAiKeys: Boolean = false,
   val supportsSharedTelemetry: Boolean = false,
   val managedProxyPath: String? = null,
+  val backendVersion: String? = null,
+  val features: List<String> = emptyList(),
 ) {
   val supportsManagedProxy: Boolean
     get() =
@@ -80,22 +82,62 @@ class ShellPilotBackendClient(
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
 
-  fun normalizeValidBaseUrl(rawUrl: String): String? {
-    val trimmed = rawUrl.trim().trimEnd('/')
+  fun normalizeBackendRootUrl(rawUrl: String): String? {
+    var trimmed = rawUrl.trim().trim('"', '\'').trimEnd('/')
     if (trimmed.isEmpty()) return null
+    if (!trimmed.startsWith("http://", ignoreCase = true) &&
+        !trimmed.startsWith("https://", ignoreCase = true)
+    ) {
+      trimmed = "https://$trimmed"
+    }
     val parsed = trimmed.toHttpUrlOrNull() ?: return null
+    val isHttps = parsed.scheme.equals("https", ignoreCase = true)
+    val hostLower = parsed.host.lowercase(Locale.US)
+    val isLocalLoopback =
+      parsed.scheme.equals("http", ignoreCase = true) &&
+        hostLower in setOf("localhost", "127.0.0.1")
+    if (!isHttps && !isLocalLoopback) return null
+
+    var cleanUrl = trimmed
+    for (suffix in listOf("/api/health", "/api/capabilities", "/api/catalog", "/api/telemetry", "/api")) {
+      if (cleanUrl.endsWith(suffix, ignoreCase = true)) {
+        cleanUrl = cleanUrl.substring(0, cleanUrl.length - suffix.length).trimEnd('/')
+      }
+    }
+    return cleanUrl.ifEmpty { null }
+  }
+
+  fun normalizeValidBaseUrl(rawUrl: String): String? {
+    val trimmed = rawUrl.trim().trim('"', '\'').trimEnd('/')
+    if (trimmed.isEmpty()) return null
+    val parsed =
+      trimmed.toHttpUrlOrNull()
+        ?: if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+          ("https://$trimmed").toHttpUrlOrNull()
+        } else {
+          null
+        }
+        ?: return null
     val isHttps = parsed.scheme.equals("https", ignoreCase = true)
     val isLocalLoopback =
       parsed.scheme.equals("http", ignoreCase = true) &&
         parsed.host.lowercase(Locale.US) in setOf("localhost", "127.0.0.1")
-    return if (isHttps || isLocalLoopback) trimmed else null
+    if (!isHttps && !isLocalLoopback) return null
+    return if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+      trimmed
+    } else {
+      "https://$trimmed"
+    }
   }
 
   suspend fun fetchCapabilities(rawBaseUrl: String): Result<BackendCapabilities> =
     withContext(ioDispatcher) {
       runCatching {
         val baseUrl =
-          normalizeValidBaseUrl(rawBaseUrl)
+          normalizeBackendRootUrl(rawBaseUrl)
+            ?: normalizeValidBaseUrl(rawBaseUrl)
             ?: throw IllegalArgumentException("Backend URL must use HTTPS.")
         getJson("$baseUrl/api/capabilities").let { json ->
           val modes = json.optJSONArray("vercelConnectModes")
@@ -120,6 +162,16 @@ class ShellPilotBackendClient(
               } else {
                 null
               }
+          val featArr = json.optJSONArray("features")
+          val featuresList =
+            buildList {
+              if (featArr != null) {
+                for (i in 0 until featArr.length()) {
+                  featArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+              }
+            }
+          val version = json.optString("backendVersion").takeIf { it.isNotBlank() }
           BackendCapabilities(
             oauthEnabled = json.optBoolean("oauthEnabled", false),
             vercelConnectModes = modeList,
@@ -127,6 +179,8 @@ class ShellPilotBackendClient(
             requiresDeveloperAiKeys = json.optBoolean("requiresDeveloperAiKeys", false),
             supportsSharedTelemetry = json.optBoolean("supportsSharedTelemetry", false),
             managedProxyPath = normalizedProxyPath,
+            backendVersion = version,
+            features = featuresList,
           )
         }
       }
@@ -136,7 +190,8 @@ class ShellPilotBackendClient(
     withContext(ioDispatcher) {
       runCatching {
         val baseUrl =
-          normalizeValidBaseUrl(rawBaseUrl)
+          normalizeBackendRootUrl(rawBaseUrl)
+            ?: normalizeValidBaseUrl(rawBaseUrl)
             ?: throw IllegalArgumentException("Backend URL must use HTTPS.")
         val json = getJson("$baseUrl/api/catalog")
         val version = json.optString("version").takeIf { it.isNotBlank() }
@@ -156,7 +211,8 @@ class ShellPilotBackendClient(
     withContext(ioDispatcher) {
       runCatching {
         val baseUrl =
-          normalizeValidBaseUrl(rawBaseUrl)
+          normalizeBackendRootUrl(rawBaseUrl)
+            ?: normalizeValidBaseUrl(rawBaseUrl)
             ?: throw IllegalArgumentException("Backend URL must use HTTPS.")
         val json = getJson("$baseUrl/api/health")
         val modelsArr = json.optJSONArray("models") ?: JSONArray()
@@ -193,7 +249,8 @@ class ShellPilotBackendClient(
     withContext(ioDispatcher) {
       runCatching {
         val baseUrl =
-          normalizeValidBaseUrl(rawBaseUrl)
+          normalizeBackendRootUrl(rawBaseUrl)
+            ?: normalizeValidBaseUrl(rawBaseUrl)
             ?: throw IllegalArgumentException("Enter a valid HTTPS Vercel backend URL.")
         val capabilities = fetchCapabilities(baseUrl).getOrThrow()
         val (catalogVersion, catalogProviders) =
@@ -212,7 +269,8 @@ class ShellPilotBackendClient(
   suspend fun pingHealth(rawBaseUrl: String): Result<BackendHealthPingResult> =
     withContext(ioDispatcher) {
       val baseUrl =
-        normalizeValidBaseUrl(rawBaseUrl)
+        normalizeBackendRootUrl(rawBaseUrl)
+          ?: normalizeValidBaseUrl(rawBaseUrl)
           ?: return@withContext Result.failure(
             IllegalArgumentException("Enter a valid HTTPS Vercel backend URL.")
           )
@@ -285,7 +343,10 @@ class ShellPilotBackendClient(
   ): Result<Unit> =
     withContext(ioDispatcher) {
       runCatching {
-        val baseUrl = normalizeValidBaseUrl(rawBaseUrl) ?: return@runCatching
+        val baseUrl =
+          normalizeBackendRootUrl(rawBaseUrl)
+            ?: normalizeValidBaseUrl(rawBaseUrl)
+            ?: return@runCatching
         val cleanProvider = providerId.trim()
         val cleanModel = modelId.trim()
         require(cleanProvider.isNotEmpty() && cleanModel.isNotEmpty())

@@ -8,6 +8,10 @@ import { createVercelOAuthStartHandler } from "../api/auth/vercel/start.mjs";
 import callbackHandler from "../api/auth/vercel/callback.mjs";
 import { createVercelOAuthExchangeHandler } from "../api/auth/vercel/exchange.mjs";
 import { TelemetryStore } from "../lib/telemetry-store.mjs";
+import rootHealthHandler from "../../api/health.mjs";
+import rootCapabilitiesHandler from "../../api/capabilities.mjs";
+import rootCatalogHandler from "../../api/catalog.mjs";
+import rootTelemetryHandler from "../../api/telemetry.mjs";
 
 function createMockRes() {
   const headers = new Map();
@@ -32,6 +36,8 @@ function createMockRes() {
 test("capabilities defaults to token-only without developer AI keys when OAuth env is empty", () => {
   const caps = buildCapabilities({});
   assert.equal(caps.ok, true);
+  assert.ok(caps.backendVersion);
+  assert.ok(Array.isArray(caps.features) && caps.features.includes("live_keyless_catalog"));
   assert.equal(caps.oauthEnabled, false);
   assert.deepEqual(caps.vercelConnectModes, ["token"]);
   assert.equal(caps.keylessRoutingMode, "direct_device");
@@ -100,6 +106,33 @@ test("telemetry validates strict schema, rejects prompts/secrets, and aggregates
   assert.equal(snap.models[0].successRate, 1);
   assert.equal(snap.models[0].medianLatencyMs, 1100);
   assert.ok(snap.models[0].trustAdjustment < 0);
+});
+
+test("repo-root /api wrappers respond with 200, CORS headers, and OPTIONS preflight 204", async () => {
+  const optRes = createMockRes();
+  await rootCapabilitiesHandler({ method: "OPTIONS", headers: {} }, optRes);
+  assert.equal(optRes.statusCode, 204);
+  assert.equal(optRes.getHeader("access-control-allow-origin"), "*");
+
+  const capsRes = createMockRes();
+  await rootCapabilitiesHandler({ method: "GET", headers: {} }, capsRes);
+  assert.equal(capsRes.statusCode, 200);
+  assert.equal(capsRes.getHeader("access-control-allow-origin"), "*");
+  assert.equal(capsRes.json().ok, true);
+
+  const healthRes = createMockRes();
+  await rootHealthHandler({ method: "GET", headers: {} }, healthRes);
+  assert.equal(healthRes.statusCode, 200);
+  assert.equal(healthRes.json().ok, true);
+
+  const catRes = createMockRes();
+  await rootCatalogHandler({ method: "GET", headers: {} }, catRes);
+  assert.equal(catRes.statusCode, 200);
+  assert.ok(catRes.json().providers.length >= 3);
+
+  const telOptRes = createMockRes();
+  await rootTelemetryHandler({ method: "OPTIONS", headers: {} }, telOptRes);
+  assert.equal(telOptRes.statusCode, 204);
 });
 
 test("optional Vercel OAuth start/callback/exchange handles unconfigured and PKCE round-trip", async () => {

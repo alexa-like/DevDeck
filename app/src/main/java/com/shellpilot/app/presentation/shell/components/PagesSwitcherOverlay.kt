@@ -631,11 +631,8 @@ private fun PageCardPreviewBody(
     SwitcherPageId.TEAMS -> {
       Text(
         text =
-          when (page) {
-            SwitcherPageId.PRIVATE_SPACE -> "Encrypted isolated vault"
-            SwitcherPageId.TEAMS -> "Shared sessions & review"
-            else -> ""
-          },
+          if (page == SwitcherPageId.PRIVATE_SPACE) "Encrypted isolated vault"
+          else "Shared sessions & review",
         style = MaterialTheme.typography.bodySmall,
         color = ShellTheme.colors.secondaryText,
         maxLines = 2,

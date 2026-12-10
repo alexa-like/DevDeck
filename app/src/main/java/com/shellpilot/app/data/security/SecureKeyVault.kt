@@ -127,6 +127,7 @@ class SecureKeyVault(
             throw IllegalArgumentException("Secret value cannot be blank.")
           }
           prefs.edit().putString(secretPrefKey(alias), trimmed).commit()
+          seedDefaultEnabledModelsForAliasLocked(alias)
           refreshStateLocked()
           Result.success(Unit)
         } catch (t: Throwable) {
@@ -194,7 +195,14 @@ class SecureKeyVault(
               label = cleanLabel,
             )
           )
-          metadataMap[providerId] = existingMeta.copy(keySlots = activeSlots)
+          val seededEnabled =
+            if (existingMeta.enabledModelIds.isNotEmpty()) existingMeta.enabledModelIds
+            else defaultAutoEnableModelIdsForProviderLocked(providerId)
+          metadataMap[providerId] =
+            existingMeta.copy(
+              keySlots = activeSlots,
+              enabledModelIds = seededEnabled,
+            )
           saveProviderMetadataLocked(metadataMap)
           refreshStateLocked()
 
@@ -461,9 +469,15 @@ class SecureKeyVault(
               val prev = previousStatusById[incoming.id]
               val preserved =
                 if (prev != null && incoming.testStatus == ModelTestStatus.UNTESTED) {
-                  incoming.copy(testStatus = prev.testStatus, testMessage = prev.testMessage)
+                  incoming.copy(
+                    testStatus = prev.testStatus,
+                    testMessage = prev.testMessage,
+                    lastLatencyMs = prev.lastLatencyMs,
+                    lastTestedAtMs = prev.lastTestedAtMs,
+                    isAlwaysFree = incoming.isAlwaysFree || prev.isAlwaysFree,
+                  )
                 } else {
-                  incoming
+                  incoming.copy(isAlwaysFree = incoming.isAlwaysFree || (prev?.isAlwaysFree == true))
                 }
               if (prev?.isManual == true) preserved.copy(isManual = true) else preserved
             }
@@ -525,15 +539,79 @@ class SecureKeyVault(
     status: ModelTestStatus,
     message: String?,
   ): Result<Unit> =
+    updateModelProbeResult(
+      providerId = providerId,
+      modelId = modelId,
+      status = status,
+      message = message,
+      latencyMs = null,
+      testedAtMs = null,
+    )
+
+  override suspend fun updateModelProbeResult(
+    providerId: String,
+    modelId: String,
+    status: ModelTestStatus,
+    message: String?,
+    latencyMs: Long?,
+    testedAtMs: Long?,
+  ): Result<Unit> =
     mutex.withLock {
       withContext(ioDispatcher) {
         runCatching {
+          val cleanModelId = modelId.trim()
           val map = loadProviderMetadataLocked().toMutableMap()
           val existing = map[providerId] ?: ProviderModelMetadata()
+          val catalogEntry =
+            remoteCatalogOverrides[providerId]
+              ?: PRECONFIGURED_PROVIDERS.firstOrNull { it.id == providerId }
+          val baseList =
+            if (existing.fetchedModels.isNotEmpty()) {
+              existing.fetchedModels
+            } else {
+              catalogEntry?.defaultModels.orEmpty()
+            }
+          var matched = false
+          val resolvedTestedAt =
+            testedAtMs
+              ?: if (status == ModelTestStatus.PASSED || status == ModelTestStatus.FAILED) {
+                System.currentTimeMillis()
+              } else {
+                null
+              }
           val updatedModels =
-            existing.fetchedModels.map { item ->
-              if (item.id == modelId) item.copy(testStatus = status, testMessage = message)
-              else item
+            baseList.map { item ->
+              if (item.id == cleanModelId) {
+                matched = true
+                item.copy(
+                  testStatus = status,
+                  testMessage = message,
+                  lastLatencyMs = latencyMs ?: item.lastLatencyMs,
+                  lastTestedAtMs = resolvedTestedAt ?: item.lastTestedAtMs,
+                )
+              } else {
+                item
+              }
+            }.let { list ->
+              if (matched || cleanModelId.isEmpty()) {
+                list
+              } else {
+                val (tier, pricingLabel) = ModelTierClassifier.classify(providerId, cleanModelId)
+                val synthesized =
+                  ProviderModelInfo(
+                    id = cleanModelId,
+                    displayName = cleanModelId,
+                    testStatus = status,
+                    testMessage = message,
+                    tier = tier,
+                    pricingLabel = pricingLabel,
+                    categories = ModelCategoryClassifier.classify(cleanModelId, cleanModelId, tier),
+                    isAlwaysFree = catalogEntry?.requiresApiKey == false || tier == ModelTier.FREE,
+                    lastLatencyMs = latencyMs,
+                    lastTestedAtMs = resolvedTestedAt,
+                  )
+                list + synthesized
+              }
             }
           map[providerId] = existing.copy(fetchedModels = updatedModels)
           saveProviderMetadataLocked(map)
@@ -541,6 +619,32 @@ class SecureKeyVault(
         }
       }
     }
+
+  private fun seedDefaultEnabledModelsForAliasLocked(alias: String) {
+    val catalogEntry = PRECONFIGURED_PROVIDERS.firstOrNull { it.keystoreAlias == alias } ?: return
+    val map = loadProviderMetadataLocked().toMutableMap()
+    val existing = map[catalogEntry.id] ?: ProviderModelMetadata()
+    if (existing.enabledModelIds.isEmpty()) {
+      val defaults = defaultAutoEnableModelIdsForProviderLocked(catalogEntry.id)
+      if (defaults.isNotEmpty()) {
+        map[catalogEntry.id] = existing.copy(enabledModelIds = defaults)
+        saveProviderMetadataLocked(map)
+      }
+    }
+  }
+
+  private fun defaultAutoEnableModelIdsForProviderLocked(providerId: String): List<String> {
+    val entry =
+      remoteCatalogOverrides[providerId]
+        ?: PRECONFIGURED_PROVIDERS.firstOrNull { it.id == providerId }
+        ?: return emptyList()
+    return (
+      entry.defaultModels.filter { it.isAlwaysFree || it.tier == ModelTier.FREE }.map { it.id } +
+        entry.defaultModel
+    )
+      .filter { it.isNotBlank() }
+      .distinct()
+  }
 
   override suspend fun addManualProviderModel(
     providerId: String,
@@ -912,7 +1016,20 @@ class SecureKeyVault(
     val meta = metadataMap[entry.id] ?: ProviderModelMetadata()
     val keyEntries = buildApiKeyEntriesLocked(entry.keystoreAlias, meta, unlocked)
     val configured = keyEntries.isNotEmpty()
-    val baseModels = meta.fetchedModels.ifEmpty { entry.defaultModels }
+    val baseModels =
+      if (meta.fetchedModels.isEmpty()) {
+        entry.defaultModels
+      } else {
+        val existingById = meta.fetchedModels.associateBy { it.id }
+        val mergedList = meta.fetchedModels.toMutableList()
+        for (defaultModel in entry.defaultModels) {
+          if (!existingById.containsKey(defaultModel.id)) {
+            mergedList.add(defaultModel)
+          }
+        }
+        mergedList
+      }
+    val defaultAlwaysFreeIds = entry.defaultModels.filter { it.isAlwaysFree }.mapTo(HashSet()) { it.id }
     val resolvedModels =
       baseModels.map { model ->
         val resolvedTier: ModelTier
@@ -925,6 +1042,11 @@ class SecureKeyVault(
           resolvedTier = model.tier
           resolvedLabel = model.pricingLabel
         }
+        val resolvedAlwaysFree =
+          model.isAlwaysFree ||
+            !entry.requiresApiKey ||
+            model.id in defaultAlwaysFreeIds ||
+            resolvedTier == ModelTier.FREE
         val resolvedCats =
           model.categories.ifEmpty {
             ModelCategoryClassifier.classify(
@@ -939,11 +1061,16 @@ class SecureKeyVault(
           tier = resolvedTier,
           pricingLabel = resolvedLabel,
           categories = resolvedCats,
+          isAlwaysFree = resolvedAlwaysFree,
         )
       }
     val effectiveEnabled =
       if (meta.enabledModelIds.isNotEmpty()) {
-        meta.enabledModelIds
+        if (!entry.requiresApiKey) {
+          (meta.enabledModelIds + entry.defaultModels.map { it.id }).distinct()
+        } else {
+          meta.enabledModelIds
+        }
       } else if (!entry.requiresApiKey) {
         if (entry.id == "kilo-gateway-free") {
           listOf(entry.defaultModel.ifBlank { "kilo-auto/free" })
@@ -1137,6 +1264,18 @@ class SecureKeyVault(
                       supportsVision = supportsVision,
                     )
                   }
+                val lastLatencyMs =
+                  if (mObj.has("lastLatencyMs") && !mObj.isNull("lastLatencyMs")) {
+                    mObj.optLong("lastLatencyMs").takeIf { it > 0L }
+                  } else {
+                    null
+                  }
+                val lastTestedAtMs =
+                  if (mObj.has("lastTestedAtMs") && !mObj.isNull("lastTestedAtMs")) {
+                    mObj.optLong("lastTestedAtMs").takeIf { it > 0L }
+                  } else {
+                    null
+                  }
                 add(
                   ProviderModelInfo(
                     id = id,
@@ -1149,6 +1288,9 @@ class SecureKeyVault(
                     supportsVision = supportsVision,
                     categories = parsedCategories,
                     isManual = mObj.optBoolean("isManual", false),
+                    isAlwaysFree = mObj.optBoolean("isAlwaysFree", tier == ModelTier.FREE),
+                    lastLatencyMs = lastLatencyMs,
+                    lastTestedAtMs = lastTestedAtMs,
                   )
                 )
               }
@@ -1232,6 +1374,15 @@ class SecureKeyVault(
             }
             if (model.isManual) {
               put("isManual", true)
+            }
+            if (model.isAlwaysFree) {
+              put("isAlwaysFree", true)
+            }
+            if (model.lastLatencyMs != null) {
+              put("lastLatencyMs", model.lastLatencyMs)
+            }
+            if (model.lastTestedAtMs != null) {
+              put("lastTestedAtMs", model.lastTestedAtMs)
             }
             if (model.categories.isNotEmpty()) {
               put("categories", JSONArray(model.categories.map { it.name }))

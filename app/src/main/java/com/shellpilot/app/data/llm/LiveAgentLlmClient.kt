@@ -17,6 +17,7 @@ import com.shellpilot.app.domain.model.ExecutionPlanStepStatus
 import com.shellpilot.app.domain.model.GitSyncAction
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
+import com.shellpilot.app.domain.model.ModelProbeResult
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.ProviderModelInfo
 import com.shellpilot.app.domain.model.RoutingPreference
@@ -95,6 +96,17 @@ class LiveAgentLlmClient(
 
   private val redirectControlledClient: OkHttpClient by lazy {
     okHttpClient.newBuilder()
+      .followRedirects(false)
+      .followSslRedirects(false)
+      .build()
+  }
+
+  private val probeControlledClient: OkHttpClient by lazy {
+    okHttpClient.newBuilder()
+      .connectTimeout(PROBE_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+      .readTimeout(PROBE_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+      .writeTimeout(PROBE_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+      .callTimeout(PROBE_TOTAL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
       .followRedirects(false)
       .followSslRedirects(false)
       .build()
@@ -293,10 +305,25 @@ class LiveAgentLlmClient(
       }
     }
 
+  override suspend fun probeModelQuick(
+    provider: SavedProviderConfig,
+    modelId: String,
+  ): Result<ModelProbeResult> =
+    executeModelProbe(provider = provider, modelId = modelId, fastTimeout = true)
+
   override suspend fun testSingleModel(
     provider: SavedProviderConfig,
     modelId: String,
   ): Result<String> =
+    executeModelProbe(provider = provider, modelId = modelId, fastTimeout = false).map { probe ->
+      "Verified ${probe.modelId} · ${probe.message}"
+    }
+
+  private suspend fun executeModelProbe(
+    provider: SavedProviderConfig,
+    modelId: String,
+    fastTimeout: Boolean,
+  ): Result<ModelProbeResult> =
     withContext(ioDispatcher) {
       runCatching {
         val cleanModel = modelId.trim()
@@ -309,9 +336,18 @@ class LiveAgentLlmClient(
           ProviderModelRouter.resolveValidatedUrl(
             baseUrlOverride?.takeIf { it.isNotBlank() } ?: provider.baseUrl
           )
+        val probeClient = if (fastTimeout) probeControlledClient else redirectControlledClient
 
         var lastError: Throwable? = null
         for ((keyAlias, apiKey) in keys) {
+          val candidate =
+            RoutedCandidate(
+              provider = provider,
+              modelId = cleanModel,
+              apiKey = apiKey,
+              baseUrl = effectiveBase,
+              keyAlias = keyAlias,
+            )
           val startedAtNs = System.nanoTime()
           val request =
             if (provider.providerId == AI_HORDE_PROVIDER_ID) {
@@ -326,12 +362,16 @@ class LiveAgentLlmClient(
             }
           val result =
             runCatching {
-              executeCancellable(request) { response ->
+              executeCancellable(request, client = probeClient) { response ->
                 val elapsedMs = ((System.nanoTime() - startedAtNs) / 1_000_000L).coerceAtLeast(1L)
                 val body = readBoundedUtf8(response.body, MAX_CONTROL_BODY_BYTES)
                 if (!response.isSuccessful) {
                   val errDetail = extractReadableError(body)
-                  throw IllegalStateException(formatHttpStatus("HTTP", response.code, response.message, errDetail))
+                  throw ProviderHttpException(
+                    statusCode = response.code,
+                    retryAfterMillis = parseRetryAfterMillis(response.header("Retry-After")),
+                    message = formatHttpStatus("HTTP", response.code, response.message, errDetail),
+                  )
                 }
                 if (provider.providerId == AI_HORDE_PROVIDER_ID) {
                   val available =
@@ -344,22 +384,84 @@ class LiveAgentLlmClient(
                     available.isNotEmpty() &&
                     available.none { it.id.equals(cleanModel, ignoreCase = true) }
                   ) {
-                    throw IllegalStateException("Model $cleanModel is currently offline on AI Horde.")
+                    throw ProviderHttpException(
+                      statusCode = 404,
+                      retryAfterMillis = null,
+                      message = "Model $cleanModel is currently offline on AI Horde.",
+                    )
                   }
-                  return@executeCancellable "Verified $cleanModel · Ready (${elapsedMs}ms) · HTTP ${response.code}"
+                  return@executeCancellable ModelProbeResult(
+                    providerId = provider.providerId,
+                    modelId = cleanModel,
+                    success = true,
+                    latencyMs = elapsedMs,
+                    message = "Ready (${elapsedMs}ms) · HTTP ${response.code}",
+                    httpStatus = response.code,
+                  )
                 }
                 val replyText = verifyLiveCompletionResponse(provider.protocol, body, cleanModel)
                 val preview = replyText.replace('\n', ' ').trim().take(24)
-                "Verified $cleanModel · Ready (${elapsedMs}ms) · \"$preview\" · HTTP ${response.code}"
+                ModelProbeResult(
+                  providerId = provider.providerId,
+                  modelId = cleanModel,
+                  success = true,
+                  latencyMs = elapsedMs,
+                  message = "Ready (${elapsedMs}ms) · \"$preview\" · HTTP ${response.code}",
+                  httpStatus = response.code,
+                )
               }
             }
           if (result.isSuccess) {
-            healthTracker.resetKeyHealth(provider.providerId, keyAlias)
-            return@runCatching result.getOrThrow()
+            val outcome = result.getOrThrow()
+            healthTracker.recordSuccess(candidate, outcome.latencyMs)
+            // Only share anonymous telemetry for keyless open endpoints — never for user BYOK keys.
+            if (!provider.requiresApiKey && apiKey.isBlank()) {
+              managedAiProxyClient?.reportAttemptOutcome(
+                candidate = candidate,
+                viaManagedProxy = false,
+                ok = true,
+                httpStatus = outcome.httpStatus,
+                latencyMs = outcome.latencyMs,
+              )
+              if (managedAiProxyClient == null) {
+                onTelemetryEvent?.invoke(
+                  provider.providerId,
+                  cleanModel,
+                  true,
+                  outcome.httpStatus,
+                  outcome.latencyMs,
+                )
+              }
+            }
+            return@runCatching outcome
           } else {
             val err = result.exceptionOrNull()
             if (err is CancellationException) throw err
-            lastError = err
+            val failureLatencyMs = ((System.nanoTime() - startedAtNs) / 1_000_000L).coerceAtLeast(1L)
+            if (err != null) {
+              healthTracker.recordFailure(candidate, err)
+              if (!provider.requiresApiKey && apiKey.isBlank()) {
+                val httpStatus = (err as? ProviderHttpException)?.statusCode
+                managedAiProxyClient?.reportAttemptOutcome(
+                  candidate = candidate,
+                  viaManagedProxy = false,
+                  ok = false,
+                  httpStatus = httpStatus,
+                  latencyMs = failureLatencyMs,
+                  error = err,
+                )
+                if (managedAiProxyClient == null) {
+                  onTelemetryEvent?.invoke(
+                    provider.providerId,
+                    cleanModel,
+                    false,
+                    httpStatus,
+                    failureLatencyMs,
+                  )
+                }
+              }
+              lastError = err
+            }
           }
         }
         throw (lastError ?: IllegalStateException("Model test failed for $cleanModel."))
@@ -1530,6 +1632,7 @@ class LiveAgentLlmClient(
 
   private suspend fun <T> executeCancellable(
     request: Request,
+    client: OkHttpClient = redirectControlledClient,
     block: suspend (okhttp3.Response) -> T,
   ): T {
     val activeCall = AtomicReference<Call?>(null)
@@ -1539,7 +1642,7 @@ class LiveAgentLlmClient(
     try {
       while (true) {
         currentCoroutineContext().ensureActive()
-        val call = redirectControlledClient.newCall(currentRequest)
+        val call = client.newCall(currentRequest)
         activeCall.set(call)
         val response = call.execute()
         val redirectLocation = response.header("Location")
@@ -2296,6 +2399,9 @@ class LiveAgentLlmClient(
     const val FIRST_TOKEN_TIMEOUT_MS = 25_000L
     const val KEYLESS_PROVIDER_TIMEOUT_MS = 30_000L
     const val AI_HORDE_TIMEOUT_MS = 60_000L
+    const val PROBE_CONNECT_TIMEOUT_MS = 6_000L
+    const val PROBE_READ_TIMEOUT_MS = 8_000L
+    const val PROBE_TOTAL_TIMEOUT_MS = 10_000L
     private const val MAX_IMAGES_PER_TURN = 2
     private const val DEFAULT_PROJECT_RULES_MAX_CHARS = 3_000
     private val SCREENSHOT_BASE64_FIELD_REGEX = Regex("\"screenshot_base64\"\\s*:\\s*\"[^\"]*\"")

@@ -647,7 +647,9 @@ private fun SettingsSectionContent(
         providerUsageSnapshots = uiState.providerUsageSnapshots,
         sharedBackendUrl = uiState.sharedBackendUrl,
         effectiveBackendUrl =
-          uiState.sharedBackendUrl.ifBlank { com.shellpilot.app.BuildConfig.SHELLPILOT_BACKEND_URL },
+          com.shellpilot.app.BuildConfig.SHELLPILOT_BACKEND_URL.trim().trimEnd('/').ifBlank {
+            uiState.sharedBackendUrl
+          },
         backendCapabilities = uiState.backendCapabilities,
         backendSyncStatus = uiState.backendSyncStatus,
         isSyncingBackend = uiState.isSyncingBackend,
@@ -657,6 +659,22 @@ private fun SettingsSectionContent(
         onSyncSharedBackend = { onEvent(MainUiEvent.SyncSharedBackend) },
         onTestSharedBackendConnection = { urlOverride ->
           onEvent(MainUiEvent.TestSharedBackendConnection(urlOverride))
+        },
+        routingPreference = uiState.routingPreference,
+        chatModelSelection = uiState.chatModelSelection,
+        isAutoPingingModels = uiState.isAutoPingingModels,
+        lastAutoPingSummary = uiState.lastAutoPingSummary,
+        onSelectRoutingPreference = { pref ->
+          onEvent(MainUiEvent.SetRoutingPreference(pref))
+        },
+        onSelectChatModel = { sel ->
+          onEvent(MainUiEvent.SelectChatModel(sel))
+        },
+        onPingAllReadyModels = { alwaysFreeOnly ->
+          onEvent(MainUiEvent.PingAllReadyModels(alwaysFreeOnly = alwaysFreeOnly, forceAll = true))
+        },
+        onSwitchToFastestFreeModel = {
+          onEvent(MainUiEvent.SwitchToFastestFreeModel(alwaysFreeOnly = true))
         },
       )
 

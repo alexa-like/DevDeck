@@ -38,10 +38,20 @@ enum class ProviderKeyRoutingMode(val label: String, val description: String) {
 
 enum class RoutingPreference(val label: String, val description: String) {
   BALANCED("Balanced", "Fast for simple requests, stronger models for complex work"),
-  FAST("Fast", "Prioritize low-latency models"),
+  FAST("Fast", "Prioritize low-latency verified models"),
+  ALWAYS_FREE("Always Free", "Only route to always-free & keyless models — never spend paid credits"),
   LOW_COST("Low cost", "Prefer free and lower-priced models"),
   INTELLIGENCE_TOOLS("Intelligence & tools", "Prioritize reasoning and reliable tool use"),
 }
+
+data class ModelProbeResult(
+  val providerId: String,
+  val modelId: String,
+  val success: Boolean,
+  val latencyMs: Long,
+  val message: String,
+  val httpStatus: Int? = null,
+)
 
 data class ProviderApiKeyEntry(
   val keyId: String,
@@ -74,7 +84,13 @@ data class ProviderModelInfo(
   val supportsVision: Boolean? = null,
   val categories: Set<ModelCategory> = emptySet(),
   val isManual: Boolean = false,
+  val isAlwaysFree: Boolean = false,
+  val lastLatencyMs: Long? = null,
+  val lastTestedAtMs: Long? = null,
 ) {
+  val effectiveIsAlwaysFree: Boolean
+    get() = isAlwaysFree || tier == ModelTier.FREE
+
   val effectiveCategories: Set<ModelCategory>
     get() =
       categories.ifEmpty {
@@ -132,6 +148,19 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultModel = "gemini-2.5-flash",
       keystoreAlias = "byok_gemini_api_key",
       apiKeyPortalUrl = "https://aistudio.google.com/apikey",
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            id = "gemini-2.5-flash",
+            displayName = "Gemini 2.5 Flash (Free Tier)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Always Free",
+            contextWindowTokens = 1_000_000,
+            supportsToolCalling = true,
+            supportsVision = true,
+            isAlwaysFree = true,
+          )
+        ),
     ),
     ProviderCatalogEntry(
       id = "groq",
@@ -142,6 +171,27 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultModel = "llama-3.3-70b-versatile",
       keystoreAlias = "byok_groq_api_key",
       apiKeyPortalUrl = "https://console.groq.com/keys",
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            id = "llama-3.3-70b-versatile",
+            displayName = "Llama 3.3 70B Versatile",
+            tier = ModelTier.FREE,
+            pricingLabel = "Always Free",
+            contextWindowTokens = 128_000,
+            supportsToolCalling = true,
+            isAlwaysFree = true,
+          ),
+          ProviderModelInfo(
+            id = "llama-3.1-8b-instant",
+            displayName = "Llama 3.1 8B Instant",
+            tier = ModelTier.FREE,
+            pricingLabel = "Always Free",
+            contextWindowTokens = 128_000,
+            supportsToolCalling = true,
+            isAlwaysFree = true,
+          ),
+        ),
     ),
     ProviderCatalogEntry(
       id = "openrouter",
@@ -152,6 +202,27 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultModel = "openai/gpt-4o-mini",
       keystoreAlias = "byok_openrouter_api_key",
       apiKeyPortalUrl = "https://openrouter.ai/keys",
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            id = "openrouter/free",
+            displayName = "OpenRouter Free Auto",
+            tier = ModelTier.FREE,
+            pricingLabel = "Always Free",
+            contextWindowTokens = 128_000,
+            supportsToolCalling = true,
+            isAlwaysFree = true,
+          ),
+          ProviderModelInfo(
+            id = "qwen/qwen3-coder:free",
+            displayName = "Qwen3 Coder (Free)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Always Free",
+            contextWindowTokens = 128_000,
+            supportsToolCalling = true,
+            isAlwaysFree = true,
+          ),
+        ),
     ),
     ProviderCatalogEntry(
       id = "mistral",
@@ -162,6 +233,18 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultModel = "mistral-large-latest",
       keystoreAlias = "byok_mistral_api_key",
       apiKeyPortalUrl = "https://console.mistral.ai/api-keys",
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            id = "mistral-small-latest",
+            displayName = "Mistral Small (Free Tier)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Always Free",
+            contextWindowTokens = 128_000,
+            supportsToolCalling = true,
+            isAlwaysFree = true,
+          )
+        ),
     ),
     ProviderCatalogEntry(
       id = "deepseek",
@@ -192,6 +275,18 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultModel = "meta/llama-3.1-8b-instruct",
       keystoreAlias = "byok_nvidia_nim_api_key",
       apiKeyPortalUrl = "https://build.nvidia.com/settings/api-keys",
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            id = "meta/llama-3.1-8b-instruct",
+            displayName = "Llama 3.1 8B Instruct (NIM)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Always Free",
+            contextWindowTokens = 128_000,
+            supportsToolCalling = true,
+            isAlwaysFree = true,
+          )
+        ),
     ),
     ProviderCatalogEntry(
       id = "perplexity",
@@ -232,6 +327,18 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultModel = "nvidia/nemotron-3.5-lightning-free",
       keystoreAlias = "byok_vercel_ai_gateway_api_key",
       apiKeyPortalUrl = "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai",
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            id = "nvidia/nemotron-3.5-lightning-free",
+            displayName = "Nemotron 3.5 Lightning Free",
+            tier = ModelTier.FREE,
+            pricingLabel = "Always Free",
+            contextWindowTokens = 128_000,
+            supportsToolCalling = true,
+            isAlwaysFree = true,
+          )
+        ),
     ),
     ProviderCatalogEntry(
       id = "zai",
@@ -242,6 +349,18 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultModel = "glm-4.7-flash",
       keystoreAlias = "byok_zai_api_key",
       apiKeyPortalUrl = "https://z.ai/manage-apikey/apikey-list",
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            id = "glm-4.7-flash",
+            displayName = "GLM-4.7 Flash (Free Tier)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Always Free",
+            contextWindowTokens = 128_000,
+            supportsToolCalling = true,
+            isAlwaysFree = true,
+          )
+        ),
     ),
     ProviderCatalogEntry(
       id = "pollinations",
@@ -259,11 +378,32 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
             id = "openai",
             displayName = "OpenAI (Pollinations Auto)",
             tier = ModelTier.FREE,
-            pricingLabel = "Free",
+            pricingLabel = "Always Free",
             contextWindowTokens = 128_000,
             supportsToolCalling = true,
             supportsVision = true,
-          )
+            isAlwaysFree = true,
+          ),
+          ProviderModelInfo(
+            id = "openai-fast",
+            displayName = "OpenAI Fast (Pollinations)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Always Free",
+            contextWindowTokens = 128_000,
+            supportsToolCalling = true,
+            supportsVision = true,
+            isAlwaysFree = true,
+          ),
+          ProviderModelInfo(
+            id = "qwen-coder",
+            displayName = "Qwen Coder (Pollinations)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Always Free",
+            contextWindowTokens = 128_000,
+            supportsToolCalling = true,
+            supportsVision = false,
+            isAlwaysFree = true,
+          ),
         ),
     ),
     ProviderCatalogEntry(
@@ -282,10 +422,11 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
             id = "kilo-auto/free",
             displayName = "Kilo Auto (Free)",
             tier = ModelTier.FREE,
-            pricingLabel = "Free",
+            pricingLabel = "Always Free",
             contextWindowTokens = 128_000,
             supportsToolCalling = true,
             supportsVision = false,
+            isAlwaysFree = true,
           )
         ),
     ),
@@ -305,10 +446,11 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
             id = "horde",
             displayName = "AI Horde Auto Pool",
             tier = ModelTier.FREE,
-            pricingLabel = "Free",
+            pricingLabel = "Always Free",
             contextWindowTokens = 16_000,
             supportsToolCalling = false,
             supportsVision = false,
+            isAlwaysFree = true,
           )
         ),
     ),
@@ -323,7 +465,7 @@ object ModelTierClassifier {
   ): Pair<ModelTier, String?> {
     if (promptPrice != null && completionPrice != null) {
       return if (promptPrice == 0.0 && completionPrice == 0.0) {
-        ModelTier.FREE to "Free"
+        ModelTier.FREE to "Always Free"
       } else {
         ModelTier.PAID to "Paid"
       }
@@ -331,22 +473,29 @@ object ModelTierClassifier {
 
     val lowerId = modelId.lowercase(Locale.US)
     if (lowerId.endsWith(":free") || lowerId.endsWith("-free") || lowerId.contains(":free") || lowerId.contains("/free")) {
-      return ModelTier.FREE to "Free"
+      return ModelTier.FREE to "Always Free"
     }
 
     return when (providerId) {
       "ollama" -> ModelTier.FREE to "Local"
-      "pollinations", "kilo-gateway-free", "ai-horde" -> ModelTier.FREE to "Free"
-      "groq" -> ModelTier.FREE to "Free Tier"
+      "pollinations", "kilo-gateway-free", "ai-horde" -> ModelTier.FREE to "Always Free"
+      "groq" -> ModelTier.FREE to "Always Free"
+      "nvidia-nim" -> ModelTier.FREE to "Always Free"
       "google" ->
         if (lowerId.contains("flash") || lowerId.contains("gemma")) {
-          ModelTier.FREE to "Free Tier"
+          ModelTier.FREE to "Always Free"
         } else {
           ModelTier.PAID to "Paid"
         }
       "mistral" ->
         if (lowerId.contains("small") || lowerId.contains("nemo") || lowerId.contains("codestral")) {
-          ModelTier.FREE to "Free Tier"
+          ModelTier.FREE to "Always Free"
+        } else {
+          ModelTier.PAID to "Paid"
+        }
+      "zai" ->
+        if (lowerId.contains("flash")) {
+          ModelTier.FREE to "Always Free"
         } else {
           ModelTier.PAID to "Paid"
         }
@@ -470,6 +619,14 @@ data class SavedProviderConfig(
 
   val autoRouteLabel: String
     get() = "$slug/auto"
+
+  fun isAlwaysFreeModel(modelId: String): Boolean {
+    if (!requiresApiKey) return true
+    val info = fetchedModels.firstOrNull { it.id == modelId }
+    if (info != null && (info.isAlwaysFree || info.tier == ModelTier.FREE)) return true
+    if (info?.tier == ModelTier.PAID) return false
+    return ModelTierClassifier.classify(providerId, modelId).first == ModelTier.FREE
+  }
 }
 
 sealed interface ChatModelSelection {

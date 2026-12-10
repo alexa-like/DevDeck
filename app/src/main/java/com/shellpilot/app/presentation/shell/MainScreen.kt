@@ -405,6 +405,13 @@ fun MainScreen(
                         onSelectRoutingPreference = { preference ->
                           onEvent(MainUiEvent.SetRoutingPreference(preference))
                         },
+                        isAutoPingingModels = uiState.isAutoPingingModels,
+                        onPingAllReadyModels = {
+                          onEvent(MainUiEvent.PingAllReadyModels(alwaysFreeOnly = false, forceAll = true))
+                        },
+                        onSwitchToFastestFreeModel = {
+                          onEvent(MainUiEvent.SwitchToFastestFreeModel(alwaysFreeOnly = true))
+                        },
                         sandboxProviders = uiState.sandboxProviders,
                         activeSandboxProviderId = uiState.activeSandboxProviderId,
                         onSelectSandboxProvider = { providerId ->
@@ -487,7 +494,7 @@ fun MainScreen(
                         },
                         projectName = uiState.activeProject.name,
                         projectBranch = uiState.activeProject.branch,
-                        userName = uiState.accountProfile?.username?.takeIf { it.isNotBlank() } ?: "Alex",
+                        userName = uiState.accountProfile.username.takeIf { it.isNotBlank() } ?: "Alex",
                       )
 
                     WorkspaceTab.FILES ->

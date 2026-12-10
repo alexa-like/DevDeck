@@ -1,10 +1,11 @@
-import { BodyLimitError, clientRateLimitKey, readJsonBody, sendJson } from "../lib/http.mjs";
+import { BodyLimitError, clientRateLimitKey, handlePreflight, readJsonBody, sendJson } from "../lib/http.mjs";
 import { defaultTelemetryStore } from "../lib/telemetry-store.mjs";
 
 export function createTelemetryHandler(store = defaultTelemetryStore) {
   return async function handler(req, res) {
+    if (handlePreflight(req, res, "POST, OPTIONS")) return;
     if (req.method !== "POST") {
-      return sendJson(res, 405, { ok: false, error: "Method not allowed" }, { Allow: "POST" });
+      return sendJson(res, 405, { ok: false, error: "Method not allowed" }, { Allow: "POST, OPTIONS" });
     }
     let body;
     try {

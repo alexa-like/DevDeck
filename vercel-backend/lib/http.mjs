@@ -1,7 +1,29 @@
+export const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Accept",
+  "Access-Control-Max-Age": "86400",
+};
+
+export function handlePreflight(req, res, allowedMethods = "GET, POST, OPTIONS") {
+  if (req.method !== "OPTIONS") return false;
+  res.statusCode = 204;
+  for (const [k, v] of Object.entries(CORS_HEADERS)) {
+    res.setHeader(k, v);
+  }
+  res.setHeader("Access-Control-Allow-Methods", allowedMethods);
+  res.setHeader("Cache-Control", "no-store");
+  res.end();
+  return true;
+}
+
 export function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.statusCode = statusCode;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
+  for (const [k, v] of Object.entries(CORS_HEADERS)) {
+    res.setHeader(k, v);
+  }
   for (const [k, v] of Object.entries(extraHeaders)) {
     res.setHeader(k, v);
   }

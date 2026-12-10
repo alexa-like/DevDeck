@@ -72,17 +72,23 @@ class MainActivity : FragmentActivity() {
 
   private fun dispatchOAuthCallback(intent: Intent?) {
     val callback = intent?.data ?: return
-    if (callback.scheme != "shellpilot" || callback.host != "oauth") return
-    val callbackValue = callback.toString()
-    when (callback.path) {
-      "/openrouter" -> {
-        intent.data = null
-        mainViewModel.onEvent(MainUiEvent.OpenRouterOAuthCallback(callbackValue))
+    if (callback.scheme != "shellpilot") return
+    if (callback.host == "oauth") {
+      val callbackValue = callback.toString()
+      when (callback.path) {
+        "/openrouter" -> {
+          intent.data = null
+          mainViewModel.onEvent(MainUiEvent.OpenRouterOAuthCallback(callbackValue))
+        }
+        "/vercel" -> {
+          intent.data = null
+          mainViewModel.onEvent(MainUiEvent.VercelOAuthCallback(callbackValue))
+        }
       }
-      "/vercel" -> {
-        intent.data = null
-        mainViewModel.onEvent(MainUiEvent.VercelOAuthCallback(callbackValue))
-      }
+    } else if (callback.host == "backend" && callback.path == "/verify") {
+      intent.data = null
+      val urlParam = callback.getQueryParameter("url").orEmpty()
+      mainViewModel.onEvent(MainUiEvent.VerifyBackendDeepLink(urlParam))
     }
   }
 }

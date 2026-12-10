@@ -732,6 +732,116 @@ class ProviderRoutingAndModelsTest {
     assertTrue("Trusted fast kilo ($kiloScore) must outrank penalized pollinations ($polScore)", kiloScore < polScore)
   }
 
+  @Test
+  fun `routingPreference ALWAYS_FREE excludes paid models and prioritizes low-latency verified free models`() =
+    runTest {
+      val openaiPaid =
+        SavedProviderConfig(
+          providerId = "openai",
+          displayName = "OpenAI",
+          slug = "openai",
+          protocol = LlmProviderType.OPENAI_COMPATIBLE,
+          baseUrl = "https://api.openai.com/v1",
+          keystoreAlias = "byok_openai_api_key",
+          isKeyConfigured = true,
+          apiKeys = listOf(ProviderApiKeyEntry("k1", "byok_openai_api_key", "Primary")),
+          defaultModel = "gpt-4o",
+          fetchedModels = listOf(
+            ProviderModelInfo("gpt-4o", "GPT-4o", tier = ModelTier.PAID, supportsToolCalling = true, isAlwaysFree = false),
+          ),
+          enabledModelIds = listOf("gpt-4o"),
+          requiresApiKey = true,
+        )
+      val openRouterMixed =
+        SavedProviderConfig(
+          providerId = "openrouter",
+          displayName = "OpenRouter",
+          slug = "openrouter",
+          protocol = LlmProviderType.OPENAI_COMPATIBLE,
+          baseUrl = "https://openrouter.ai/api/v1",
+          keystoreAlias = "byok_openrouter_api_key",
+          isKeyConfigured = true,
+          apiKeys = listOf(ProviderApiKeyEntry("k2", "byok_openrouter_api_key", "Primary")),
+          defaultModel = "openrouter/free",
+          fetchedModels = listOf(
+            ProviderModelInfo(
+              id = "openrouter/free",
+              displayName = "OpenRouter Free Auto",
+              tier = ModelTier.FREE,
+              supportsToolCalling = true,
+              isAlwaysFree = true,
+              testStatus = ModelTestStatus.PASSED,
+              lastLatencyMs = 45L,
+            ),
+            ProviderModelInfo(
+              id = "anthropic/claude-opus-4",
+              displayName = "Claude Opus 4",
+              tier = ModelTier.PAID,
+              supportsToolCalling = true,
+              isAlwaysFree = false,
+            ),
+          ),
+          enabledModelIds = listOf("anthropic/claude-opus-4", "openrouter/free"),
+          requiresApiKey = true,
+        )
+      val pollinations =
+        SavedProviderConfig(
+          providerId = "pollinations",
+          displayName = "Pollinations AI",
+          slug = "pollinations",
+          protocol = LlmProviderType.OPENAI_COMPATIBLE,
+          baseUrl = "https://gen.pollinations.ai/v1",
+          keystoreAlias = "byok_pollinations_keyless",
+          defaultModel = "openai",
+          fetchedModels = listOf(
+            ProviderModelInfo(
+              id = "openai",
+              displayName = "Pollinations OpenAI",
+              tier = ModelTier.FREE,
+              supportsToolCalling = true,
+              isAlwaysFree = true,
+              testStatus = ModelTestStatus.PASSED,
+              lastLatencyMs = 310L,
+            )
+          ),
+          enabledModelIds = listOf("openai"),
+          requiresApiKey = false,
+        )
+      val vault =
+        FakeKeyVaultRepository(
+          providers = listOf(openaiPaid, openRouterMixed, pollinations),
+          selection = ChatModelSelection.GlobalAuto,
+          secrets = mapOf(
+            "byok_openai_api_key" to "sk-paid-key",
+            "byok_openrouter_api_key" to "sk-or-key",
+          ),
+        )
+
+      val alwaysFreeCandidates =
+        ProviderModelRouter.resolveCandidates(
+          keyVault = vault,
+          conversation = listOf(AgentMessage("u1", false, "NOW", "Write a quick hello world")),
+          routingPreference = RoutingPreference.ALWAYS_FREE,
+          baseUrlOverride = null,
+        )
+
+      assertFalse(
+        "Paid OpenAI model must never be routed under ALWAYS_FREE",
+        alwaysFreeCandidates.any { it.provider.providerId == "openai" || it.modelId == "anthropic/claude-opus-4" },
+      )
+      assertTrue(alwaysFreeCandidates.any { it.modelId == "openrouter/free" })
+      assertTrue(alwaysFreeCandidates.any { it.provider.providerId == "pollinations" })
+
+      val fastCandidates =
+        ProviderModelRouter.resolveCandidates(
+          keyVault = vault,
+          conversation = listOf(AgentMessage("u2", false, "NOW", "Say ok")),
+          routingPreference = RoutingPreference.ALWAYS_FREE,
+          baseUrlOverride = null,
+        )
+      assertEquals("openrouter/free", fastCandidates.first().modelId)
+    }
+
   private class FakeKeyVaultRepository(
     providers: List<SavedProviderConfig>,
     selection: ChatModelSelection,

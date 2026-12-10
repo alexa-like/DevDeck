@@ -578,8 +578,9 @@ fun LivePreviewPaneContent(
         }
 
         LivePreviewStatus.RUNNING -> {
+          val detected = previewState.detectedSpec
           val isCliOnly =
-            previewState.detectedSpec?.outputMode == PreviewOutputMode.CLI_STREAM &&
+            detected?.outputMode == PreviewOutputMode.CLI_STREAM &&
               !showCliSnapshotWebView
 
           if (isCliOnly) {
@@ -596,7 +597,7 @@ fun LivePreviewPaneContent(
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 Text(
-                  text = "LIVE CLI / SCRIPT STREAM (${previewState.detectedSpec?.entryFile.orEmpty()})",
+                  text = "LIVE CLI / SCRIPT STREAM (${detected.entryFile})",
                   style = ShellCodeTextStyles.toolBadge,
                   color = ShellTheme.colors.diffAddedText,
                 )
@@ -618,8 +619,8 @@ fun LivePreviewPaneContent(
                 val lines =
                   previewState.cliOutputLines.ifEmpty {
                     listOf(
-                      "$ ${previewState.detectedSpec?.startCommand.orEmpty()}",
-                      "[sandbox] running ${previewState.detectedSpec?.frameworkSummary.orEmpty()}...",
+                      "$ ${detected.startCommand}",
+                      "[sandbox] running ${detected.frameworkSummary}...",
                     )
                   }
                 SelectionContainer {

@@ -422,11 +422,13 @@ internal object ProviderModelRouter {
         healthTracker?.isAvailable(candidate) != false &&
           (!disallowNonToolModels ||
             (candidate.provider.providerId != "ai-horde" &&
-              supportsToolCalling(candidate.provider, candidate.modelId)))
+              supportsToolCalling(candidate.provider, candidate.modelId))) &&
+          (routingPreference != RoutingPreference.ALWAYS_FREE ||
+            candidate.provider.isAlwaysFreeModel(candidate.modelId))
       }
     val healthyEligible =
       healthy.filter { candidate ->
-        isEligible(candidate.provider, candidate.modelId, task)
+        isEligible(candidate.provider, candidate.modelId, task, routingPreference)
       }
     val eligibleIds = healthyEligible.mapTo(HashSet()) { candidateIdentityKey(it) }
     val healthyByokEligible = healthyEligible.filter { it.provider.requiresApiKey }
@@ -468,14 +470,20 @@ internal object ProviderModelRouter {
       }
 
     val merged =
-      if (effectiveSelection is ChatModelSelection.GlobalAuto && routingPreference == RoutingPreference.LOW_COST) {
-        val freeByok =
-          sortedByok.filter { modelInfo(it.provider, it.modelId)?.tier == ModelTier.FREE }
-        val otherByok =
-          sortedByok.filterNot { modelInfo(it.provider, it.modelId)?.tier == ModelTier.FREE }
-        (freeByok + sortedKeyless + otherByok + healthyKeylessFallback).distinctBy(::candidateIdentityKey)
-      } else {
-        (sortedByok + sortedKeyless + healthyKeylessFallback).distinctBy(::candidateIdentityKey)
+      when {
+        effectiveSelection is ChatModelSelection.GlobalAuto &&
+          routingPreference == RoutingPreference.ALWAYS_FREE ->
+          (sortedByok + sortedKeyless + healthyKeylessFallback).distinctBy(::candidateIdentityKey)
+        effectiveSelection is ChatModelSelection.GlobalAuto &&
+          routingPreference == RoutingPreference.LOW_COST -> {
+          val freeByok =
+            sortedByok.filter { it.provider.isAlwaysFreeModel(it.modelId) }
+          val otherByok =
+            sortedByok.filterNot { it.provider.isAlwaysFreeModel(it.modelId) }
+          (freeByok + sortedKeyless + otherByok + healthyKeylessFallback).distinctBy(::candidateIdentityKey)
+        }
+        else ->
+          (sortedByok + sortedKeyless + healthyKeylessFallback).distinctBy(::candidateIdentityKey)
       }
 
     val diversified =
@@ -549,18 +557,21 @@ internal object ProviderModelRouter {
       } else if (provider.enabledModelIds.isNotEmpty()) {
         provider.enabledModelIds
       } else {
-        listOf(provider.defaultModel)
+        (listOf(provider.defaultModel) + provider.fetchedModels.filter { it.effectiveIsAlwaysFree }.map { it.id })
+          .filter { it.isNotBlank() }
+          .distinct()
       }
     val statusById = provider.fetchedModels.associateBy({ it.id }, { it.testStatus })
 
     return rawIds
       .distinct()
-      .filter { isEligible(provider, it, task) }
+      .filter { isEligible(provider, it, task, routingPreference) }
       .sortedWith(
         compareBy<String>(
           { statusPriority(statusById[it] ?: ModelTestStatus.UNTESTED) },
           {
-            modelPriority(provider, it, task, routingPreference) +
+            modelPriority(provider, it, task, routingPreference) * 5 +
+              probeLatencyPenalty(provider, it) +
               (healthTracker?.trustScoreAdjustment(provider.providerId, it) ?: 0)
           },
         )
@@ -585,11 +596,18 @@ internal object ProviderModelRouter {
     val heavy = isHeavyModel(lower)
     val fast = isFastModel(lower)
     val info = modelInfo(provider, modelId)
+    val isFree = provider.isAlwaysFreeModel(modelId)
     return when (preference) {
       RoutingPreference.FAST -> if (fast) 0 else if (heavy) 2 else 1
+      RoutingPreference.ALWAYS_FREE ->
+        when {
+          isFree && fast -> 0
+          isFree -> 1
+          else -> 4
+        }
       RoutingPreference.LOW_COST ->
         when {
-          info?.tier == ModelTier.FREE -> 0
+          isFree -> 0
           info?.inputPricePerMillion != null || info?.outputPricePerMillion != null -> 1
           info?.tier == ModelTier.PAID -> 2
           else -> 3
@@ -604,6 +622,17 @@ internal object ProviderModelRouter {
     }
   }
 
+  private fun probeLatencyPenalty(provider: SavedProviderConfig, modelId: String): Int {
+    val latencyMs = modelInfo(provider, modelId)?.lastLatencyMs ?: return 0
+    return when {
+      latencyMs <= 800L -> -8
+      latencyMs <= 1_800L -> -4
+      latencyMs <= 3_500L -> 0
+      latencyMs <= 6_000L -> 4
+      else -> 9
+    }
+  }
+
   private fun candidatePriority(
     candidate: RoutedCandidate,
     task: RoutingTaskProfile,
@@ -614,6 +643,7 @@ internal object ProviderModelRouter {
     val trustDelta = healthTracker?.trustScoreAdjustment(candidate.provider.providerId, candidate.modelId) ?: 0
     return statusPriority(status) * 20 +
       modelPriority(candidate.provider, candidate.modelId, task, preference) * 5 +
+      probeLatencyPenalty(candidate.provider, candidate.modelId) +
       trustDelta
   }
 
@@ -621,7 +651,11 @@ internal object ProviderModelRouter {
     provider: SavedProviderConfig,
     modelId: String,
     task: RoutingTaskProfile,
+    routingPreference: RoutingPreference = RoutingPreference.BALANCED,
   ): Boolean {
+    if (routingPreference == RoutingPreference.ALWAYS_FREE && !provider.isAlwaysFreeModel(modelId)) {
+      return false
+    }
     val contextWindow = contextWindow(provider, modelId)
     if (task.estimatedInputTokens > contextWindow) return false
     if (task.requiresTools && !supportsToolCalling(provider, modelId)) return false
@@ -838,6 +872,7 @@ internal object ProviderModelRouter {
             contextWindowTokens = obj.optInt("inputTokenLimit").takeIf { it > 0 },
             supportsToolCalling = supportsTools,
             supportsVision = supportsVision,
+            isAlwaysFree = tier == ModelTier.FREE,
             categories =
               ModelCategoryClassifier.classify(
                 modelId = id,
@@ -938,6 +973,7 @@ internal object ProviderModelRouter {
             outputPricePerMillion = completionPrice?.times(1_000_000.0),
             supportsToolCalling = supportsTools,
             supportsVision = supportsVision,
+            isAlwaysFree = tier == ModelTier.FREE,
             categories =
               ModelCategoryClassifier.classify(
                 modelId = id,

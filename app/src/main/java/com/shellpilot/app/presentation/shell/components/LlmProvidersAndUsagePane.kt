@@ -14,6 +14,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -29,6 +35,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,8 +56,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,13 +68,25 @@ import com.shellpilot.app.R
 import com.shellpilot.app.data.backend.BackendCapabilities
 import com.shellpilot.app.data.backend.BackendHealthPingResult
 import com.shellpilot.app.data.llm.ProviderUsageSnapshot
+import com.shellpilot.app.domain.model.ChatModelSelection
 import com.shellpilot.app.domain.model.LlmProviderType
+import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
+import com.shellpilot.app.domain.model.ProviderModelInfo
+import com.shellpilot.app.domain.model.RoutingPreference
 import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
 import java.util.Locale
 
+private data class QuickSwitchModelEntry(
+  val provider: SavedProviderConfig,
+  val modelId: String,
+  val info: ProviderModelInfo?,
+  val isAlwaysFree: Boolean,
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LlmProvidersAndUsagePane(
   providerConfigs: List<SavedProviderConfig>,
@@ -97,9 +120,60 @@ fun LlmProvidersAndUsagePane(
   onSetSharedBackendUrl: (String) -> Unit = {},
   onSyncSharedBackend: () -> Unit = {},
   onTestSharedBackendConnection: (String) -> Unit = {},
+  routingPreference: RoutingPreference = RoutingPreference.BALANCED,
+  chatModelSelection: ChatModelSelection = ChatModelSelection.GlobalAuto,
+  isAutoPingingModels: Boolean = false,
+  lastAutoPingSummary: String? = null,
+  onSelectRoutingPreference: (RoutingPreference) -> Unit = {},
+  onSelectChatModel: (ChatModelSelection) -> Unit = {},
+  onPingAllReadyModels: (alwaysFreeOnly: Boolean) -> Unit = {},
+  onSwitchToFastestFreeModel: () -> Unit = {},
 ) {
   var inputValues by remember { mutableStateOf(mapOf<String, String>()) }
-  var backendUrlDraft by remember(sharedBackendUrl) { mutableStateOf(sharedBackendUrl) }
+  val quickSwitchEntries =
+    remember(providerConfigs, routingPreference) {
+      providerConfigs
+        .filter { !it.requiresApiKey || it.isKeyConfigured || it.apiKeys.isNotEmpty() }
+        .flatMap { provider ->
+          val candidateIds =
+            provider.enabledModelIds
+              .ifEmpty {
+                provider.fetchedModels.map { it.id }.ifEmpty { listOf(provider.defaultModel) }
+              }
+              .distinct()
+          candidateIds.map { modelId ->
+            val info = provider.fetchedModels.firstOrNull { it.id == modelId }
+            val isFree = provider.isAlwaysFreeModel(modelId)
+            QuickSwitchModelEntry(
+              provider = provider,
+              modelId = modelId,
+              info = info,
+              isAlwaysFree = isFree,
+            )
+          }
+        }
+        .filter { entry ->
+          routingPreference != RoutingPreference.ALWAYS_FREE || entry.isAlwaysFree
+        }
+        .sortedWith(
+          compareBy<QuickSwitchModelEntry> { entry ->
+            when (entry.info?.testStatus) {
+              ModelTestStatus.PASSED -> 0
+              ModelTestStatus.TESTING -> 1
+              ModelTestStatus.UNTESTED, null -> 2
+              ModelTestStatus.FAILED -> 3
+            }
+          }
+            .thenByDescending { it.isAlwaysFree }
+            .thenBy { it.info?.lastLatencyMs ?: Long.MAX_VALUE }
+            .thenBy { it.provider.displayName }
+            .thenBy { it.modelId }
+        )
+    }
+  val verifiedReadyCount =
+    remember(quickSwitchEntries) {
+      quickSwitchEntries.count { it.info?.testStatus == ModelTestStatus.PASSED }
+    }
 
   LazyColumn(
     modifier = modifier.fillMaxSize().testTag("llm_providers_usage_pane"),
@@ -200,33 +274,73 @@ fun LlmProvidersAndUsagePane(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
 
+          Surface(
+            shape = MaterialTheme.shapes.small,
+            color = ShellTheme.colors.surfaceSubtle,
+            border = BorderStroke(1.dp, ShellTheme.colors.border),
+            modifier = Modifier.fillMaxWidth().testTag("shared_backend_info_surface"),
+          ) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = effectiveBackendUrl.ifBlank { "Configured in GitHub repository (SHELLPILOT_BACKEND_URL)" },
+                  style = ShellCodeTextStyles.codeSnippet,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
+                )
+                if (backendCapabilities.backendVersion != null) {
+                  Spacer(modifier = Modifier.size(8.dp))
+                  Text(
+                    text = "v${backendCapabilities.backendVersion}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+              }
+              if (backendCapabilities.features.isNotEmpty()) {
+                FlowRow(
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                  modifier = Modifier.padding(top = 2.dp),
+                ) {
+                  backendCapabilities.features.forEach { feature ->
+                    Surface(
+                      shape = MaterialTheme.shapes.extraSmall,
+                      color = MaterialTheme.colorScheme.surface,
+                      border = BorderStroke(1.dp, ShellTheme.colors.border),
+                    ) {
+                      Text(
+                        text = feature,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            OutlinedTextField(
-              value = backendUrlDraft,
-              onValueChange = { backendUrlDraft = it },
-              label = { Text("Vercel Backend URL (optional)") },
-              placeholder = {
-                Text(effectiveBackendUrl.ifBlank { "https://shellpilot-backend.vercel.app" })
-              },
-              singleLine = true,
-              textStyle = ShellCodeTextStyles.codeSnippet,
-              modifier = Modifier.weight(1f).testTag("shared_backend_url_input"),
-              colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = ShellTheme.colors.border,
-              ),
-            )
             OutlinedButton(
-              onClick = { onTestSharedBackendConnection(backendUrlDraft) },
+              onClick = { onTestSharedBackendConnection(effectiveBackendUrl) },
               enabled = !isTestingBackend && !isSyncingBackend,
               shape = MaterialTheme.shapes.small,
               contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
               modifier =
-                Modifier.heightIn(min = 52.dp)
+                Modifier.weight(1f)
+                  .heightIn(min = 48.dp)
                   .testTag("shared_backend_test_button"),
               border = BorderStroke(1.dp, ShellTheme.colors.border),
             ) {
@@ -243,9 +357,29 @@ fun LlmProvidersAndUsagePane(
                 Spacer(modifier = Modifier.size(6.dp))
                 Text(
                   text = stringResource(R.string.action_test_connection),
-                  maxLines = 2,
+                  maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
+              }
+            }
+            Button(
+              onClick = onSyncSharedBackend,
+              enabled = !isSyncingBackend,
+              shape = MaterialTheme.shapes.small,
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+              modifier =
+                Modifier.weight(1f)
+                  .heightIn(min = 48.dp)
+                  .testTag("shared_backend_sync_button"),
+            ) {
+              if (isSyncingBackend) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.size(6.dp))
+                Text("Syncing…")
+              } else {
+                Icon(imageVector = Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.size(6.dp))
+                Text(stringResource(R.string.shared_backend_sync))
               }
             }
           }
@@ -327,38 +461,278 @@ fun LlmProvidersAndUsagePane(
               modifier = Modifier.testTag("shared_backend_status_text"),
             )
           }
+        }
+      }
+    }
+
+    item(key = "free_llm_manager_card") {
+      Card(
+        modifier = Modifier.fillMaxWidth().testTag("free_llm_manager_card"),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, ShellTheme.colors.border),
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+              Icon(
+                imageVector = Icons.Outlined.AutoAwesome,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+              )
+              Text(
+                text = stringResource(R.string.free_llm_manager_title),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+            Surface(
+              shape = MaterialTheme.shapes.small,
+              color = ShellTheme.colors.surfaceSubtle,
+              border = BorderStroke(1.dp, ShellTheme.colors.border),
+            ) {
+              Text(
+                text = if (isAutoPingingModels) "Pinging…" else "$verifiedReadyCount verified",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              )
+            }
+          }
+
+          Text(
+            text = "Pre-pings ready free and BYOK models on-device in parallel so slow or broken endpoints are skipped before routing.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+
+          FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            val modeOptions =
+              listOf(
+                Triple(RoutingPreference.ALWAYS_FREE, "Always Free", "free_manager_mode_always_free"),
+                Triple(RoutingPreference.BALANCED, "Balanced", "free_manager_mode_balanced"),
+                Triple(RoutingPreference.FAST, "Fast", "free_manager_mode_fast"),
+              )
+            modeOptions.forEach { (pref, label, tag) ->
+              val selected = routingPreference == pref
+              FilterChip(
+                selected = selected,
+                onClick = { onSelectRoutingPreference(pref) },
+                label = { Text(label) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag(tag),
+                colors =
+                  FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    selectedLabelColor = MaterialTheme.colorScheme.primary,
+                  ),
+              )
+            }
+          }
 
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             OutlinedButton(
-              onClick = { onSetSharedBackendUrl(backendUrlDraft) },
-              enabled = !isSyncingBackend && !isTestingBackend,
+              onClick = { onPingAllReadyModels(routingPreference == RoutingPreference.ALWAYS_FREE) },
+              enabled = !isAutoPingingModels,
               shape = MaterialTheme.shapes.small,
-              modifier =
-                Modifier.weight(1f)
-                  .heightIn(min = 48.dp)
-                  .testTag("shared_backend_save_button"),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ping_all_ready_models_button"),
               border = BorderStroke(1.dp, ShellTheme.colors.border),
             ) {
-              Text("Save URL")
-            }
-            Button(
-              onClick = onSyncSharedBackend,
-              enabled = !isSyncingBackend,
-              shape = MaterialTheme.shapes.small,
-              modifier =
-                Modifier.weight(1f)
-                  .heightIn(min = 48.dp)
-                  .testTag("shared_backend_sync_button"),
-            ) {
-              if (isSyncingBackend) {
+              if (isAutoPingingModels) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.size(6.dp))
+                Text("Pinging…")
               } else {
                 Icon(imageVector = Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.size(6.dp))
-                Text(stringResource(R.string.shared_backend_sync))
+                Text(stringResource(R.string.action_ping_ready_models))
+              }
+            }
+
+            Button(
+              onClick = onSwitchToFastestFreeModel,
+              enabled = !isAutoPingingModels,
+              shape = MaterialTheme.shapes.small,
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("switch_fastest_free_button"),
+            ) {
+              Icon(imageVector = Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.size(6.dp))
+              Text(stringResource(R.string.action_fastest_free))
+            }
+          }
+
+          if (!lastAutoPingSummary.isNullOrBlank()) {
+            Surface(
+              modifier = Modifier.fillMaxWidth().testTag("auto_ping_summary_banner"),
+              shape = MaterialTheme.shapes.small,
+              color = ShellTheme.colors.surfaceSubtle,
+              border = BorderStroke(1.dp, ShellTheme.colors.border),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Hub,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(16.dp),
+                )
+                Text(
+                  text = lastAutoPingSummary,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+              }
+            }
+          }
+
+          HorizontalDivider(color = ShellTheme.colors.border)
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            val isAutoSelected = chatModelSelection is ChatModelSelection.GlobalAuto
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Auto Multi-Provider Routing",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text =
+                  if (routingPreference == RoutingPreference.ALWAYS_FREE) {
+                    "Restricted to always-free & keyless models"
+                  } else {
+                    "Routes across verified free & BYOK models"
+                  },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            TextButton(
+              onClick = { onSelectChatModel(ChatModelSelection.GlobalAuto) },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("free_manager_select_global_auto"),
+            ) {
+              Text(
+                text = if (isAutoSelected) "Active" else "Use Auto",
+                color = if (isAutoSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+              )
+            }
+          }
+
+          quickSwitchEntries.take(8).forEach { entry ->
+            val isSelected =
+              chatModelSelection is ChatModelSelection.SpecificModel &&
+                chatModelSelection.providerId == entry.provider.providerId &&
+                chatModelSelection.modelId == entry.modelId
+            val statusColor =
+              when (entry.info?.testStatus) {
+                ModelTestStatus.PASSED -> ShellTheme.colors.diffAddedText
+                ModelTestStatus.FAILED -> MaterialTheme.colorScheme.error
+                ModelTestStatus.TESTING -> MaterialTheme.colorScheme.primary
+                ModelTestStatus.UNTESTED, null -> MaterialTheme.colorScheme.onSurfaceVariant
+              }
+            Surface(
+              shape = MaterialTheme.shapes.small,
+              color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else ShellTheme.colors.surfaceSubtle,
+              border =
+                BorderStroke(
+                  1.dp,
+                  if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else ShellTheme.colors.border,
+                ),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Row(
+                  modifier = Modifier.weight(1f),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Box(
+                    modifier = Modifier.size(8.dp).clip(CircleShape).background(statusColor),
+                  )
+                  Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                      text = entry.provider.displayName,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = entry.modelId,
+                      style = ShellCodeTextStyles.codeSnippet,
+                      color = MaterialTheme.colorScheme.onSurface,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      if (entry.isAlwaysFree) {
+                        Surface(
+                          shape = MaterialTheme.shapes.extraSmall,
+                          color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        ) {
+                          Text(
+                            text = stringResource(R.string.label_always_free),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                          )
+                        }
+                      }
+                      val latencyMs = entry.info?.lastLatencyMs
+                      if (latencyMs != null) {
+                        Text(
+                          text = "${latencyMs}ms",
+                          style = ShellCodeTextStyles.codeSnippet,
+                          color = statusColor,
+                        )
+                      }
+                    }
+                  }
+                }
+
+                TextButton(
+                  onClick = {
+                    onSelectChatModel(
+                      ChatModelSelection.SpecificModel(
+                        providerId = entry.provider.providerId,
+                        providerName = entry.provider.displayName,
+                        modelId = entry.modelId,
+                      )
+                    )
+                  },
+                  modifier =
+                    Modifier.heightIn(min = 48.dp)
+                      .testTag("quick_switch_model_${entry.provider.providerId}_${entry.modelId}"),
+                ) {
+                  Text(
+                    text = if (isSelected) "Active" else "Use",
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                  )
+                }
               }
             }
           }

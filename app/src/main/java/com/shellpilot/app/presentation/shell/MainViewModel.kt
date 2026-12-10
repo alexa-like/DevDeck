@@ -26,6 +26,7 @@ import com.shellpilot.app.data.jarvis.JarvisBackgroundService
 import com.shellpilot.app.data.jarvis.JarvisEngine
 import com.shellpilot.app.data.jarvis.JarvisRuntimeBridge
 import com.shellpilot.app.data.llm.LiveAgentLlmClient
+import com.shellpilot.app.data.llm.ModelAutoProbeCoordinator
 import com.shellpilot.app.data.llm.ProviderHealthTracker
 import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
 import com.shellpilot.app.data.local.PersistentWorkspaceRepository
@@ -147,6 +148,7 @@ class MainViewModel(
       healthTracker = healthTracker,
       backendUrlProvider = { BuildConfig.SHELLPILOT_BACKEND_URL.trim().trimEnd('/') },
     ),
+  private val enableStartupAutoProbe: Boolean = false,
 ) : AndroidViewModel(application) {
 
   private val openRouterOAuthPkce = OpenRouterOAuthPkce()
@@ -363,6 +365,7 @@ class MainViewModel(
     healthTracker = deps.healthTracker,
     backendClient = deps.backendClient,
     managedAiProxyClient = deps.managedAiProxyClient,
+    enableStartupAutoProbe = true,
   ) {
     deps.backendUrlRef.set { effectiveBackendUrl() }
     deps.vercelConnectorStateRef.set {
@@ -408,6 +411,9 @@ class MainViewModel(
   private var persistedMessagesChatId: String? = null
   private var persistedMessagesSnapshot: List<AgentMessage> = emptyList()
   private var batchModelTestJob: Job? = null
+  private var autoProbeJob: Job? = null
+  private val autoProbeCoordinator =
+    ModelAutoProbeCoordinator(keyVault = keyVaultRepository, llmClient = llmClient)
   private val notificationCounter = AtomicLong(0L)
 
   private fun nextNotification(
@@ -631,6 +637,9 @@ class MainViewModel(
         refreshSandboxUsageInternal(fetchRemote = false)
       } finally {
         startupReady.complete(Unit)
+        if (enableStartupAutoProbe) {
+          triggerAutoModelProbeSweep(notify = false)
+        }
       }
     }
 
@@ -1588,6 +1597,9 @@ class MainViewModel(
                     keyValidationSuccess = true,
                   )
                 }
+                if (enableStartupAutoProbe) {
+                  triggerAutoModelProbeSweep(providerFilterId = event.providerId, notify = false)
+                }
               }
               .onFailure { err ->
                 val msg = err.message ?: "Failed to add API key."
@@ -1813,7 +1825,7 @@ class MainViewModel(
             keyVaultRepository
               .storeKey(provider.keystoreAlias, chars)
               .onSuccess {
-                val msg = "Saved ${provider.displayName} API key in Android Keystore. Switch to Models to fetch or add models."
+                val msg = "Saved ${provider.displayName} API key in Android Keystore. Ready models are auto-verifying."
                 _uiState.update {
                   it.copy(
                     vaultStatusMessage = msg,
@@ -1821,6 +1833,9 @@ class MainViewModel(
                     keyValidationMessage = "Key saved for ${provider.displayName}.",
                     keyValidationSuccess = true,
                   )
+                }
+                if (enableStartupAutoProbe) {
+                  triggerAutoModelProbeSweep(providerFilterId = event.providerId, notify = false)
                 }
               }
               .onFailure { err ->
@@ -1942,6 +1957,9 @@ class MainViewModel(
                   activeNotification = nextNotification(msg, NotificationTone.SUCCESS),
                 )
               }
+              if (enableStartupAutoProbe) {
+                triggerAutoModelProbeSweep(providerFilterId = provider.providerId, notify = false)
+              }
             }
             .onFailure { err ->
               val msg = "Fetch models failed (${provider.displayName}): ${err.message ?: "Network error"}"
@@ -1961,7 +1979,7 @@ class MainViewModel(
           _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
         _uiState.update { it.copy(testingModelIds = it.testingModelIds + event.modelId) }
         viewModelScope.launch {
-          keyVaultRepository.updateModelTestStatus(
+          keyVaultRepository.updateModelProbeResult(
             providerId = provider.providerId,
             modelId = event.modelId,
             status = ModelTestStatus.TESTING,
@@ -1970,11 +1988,13 @@ class MainViewModel(
           llmClient
             .testSingleModel(provider, event.modelId)
             .onSuccess { summary ->
-              keyVaultRepository.updateModelTestStatus(
+              val parsedLatency = parseLatencyMillis(summary)
+              keyVaultRepository.updateModelProbeResult(
                 providerId = provider.providerId,
                 modelId = event.modelId,
                 status = ModelTestStatus.PASSED,
                 message = summary,
+                latencyMs = parsedLatency,
               )
               _uiState.update {
                 it.copy(
@@ -1985,7 +2005,7 @@ class MainViewModel(
             }
             .onFailure { err ->
               val errMsg = err.message ?: "Verification message failed"
-              keyVaultRepository.updateModelTestStatus(
+              keyVaultRepository.updateModelProbeResult(
                 providerId = provider.providerId,
                 modelId = event.modelId,
                 status = ModelTestStatus.FAILED,
@@ -2023,7 +2043,7 @@ class MainViewModel(
                   targets.map { modelId ->
                     async {
                       gate.withPermit {
-                        keyVaultRepository.updateModelTestStatus(
+                        keyVaultRepository.updateModelProbeResult(
                           providerId = provider.providerId,
                           modelId = modelId,
                           status = ModelTestStatus.TESTING,
@@ -2032,15 +2052,16 @@ class MainViewModel(
                         val res = llmClient.testSingleModel(provider, modelId)
                         res
                           .onSuccess { summary ->
-                            keyVaultRepository.updateModelTestStatus(
+                            keyVaultRepository.updateModelProbeResult(
                               providerId = provider.providerId,
                               modelId = modelId,
                               status = ModelTestStatus.PASSED,
                               message = summary,
+                              latencyMs = parseLatencyMillis(summary),
                             )
                           }
                           .onFailure { err ->
-                            keyVaultRepository.updateModelTestStatus(
+                            keyVaultRepository.updateModelProbeResult(
                               providerId = provider.providerId,
                               modelId = modelId,
                               status = ModelTestStatus.FAILED,
@@ -2189,6 +2210,49 @@ class MainViewModel(
       is MainUiEvent.SelectChatModel -> {
         viewModelScope.launch {
           keyVaultRepository.setChatModelSelection(event.selection)
+        }
+      }
+
+      is MainUiEvent.PingAllReadyModels -> {
+        triggerAutoModelProbeSweep(
+          alwaysFreeOnly = event.alwaysFreeOnly,
+          forceAll = event.forceAll,
+          notify = true,
+        )
+      }
+
+      is MainUiEvent.SwitchToFastestFreeModel -> {
+        viewModelScope.launch {
+          val providers = _uiState.value.providerConfigs
+          val target =
+            autoProbeCoordinator.findFastestReadyTarget(
+              providers = providers,
+              alwaysFreeOnly = event.alwaysFreeOnly,
+            )
+          if (target == null) {
+            val msg = "No ready free model found. Add a key or tap Ping Free Models."
+            _uiState.update {
+              it.copy(activeNotification = nextNotification(msg, NotificationTone.INFO))
+            }
+          } else {
+            val (provider, modelId) = target
+            keyVaultRepository.setChatModelSelection(
+              com.shellpilot.app.domain.model.ChatModelSelection.SpecificModel(
+                providerId = provider.providerId,
+                providerName = provider.displayName,
+                modelId = modelId,
+              )
+            )
+            if (event.alwaysFreeOnly) {
+              hasUserModifiedRoutingPreference = true
+              _uiState.update { it.copy(routingPreference = RoutingPreference.ALWAYS_FREE) }
+              userPreferencesRepository.setRoutingPreference(RoutingPreference.ALWAYS_FREE)
+            }
+            val msg = "Switched to fastest free model: ${provider.displayName} · $modelId"
+            _uiState.update {
+              it.copy(activeNotification = nextNotification(msg, NotificationTone.SUCCESS))
+            }
+          }
         }
       }
 
@@ -3197,9 +3261,9 @@ class MainViewModel(
       }
 
       is MainUiEvent.TestSharedBackendConnection -> {
-        val targetUrl = event.urlOverride.trim().trimEnd('/').ifBlank { effectiveBackendUrl() }
-        if (targetUrl.isBlank()) {
-          val msg = "Enter a Vercel backend URL or configure SHELLPILOT_BACKEND_URL first."
+        val rawTarget = event.urlOverride.trim().trimEnd('/').ifBlank { effectiveBackendUrl() }
+        if (rawTarget.isBlank()) {
+          val msg = "Configure SHELLPILOT_BACKEND_URL in your repository to connect."
           _uiState.update {
             it.copy(
               isTestingBackend = false,
@@ -3209,14 +3273,17 @@ class MainViewModel(
           }
           return
         }
-        if (backendClient.normalizeValidBaseUrl(targetUrl) == null) {
+        val targetUrl =
+          backendClient.normalizeBackendRootUrl(rawTarget)
+            ?: backendClient.normalizeValidBaseUrl(rawTarget)
+        if (targetUrl == null) {
           val msg = "Backend URL must start with https:// (or http://localhost for testing)."
           _uiState.update {
             it.copy(
               isTestingBackend = false,
               backendHealthPing =
                 com.shellpilot.app.data.backend.BackendHealthPingResult(
-                  baseUrl = targetUrl,
+                  baseUrl = rawTarget,
                   ok = false,
                   statusLabel = "Invalid URL · Must use HTTPS",
                 ),
@@ -3250,6 +3317,20 @@ class MainViewModel(
                 )
               }
             }
+        }
+      }
+
+      is MainUiEvent.VerifyBackendDeepLink -> {
+        _uiState.update {
+          it.copy(
+            isSettingsOpen = true,
+            activeSettingsSection = SettingsSection.LLM_USAGE,
+          )
+        }
+        val target = event.url.trim().trimEnd('/').ifBlank { effectiveBackendUrl() }
+        if (target.isNotBlank()) {
+          onEvent(MainUiEvent.TestSharedBackendConnection(target))
+          onEvent(MainUiEvent.SyncSharedBackend)
         }
       }
 
@@ -4952,14 +5033,87 @@ class MainViewModel(
     return true
   }
 
-  private fun effectiveBackendUrl(overrideUrl: String = _uiState.value.sharedBackendUrl): String =
-    overrideUrl.trim().trimEnd('/').ifBlank {
-      BuildConfig.SHELLPILOT_BACKEND_URL.trim().trimEnd('/')
+  private fun effectiveBackendUrl(overrideUrl: String = _uiState.value.sharedBackendUrl): String {
+    val buildConfigUrl = BuildConfig.SHELLPILOT_BACKEND_URL.trim().trimEnd('/')
+    return if (buildConfigUrl.isNotBlank()) {
+      buildConfigUrl
+    } else {
+      overrideUrl.trim().trimEnd('/')
     }
+  }
 
   private suspend fun syncSharedBackendInternal(baseUrl: String, silent: Boolean) {
     if (baseUrl.isBlank()) return
     managedAiProxyClient.ensureSynced(force = true, silent = silent)
+  }
+
+  private fun parseLatencyMillis(summary: String?): Long? {
+    if (summary.isNullOrBlank()) return null
+    return Regex("(\\d+)ms").find(summary)?.groupValues?.getOrNull(1)?.toLongOrNull()
+  }
+
+  private fun triggerAutoModelProbeSweep(
+    providerFilterId: String? = null,
+    alwaysFreeOnly: Boolean = false,
+    forceAll: Boolean = false,
+    notify: Boolean = false,
+  ) {
+    if (_uiState.value.isAutoPingingModels && !forceAll) return
+    autoProbeJob?.cancel()
+    _uiState.update { it.copy(isAutoPingingModels = true) }
+    autoProbeJob =
+      viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        try {
+          val providers = keyVaultRepository.observeProviderConfigs().value
+          val summary =
+            autoProbeCoordinator.runSweep(
+              providers = providers,
+              providerFilterId = providerFilterId,
+              alwaysFreeOnly = alwaysFreeOnly,
+              forceAll = forceAll,
+              onModelStarted = { _, modelId ->
+                _uiState.update { it.copy(testingModelIds = it.testingModelIds + modelId) }
+              },
+              onModelFinished = { _, modelId, _ ->
+                _uiState.update { it.copy(testingModelIds = it.testingModelIds - modelId) }
+              },
+            )
+          val text = summary.toStatusText()
+          _uiState.update {
+            it.copy(
+              isAutoPingingModels = false,
+              lastAutoPingSummary = text,
+              lastAutoPingAtMs = summary.completedAtMs,
+              activeNotification =
+                if (notify) {
+                  nextNotification(
+                    text,
+                    if (summary.passedCount > 0) NotificationTone.SUCCESS else NotificationTone.ERROR,
+                  )
+                } else {
+                  it.activeNotification
+                },
+            )
+          }
+        } catch (ce: CancellationException) {
+          _uiState.update { it.copy(isAutoPingingModels = false) }
+          throw ce
+        } catch (t: Throwable) {
+          Log.w("MainViewModel", "Auto model probe sweep skipped or failed safely.", t)
+          _uiState.update {
+            it.copy(
+              isAutoPingingModels = false,
+              lastAutoPingSummary = t.message ?: "Auto-ping finished with errors",
+              activeNotification =
+                if (notify) {
+                  nextNotification(t.message ?: "Model ping failed", NotificationTone.ERROR)
+                } else {
+                  it.activeNotification
+                },
+            )
+          }
+        }
+      }
   }
 
   private fun updateConnectorState(
