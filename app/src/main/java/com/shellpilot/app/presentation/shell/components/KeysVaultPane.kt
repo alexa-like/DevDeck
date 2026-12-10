@@ -230,38 +230,6 @@ fun KeysVaultPane(
       contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      if (vaultStatusMessage != null) {
-        item {
-          Surface(
-            shape = MaterialTheme.shapes.small,
-            color = ShellTheme.colors.surfaceSubtle,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            modifier = Modifier.fillMaxWidth().testTag("vault_status_banner"),
-          ) {
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text(
-                text = vaultStatusMessage,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-              )
-              IconButton(onClick = onClearStatusMessage) {
-                Icon(
-                  imageVector = Icons.Outlined.Close,
-                  contentDescription = "Dismiss status",
-                  tint = MaterialTheme.colorScheme.onSurface,
-                )
-              }
-            }
-          }
-        }
-      }
 
       // 1. Direct GitHub OAuth & Repo Sync Card
       item {

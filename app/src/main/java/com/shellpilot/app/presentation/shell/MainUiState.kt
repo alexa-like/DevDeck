@@ -58,6 +58,18 @@ enum class ProviderViewMode {
   GRID,
 }
 
+enum class NotificationTone {
+  INFO,
+  SUCCESS,
+  ERROR,
+}
+
+data class FloatingNotification(
+  val id: Long,
+  val message: String,
+  val tone: NotificationTone = NotificationTone.INFO,
+)
+
 data class MainUiState(
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
   val isThemeLoaded: Boolean = false,
@@ -111,6 +123,7 @@ data class MainUiState(
   val isBiometricLockEnabled: Boolean = false,
   val isVaultUnlocked: Boolean = true,
   val vaultStatusMessage: String? = null,
+  val activeNotification: FloatingNotification? = null,
   val gitHubAuthState: GitHubAuthState = GitHubAuthState.SignedOut,
   val gitHubRepos: List<GitHubRepoSummary> = emptyList(),
   val isLoadingRepos: Boolean = false,
@@ -304,6 +317,20 @@ sealed interface MainUiEvent {
     val providerId: String,
     val enabledModelIds: List<String>,
   ) : MainUiEvent
+  data class AddManualProviderModel(
+    val providerId: String,
+    val modelId: String,
+    val displayName: String? = null,
+  ) : MainUiEvent
+  data class RemoveManualProviderModel(
+    val providerId: String,
+    val modelId: String,
+  ) : MainUiEvent
+  data class ShowNotification(
+    val message: String,
+    val tone: NotificationTone = NotificationTone.INFO,
+  ) : MainUiEvent
+  data class DismissNotification(val id: Long) : MainUiEvent
   data class SelectChatModel(val selection: ChatModelSelection) : MainUiEvent
   data class SelectSandboxConfigProvider(val providerId: String) : MainUiEvent
   data class TestSandboxProviderConnection(

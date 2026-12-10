@@ -51,31 +51,22 @@ class ProviderRoutingAndModelsTest {
     assertEquals(17, PRECONFIGURED_PROVIDERS.size)
     PRECONFIGURED_PROVIDERS.forEach { entry ->
       assertTrue("${entry.id} must use HTTPS", entry.defaultBaseUrl.startsWith("https://"))
-      assertTrue("${entry.id} must pre-populate default models", entry.defaultModels.isNotEmpty())
-    }
-    listOf("requesty", "vercel-ai-gateway", "zai").forEach { providerId ->
-      val provider = PRECONFIGURED_PROVIDERS.first { it.id == providerId }
-      assertTrue(
-        "$providerId must provide at least one free model",
-        provider.defaultModels.any { it.tier == ModelTier.FREE },
-      )
+      assertTrue("${entry.id} must define defaultModel", entry.defaultModel.isNotBlank())
+      assertTrue("${entry.id} must define keystoreAlias", entry.keystoreAlias.isNotBlank())
+      assertTrue("${entry.id} must provide API portal URL", entry.apiKeyPortalUrl?.startsWith("https://") == true)
     }
     val keylessProviders = PRECONFIGURED_PROVIDERS.filterNot { it.requiresApiKey }
     assertEquals(
       setOf("pollinations", "kilo-gateway-free", "ai-horde"),
       keylessProviders.map { it.id }.toSet(),
     )
-    assertTrue(keylessProviders.all { it.defaultModels.any { model -> model.tier == ModelTier.FREE } })
     assertEquals("https://gen.pollinations.ai/v1", PRECONFIGURED_PROVIDERS.first { it.id == "pollinations" }.defaultBaseUrl)
     assertEquals("https://ai-gateway.kilo.ai/api/v1", PRECONFIGURED_PROVIDERS.first { it.id == "kilo-gateway-free" }.defaultBaseUrl)
     assertEquals("https://aihorde.net", PRECONFIGURED_PROVIDERS.first { it.id == "ai-horde" }.defaultBaseUrl)
-    val openRouter = PRECONFIGURED_PROVIDERS.first { it.id == "openrouter" }
-    assertTrue(openRouter.defaultModels.any { it.tier == ModelTier.FREE })
-    assertTrue(openRouter.defaultModels.any { it.tier == ModelTier.PAID })
     val nvidia = PRECONFIGURED_PROVIDERS.first { it.id == "nvidia-nim" }
     assertTrue(nvidia.requiresApiKey)
     assertEquals("https://integrate.api.nvidia.com/v1", nvidia.defaultBaseUrl)
-    assertTrue(nvidia.defaultModels.any { it.tier == ModelTier.FREE })
+    assertEquals("https://build.nvidia.com/settings/api-keys", nvidia.apiKeyPortalUrl)
   }
 
   @Test
@@ -92,8 +83,15 @@ class ProviderRoutingAndModelsTest {
             baseUrl = entry.defaultBaseUrl,
             keystoreAlias = entry.keystoreAlias,
             defaultModel = entry.defaultModel,
-            fetchedModels = entry.defaultModels,
-            enabledModelIds = entry.defaultModels.map { it.id },
+            fetchedModels = listOf(
+              ProviderModelInfo(
+                id = entry.defaultModel,
+                displayName = entry.defaultModel,
+                tier = ModelTier.FREE,
+                supportsToolCalling = entry.id != "ai-horde",
+              )
+            ),
+            enabledModelIds = listOf(entry.defaultModel),
             requiresApiKey = false,
           )
         }
@@ -153,7 +151,7 @@ class ProviderRoutingAndModelsTest {
         isKeyConfigured = true,
         apiKeys = listOf(ProviderApiKeyEntry("k1", openaiEntry.keystoreAlias, "Primary")),
         defaultModel = openaiEntry.defaultModel,
-        fetchedModels = openaiEntry.defaultModels,
+        fetchedModels = listOf(ProviderModelInfo("gpt-4o", "GPT-4o", tier = ModelTier.PAID, supportsToolCalling = true)),
         enabledModelIds = listOf("gpt-4o"),
         requiresApiKey = true,
       )
@@ -169,8 +167,15 @@ class ProviderRoutingAndModelsTest {
             baseUrl = entry.defaultBaseUrl,
             keystoreAlias = entry.keystoreAlias,
             defaultModel = entry.defaultModel,
-            fetchedModels = entry.defaultModels,
-            enabledModelIds = entry.defaultModels.map { it.id },
+            fetchedModels = listOf(
+              ProviderModelInfo(
+                id = entry.defaultModel,
+                displayName = entry.defaultModel,
+                tier = ModelTier.FREE,
+                supportsToolCalling = entry.id != "ai-horde",
+              )
+            ),
+            enabledModelIds = listOf(entry.defaultModel),
             requiresApiKey = false,
           )
         }
@@ -211,6 +216,15 @@ class ProviderRoutingAndModelsTest {
         PRECONFIGURED_PROVIDERS
           .filterNot { it.requiresApiKey }
           .map { entry ->
+            val models =
+              listOf(
+                ProviderModelInfo(
+                  entry.defaultModel,
+                  entry.defaultModel,
+                  tier = ModelTier.FREE,
+                  supportsToolCalling = entry.id != "ai-horde",
+                )
+              )
             if (entry.id == "pollinations") {
               SavedProviderConfig(
                 providerId = entry.id,
@@ -222,8 +236,8 @@ class ProviderRoutingAndModelsTest {
                 isKeyConfigured = true,
                 apiKeys = listOf(ProviderApiKeyEntry("pk1", entry.keystoreAlias, "Optional")),
                 defaultModel = entry.defaultModel,
-                fetchedModels = entry.defaultModels,
-                enabledModelIds = entry.defaultModels.map { it.id },
+                fetchedModels = models,
+                enabledModelIds = listOf(entry.defaultModel),
                 requiresApiKey = false,
               )
             } else {
@@ -235,8 +249,8 @@ class ProviderRoutingAndModelsTest {
                 baseUrl = entry.defaultBaseUrl,
                 keystoreAlias = entry.keystoreAlias,
                 defaultModel = entry.defaultModel,
-                fetchedModels = entry.defaultModels,
-                enabledModelIds = entry.defaultModels.map { it.id },
+                fetchedModels = models,
+                enabledModelIds = listOf(entry.defaultModel),
                 requiresApiKey = false,
               )
             }

@@ -63,8 +63,6 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -134,6 +132,8 @@ import com.shellpilot.app.presentation.shell.components.TerminalPane
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellPilotTheme
 import com.shellpilot.app.ui.theme.ShellTheme
+import com.shellpilot.app.presentation.shell.NotificationTone
+import com.shellpilot.app.presentation.shell.components.FloatingNotificationHost
 import java.util.Locale
 import kotlinx.coroutines.launch
 
@@ -153,7 +153,6 @@ fun MainScreen(
   ) {
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val scope = rememberCoroutineScope()
-  val snackbarHostState = remember { SnackbarHostState() }
   var isPagesSwitcherOpen by remember { mutableStateOf(false) }
   var allowWorkspaceCreationInSwitcher by remember { mutableStateOf(false) }
   var pageOrder by remember { mutableStateOf<List<SwitcherPageId>>(SwitcherPageId.entries.toList()) }
@@ -261,11 +260,12 @@ fun MainScreen(
     },
     modifier = modifier.fillMaxSize(),
   ) {
-    if (uiState.isSettingsOpen) {
-      SettingsScreen(
-        uiState = uiState,
-        onEvent = onEvent,
-      )
+    Box(modifier = Modifier.fillMaxSize()) {
+      if (uiState.isSettingsOpen) {
+        SettingsScreen(
+          uiState = uiState,
+          onEvent = onEvent,
+        )
     } else if (uiState.isThemesPickerOpen) {
       ThemesScreen(
         activeThemeId = uiState.themeId,
@@ -676,26 +676,21 @@ fun MainScreen(
               isPagesSwitcherOpen = false
             },
             onUnavailablePageClick = {
-              scope.launch {
-                snackbarHostState.currentSnackbarData?.dismiss()
-                snackbarHostState.showSnackbar(comingSoonMessage)
-              }
+              onEvent(MainUiEvent.ShowNotification(comingSoonMessage, NotificationTone.INFO))
             },
             onClose = { isPagesSwitcherOpen = false },
           )
         }
-
-        SnackbarHost(
-          hostState = snackbarHostState,
-          modifier =
-            Modifier.align(Alignment.BottomCenter)
-              .navigationBarsPadding()
-              .padding(horizontal = 16.dp, vertical = 12.dp)
-              .testTag("shell_snackbar_host"),
-        )
       }
     }
+
+    FloatingNotificationHost(
+      notification = uiState.activeNotification,
+      onDismiss = { onEvent(MainUiEvent.DismissNotification(it)) },
+      modifier = Modifier.align(Alignment.TopCenter),
+    )
   }
+}
 
   if (uiState.isProjectSwitcherOpen) {
     ProjectSwitcherSheet(

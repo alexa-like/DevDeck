@@ -14,6 +14,17 @@ enum class ModelPricingFilter(val label: String) {
   PAID("Paid"),
 }
 
+enum class ModelCategory(val label: String) {
+  ALL("All"),
+  FREE("Free"),
+  PAID("Paid"),
+  CHAT("Chat"),
+  REASONING("Reasoning"),
+  CODING("Coding"),
+  VISION("Vision"),
+  TOOLS("Tools"),
+}
+
 enum class ProviderKeyRoutingMode(val label: String, val description: String) {
   FAILOVER(
     label = "Failover on Error",
@@ -61,7 +72,21 @@ data class ProviderModelInfo(
   val outputPricePerMillion: Double? = null,
   val supportsToolCalling: Boolean? = null,
   val supportsVision: Boolean? = null,
-)
+  val categories: Set<ModelCategory> = emptySet(),
+  val isManual: Boolean = false,
+) {
+  val effectiveCategories: Set<ModelCategory>
+    get() =
+      categories.ifEmpty {
+        ModelCategoryClassifier.classify(
+          modelId = id,
+          displayName = displayName,
+          tier = tier,
+          supportsToolCalling = supportsToolCalling,
+          supportsVision = supportsVision,
+        )
+      }
+}
 
 data class ProviderCatalogEntry(
   val id: String,
@@ -72,28 +97,12 @@ data class ProviderCatalogEntry(
   val defaultModel: String,
   val keystoreAlias: String,
   val requiresApiKey: Boolean = true,
+  val apiKeyPortalUrl: String? = null,
   val defaultModels: List<ProviderModelInfo> = emptyList(),
 )
 
 val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
   listOf(
-    ProviderCatalogEntry(
-      id = "ollama",
-      slug = "ollama",
-      displayName = "Ollama (Local)",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "http://localhost:11434/v1",
-      defaultModel = "llama3",
-      keystoreAlias = "byok_ollama_api_key",
-      requiresApiKey = false,
-      defaultModels =
-        listOf(
-          ProviderModelInfo("llama3", "Llama 3", tier = ModelTier.FREE, pricingLabel = "Local Free"),
-          ProviderModelInfo("deepseek-r1", "DeepSeek R1", tier = ModelTier.FREE, pricingLabel = "Local Free"),
-          ProviderModelInfo("qwen2.5-coder", "Qwen 2.5 Coder", tier = ModelTier.FREE, pricingLabel = "Local Free"),
-          ProviderModelInfo("mistral", "Mistral", tier = ModelTier.FREE, pricingLabel = "Local Free"),
-        ),
-    ),
     ProviderCatalogEntry(
       id = "openai",
       slug = "openai",
@@ -102,14 +111,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultBaseUrl = "https://api.openai.com/v1",
       defaultModel = "gpt-4o-mini",
       keystoreAlias = "byok_openai_api_key",
-      defaultModels =
-        listOf(
-          ProviderModelInfo("gpt-4o-mini", "GPT-4o mini", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("gpt-4o", "GPT-4o", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("gpt-4.1-mini", "GPT-4.1 mini", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("gpt-4.1", "GPT-4.1", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("o3-mini", "o3-mini", tier = ModelTier.PAID, pricingLabel = "Paid"),
-        ),
+      apiKeyPortalUrl = "https://platform.openai.com/api-keys",
     ),
     ProviderCatalogEntry(
       id = "anthropic",
@@ -119,13 +121,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultBaseUrl = "https://api.anthropic.com",
       defaultModel = "claude-sonnet-4-20250514",
       keystoreAlias = "byok_anthropic_api_key",
-      defaultModels =
-        listOf(
-          ProviderModelInfo("claude-sonnet-4-20250514", "Claude Sonnet 4", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("claude-3-5-haiku-latest", "Claude 3.5 Haiku", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("claude-opus-4-20250514", "Claude Opus 4", tier = ModelTier.PAID, pricingLabel = "Paid"),
-        ),
+      apiKeyPortalUrl = "https://console.anthropic.com/settings/keys",
     ),
     ProviderCatalogEntry(
       id = "google",
@@ -135,13 +131,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultBaseUrl = "https://generativelanguage.googleapis.com",
       defaultModel = "gemini-2.5-flash",
       keystoreAlias = "byok_gemini_api_key",
-      defaultModels =
-        listOf(
-          ProviderModelInfo("gemini-2.5-flash", "Gemini 2.5 Flash", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
-          ProviderModelInfo("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
-          ProviderModelInfo("gemini-2.0-flash", "Gemini 2.0 Flash", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
-          ProviderModelInfo("gemini-2.5-pro", "Gemini 2.5 Pro", tier = ModelTier.PAID, pricingLabel = "Paid"),
-        ),
+      apiKeyPortalUrl = "https://aistudio.google.com/apikey",
     ),
     ProviderCatalogEntry(
       id = "groq",
@@ -151,14 +141,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultBaseUrl = "https://api.groq.com/openai/v1",
       defaultModel = "llama-3.3-70b-versatile",
       keystoreAlias = "byok_groq_api_key",
-      defaultModels =
-        listOf(
-          ProviderModelInfo("llama-3.3-70b-versatile", "Llama 3.3 70B Versatile", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
-          ProviderModelInfo("llama-3.1-8b-instant", "Llama 3.1 8B Instant", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
-          ProviderModelInfo("deepseek-r1-distill-llama-70b", "DeepSeek R1 Distill 70B", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
-          ProviderModelInfo("qwen-qwq-32b", "Qwen QwQ 32B", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
-          ProviderModelInfo("mixtral-8x7b-32768", "Mixtral 8x7B", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
-        ),
+      apiKeyPortalUrl = "https://console.groq.com/keys",
     ),
     ProviderCatalogEntry(
       id = "openrouter",
@@ -168,17 +151,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultBaseUrl = "https://openrouter.ai/api/v1",
       defaultModel = "openai/gpt-4o-mini",
       keystoreAlias = "byok_openrouter_api_key",
-      defaultModels =
-        listOf(
-          ProviderModelInfo("deepseek/deepseek-chat-v3-0324:free", "DeepSeek V3 (free)", tier = ModelTier.FREE, pricingLabel = "Free"),
-          ProviderModelInfo("deepseek/deepseek-r1:free", "DeepSeek R1 (free)", tier = ModelTier.FREE, pricingLabel = "Free"),
-          ProviderModelInfo("google/gemini-2.0-flash-exp:free", "Gemini 2.0 Flash (free)", tier = ModelTier.FREE, pricingLabel = "Free"),
-          ProviderModelInfo("meta-llama/llama-3.3-70b-instruct:free", "Llama 3.3 70B (free)", tier = ModelTier.FREE, pricingLabel = "Free"),
-          ProviderModelInfo("qwen/qwen-2.5-coder-32b-instruct:free", "Qwen 2.5 Coder 32B (free)", tier = ModelTier.FREE, pricingLabel = "Free"),
-          ProviderModelInfo("openai/gpt-4o-mini", "GPT-4o mini", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("anthropic/claude-sonnet-4", "Claude Sonnet 4", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("google/gemini-2.5-pro", "Gemini 2.5 Pro", tier = ModelTier.PAID, pricingLabel = "Paid"),
-        ),
+      apiKeyPortalUrl = "https://openrouter.ai/keys",
     ),
     ProviderCatalogEntry(
       id = "mistral",
@@ -188,13 +161,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultBaseUrl = "https://api.mistral.ai/v1",
       defaultModel = "mistral-large-latest",
       keystoreAlias = "byok_mistral_api_key",
-      defaultModels =
-        listOf(
-          ProviderModelInfo("mistral-small-latest", "Mistral Small", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
-          ProviderModelInfo("codestral-latest", "Codestral", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
-          ProviderModelInfo("open-mistral-nemo", "Mistral Nemo", tier = ModelTier.FREE, pricingLabel = "Free Tier"),
-          ProviderModelInfo("mistral-large-latest", "Mistral Large", tier = ModelTier.PAID, pricingLabel = "Paid"),
-        ),
+      apiKeyPortalUrl = "https://console.mistral.ai/api-keys",
     ),
     ProviderCatalogEntry(
       id = "deepseek",
@@ -204,11 +171,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultBaseUrl = "https://api.deepseek.com/v1",
       defaultModel = "deepseek-chat",
       keystoreAlias = "byok_deepseek_api_key",
-      defaultModels =
-        listOf(
-          ProviderModelInfo("deepseek-chat", "DeepSeek Chat V3", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("deepseek-reasoner", "DeepSeek Reasoner R1", tier = ModelTier.PAID, pricingLabel = "Paid"),
-        ),
+      apiKeyPortalUrl = "https://platform.deepseek.com/api_keys",
     ),
     ProviderCatalogEntry(
       id = "cohere",
@@ -218,12 +181,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultBaseUrl = "https://api.cohere.ai/compatibility/v1",
       defaultModel = "command-a-03-2025",
       keystoreAlias = "byok_cohere_api_key",
-      defaultModels =
-        listOf(
-          ProviderModelInfo("command-r-08-2024", "Command R", tier = ModelTier.FREE, pricingLabel = "Free Trial"),
-          ProviderModelInfo("command-a-03-2025", "Command A", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("command-r-plus-08-2024", "Command R+", tier = ModelTier.PAID, pricingLabel = "Paid"),
-        ),
+      apiKeyPortalUrl = "https://dashboard.cohere.com/api-keys",
     ),
     ProviderCatalogEntry(
       id = "nvidia-nim",
@@ -233,15 +191,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultBaseUrl = "https://integrate.api.nvidia.com/v1",
       defaultModel = "meta/llama-3.1-8b-instruct",
       keystoreAlias = "byok_nvidia_nim_api_key",
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            "meta/llama-3.1-8b-instruct",
-            "Llama 3.1 8B Instruct",
-            tier = ModelTier.FREE,
-            pricingLabel = "NVIDIA NIM free tier",
-          ),
-        ),
+      apiKeyPortalUrl = "https://build.nvidia.com/settings/api-keys",
     ),
     ProviderCatalogEntry(
       id = "perplexity",
@@ -251,14 +201,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultBaseUrl = "https://api.perplexity.ai",
       defaultModel = "sonar",
       keystoreAlias = "byok_perplexity_api_key",
-      defaultModels =
-        listOf(
-          ProviderModelInfo("sonar", "Sonar", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("sonar-pro", "Sonar Pro", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("sonar-reasoning", "Sonar Reasoning", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("sonar-reasoning-pro", "Sonar Reasoning Pro", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("sonar-deep-research", "Sonar Deep Research", tier = ModelTier.PAID, pricingLabel = "Paid"),
-        ),
+      apiKeyPortalUrl = "https://www.perplexity.ai/settings/api",
     ),
     ProviderCatalogEntry(
       id = "together",
@@ -268,13 +211,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultBaseUrl = "https://api.together.xyz/v1",
       defaultModel = "meta-llama/Llama-3.3-70B-Instruct-Turbo",
       keystoreAlias = "byok_together_api_key",
-      defaultModels =
-        listOf(
-          ProviderModelInfo("meta-llama/Llama-3.3-70B-Instruct-Turbo-Free", "Llama 3.3 70B Free", tier = ModelTier.FREE, pricingLabel = "Free"),
-          ProviderModelInfo("deepseek-ai/DeepSeek-R1-Distill-Llama-70B-free", "DeepSeek R1 70B Free", tier = ModelTier.FREE, pricingLabel = "Free"),
-          ProviderModelInfo("meta-llama/Llama-3.3-70B-Instruct-Turbo", "Llama 3.3 70B Turbo", tier = ModelTier.PAID, pricingLabel = "Paid"),
-          ProviderModelInfo("Qwen/Qwen2.5-Coder-32B-Instruct", "Qwen 2.5 Coder 32B", tier = ModelTier.PAID, pricingLabel = "Paid"),
-        ),
+      apiKeyPortalUrl = "https://api.together.xyz/settings/api-keys",
     ),
     ProviderCatalogEntry(
       id = "requesty",
@@ -284,39 +221,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultBaseUrl = "https://router.requesty.ai/v1",
       defaultModel = "nvidia/nemotron-3-super-120b-a12b",
       keystoreAlias = "byok_requesty_api_key",
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            "nvidia/nemotron-3-super-120b-a12b",
-            "Nemotron 3 Super 120B (Free)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Free models - daily limit",
-          ),
-          ProviderModelInfo(
-            "nvidia/nemotron-3-nano-30b-a3b",
-            "Nemotron 3 Nano 30B (Free)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Free models - daily limit",
-          ),
-          ProviderModelInfo(
-            "google/gemma-4-31b-it",
-            "Gemma 4 31B (Free)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Free models - daily limit",
-          ),
-          ProviderModelInfo(
-            "mistral/leanstral-1-5",
-            "Leanstral 1.5 (Free)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Free models - daily limit",
-          ),
-          ProviderModelInfo(
-            "nvidia/nemotron-3.5-lightning-30b-a3b",
-            "Nemotron 3.5 Lightning 30B (Free)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Free models - daily limit",
-          ),
-        ),
+      apiKeyPortalUrl = "https://app.requesty.ai/api-keys",
     ),
     ProviderCatalogEntry(
       id = "vercel-ai-gateway",
@@ -326,23 +231,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultBaseUrl = "https://ai-gateway.vercel.sh/v1",
       defaultModel = "nvidia/nemotron-3.5-lightning-free",
       keystoreAlias = "byok_vercel_ai_gateway_api_key",
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            "nvidia/nemotron-3.5-lightning-free",
-            "Nemotron 3.5 Lightning (Free)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Free model - monthly credits",
-            supportsToolCalling = true,
-          ),
-          ProviderModelInfo(
-            "reflection/beam-contributor",
-            "Beam Contributor (Free)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Free model - monthly credits",
-            supportsToolCalling = true,
-          ),
-        ),
+      apiKeyPortalUrl = "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai",
     ),
     ProviderCatalogEntry(
       id = "zai",
@@ -352,12 +241,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultBaseUrl = "https://api.z.ai/api/paas/v4",
       defaultModel = "glm-4.7-flash",
       keystoreAlias = "byok_zai_api_key",
-      defaultModels =
-        listOf(
-          ProviderModelInfo("glm-4.7-flash", "GLM-4.7 Flash", tier = ModelTier.FREE, pricingLabel = "Free model"),
-          ProviderModelInfo("glm-4.5-flash", "GLM-4.5 Flash", tier = ModelTier.FREE, pricingLabel = "Free model"),
-          ProviderModelInfo("glm-4.6v-flash", "GLM-4.6V Flash", tier = ModelTier.FREE, pricingLabel = "Free model"),
-        ),
+      apiKeyPortalUrl = "https://z.ai/manage-apikey/apikey-list",
     ),
     ProviderCatalogEntry(
       id = "pollinations",
@@ -368,38 +252,18 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultModel = "openai",
       keystoreAlias = "byok_pollinations_keyless",
       requiresApiKey = false,
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            id = "openai",
-            displayName = "OpenAI (Pollinations)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Free · no API key",
-            contextWindowTokens = 128_000,
-            supportsToolCalling = true,
-          )
-        ),
+      apiKeyPortalUrl = "https://enter.pollinations.ai/",
     ),
     ProviderCatalogEntry(
       id = "kilo-gateway-free",
       slug = "kilo-free",
-      displayName = "Kilo Gateway Free",
+      displayName = "Kilo Gateway",
       protocol = LlmProviderType.OPENAI_COMPATIBLE,
       defaultBaseUrl = "https://ai-gateway.kilo.ai/api/v1",
       defaultModel = "kilo-auto/free",
       keystoreAlias = "byok_kilo_gateway_keyless",
       requiresApiKey = false,
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            id = "kilo-auto/free",
-            displayName = "Kilo Auto Free",
-            tier = ModelTier.FREE,
-            pricingLabel = "Free · no API key",
-            contextWindowTokens = 128_000,
-            supportsToolCalling = true,
-          )
-        ),
+      apiKeyPortalUrl = "https://app.kilo.ai/",
     ),
     ProviderCatalogEntry(
       id = "ai-horde",
@@ -410,18 +274,7 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       defaultModel = "horde",
       keystoreAlias = "byok_ai_horde_keyless",
       requiresApiKey = false,
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            id = "horde",
-            displayName = "AI Horde (Anonymous)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Free · anonymous access",
-            contextWindowTokens = 8_192,
-            supportsToolCalling = false,
-            supportsVision = false,
-          )
-        ),
+      apiKeyPortalUrl = "https://aihorde.net/register",
     ),
   )
 
@@ -441,23 +294,14 @@ object ModelTierClassifier {
     }
 
     val lowerId = modelId.lowercase(Locale.US)
-    if (lowerId.endsWith(":free") || lowerId.endsWith("-free") || lowerId.contains(":free")) {
+    if (lowerId.endsWith(":free") || lowerId.endsWith("-free") || lowerId.contains(":free") || lowerId.contains("/free")) {
       return ModelTier.FREE to "Free"
     }
 
-    val catalogDefault =
-      PRECONFIGURED_PROVIDERS
-        .firstOrNull { it.id == providerId }
-        ?.defaultModels
-        ?.firstOrNull { it.id.equals(modelId, ignoreCase = true) }
-    if (catalogDefault != null && catalogDefault.tier != ModelTier.UNKNOWN) {
-      return catalogDefault.tier to catalogDefault.pricingLabel
-    }
-
     return when (providerId) {
+      "ollama" -> ModelTier.FREE to "Local"
+      "pollinations", "kilo-gateway-free", "ai-horde" -> ModelTier.FREE to "Free"
       "groq" -> ModelTier.FREE to "Free Tier"
-      "pollinations", "kilo-gateway-free" -> ModelTier.FREE to "Free · no API key"
-      "ai-horde" -> ModelTier.FREE to "Free · anonymous access"
       "google" ->
         if (lowerId.contains("flash") || lowerId.contains("gemma")) {
           ModelTier.FREE to "Free Tier"
@@ -473,6 +317,80 @@ object ModelTierClassifier {
       "openai", "anthropic", "deepseek", "perplexity" -> ModelTier.PAID to "Paid"
       else -> ModelTier.UNKNOWN to null
     }
+  }
+}
+
+object ModelCategoryClassifier {
+  fun classify(
+    modelId: String,
+    displayName: String = modelId,
+    tier: ModelTier = ModelTier.UNKNOWN,
+    supportsToolCalling: Boolean? = null,
+    supportsVision: Boolean? = null,
+  ): Set<ModelCategory> {
+    val haystack = "${modelId.lowercase(Locale.US)} ${displayName.lowercase(Locale.US)}"
+    val cats = linkedSetOf<ModelCategory>()
+
+    when (tier) {
+      ModelTier.FREE -> cats += ModelCategory.FREE
+      ModelTier.PAID -> cats += ModelCategory.PAID
+      ModelTier.UNKNOWN -> Unit
+    }
+
+    val hasReasoning =
+      Regex("(^|[/:_-])(o1|o3|o4|r1|qwq)([/:_.-]|$)").containsMatchIn(haystack) ||
+        haystack.contains("reason") ||
+        haystack.contains("thinking") ||
+        haystack.contains("deepseek-r") ||
+        haystack.contains("claude-3-7") ||
+        haystack.contains("claude-sonnet-4") ||
+        haystack.contains("claude-opus-4") ||
+        haystack.contains("gemini-2.5") ||
+        haystack.contains("gemini-3")
+    if (hasReasoning) cats += ModelCategory.REASONING
+
+    val hasCoding =
+      haystack.contains("code") ||
+        haystack.contains("coder") ||
+        haystack.contains("codestral") ||
+        haystack.contains("devstral") ||
+        haystack.contains("starcoder") ||
+        haystack.contains("deepseek-chat") ||
+        haystack.contains("claude") ||
+        haystack.contains("gpt-4") ||
+        haystack.contains("gpt-5")
+    if (hasCoding) cats += ModelCategory.CODING
+
+    val hasVision =
+      supportsVision == true ||
+        Regex("(^|[/:_-])(vl|vision|multimodal|pixtral|llava)([/:_.-]|$)").containsMatchIn(haystack) ||
+        haystack.contains("gpt-4o") ||
+        haystack.contains("gpt-4.1") ||
+        haystack.contains("gemini-2") ||
+        haystack.contains("gemini-1.5") ||
+        haystack.contains("claude-3") ||
+        haystack.contains("claude-sonnet-4") ||
+        haystack.contains("claude-opus-4") ||
+        haystack.contains("glm-4.6v")
+    if (hasVision) cats += ModelCategory.VISION
+
+    if (supportsToolCalling == true) {
+      cats += ModelCategory.TOOLS
+    }
+
+    val isNonChatUtility =
+      haystack.contains("embed") ||
+        haystack.contains("whisper") ||
+        haystack.contains("moderation") ||
+        haystack.contains("rerank") ||
+        haystack.contains("dall-e") ||
+        haystack.contains("imagen") ||
+        haystack.endsWith("-tts")
+    if (!isNonChatUtility) {
+      cats += ModelCategory.CHAT
+    }
+
+    return cats
   }
 }
 
@@ -492,6 +410,7 @@ data class SavedProviderConfig(
   val apiKeys: List<ProviderApiKeyEntry> = emptyList(),
   val keyRoutingMode: ProviderKeyRoutingMode = ProviderKeyRoutingMode.FAILOVER,
   val requiresApiKey: Boolean = true,
+  val apiKeyPortalUrl: String? = null,
 ) {
   val keyCount: Int
     get() = apiKeys.size

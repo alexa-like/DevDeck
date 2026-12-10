@@ -212,13 +212,13 @@ class LiveAgentLlmClient(
               executeCancellable(request) { response ->
                 val body = readBoundedUtf8(response.body, MAX_CONTROL_BODY_BYTES)
                 if (!response.isSuccessful) {
-                  if (
-                    (response.code == 404 || response.code == 405) &&
-                      (provider.providerId == "perplexity" || effectiveBase.contains("perplexity.ai"))
-                  ) {
-                    return@executeCancellable ProviderModelRouter.perplexityFallbackModels()
+                  val extractedErr = extractReadableError(body)
+                  if (response.code == 404 || response.code == 405) {
+                    throw IllegalStateException(
+                      "${provider.displayName} does not expose a /models list (HTTP ${response.code}). Use 'Add Model Manually' in Models (e.g. ${provider.defaultModel})."
+                    )
                   }
-                  throw IllegalStateException(formatHttpStatus("HTTP", response.code, response.message, body.take(220)))
+                  throw IllegalStateException(formatHttpStatus("HTTP", response.code, response.message, extractedErr))
                 }
                 val parsed =
                   ProviderModelRouter.parseModelsResponse(
@@ -264,6 +264,7 @@ class LiveAgentLlmClient(
 
         var lastError: Throwable? = null
         for ((keyAlias, apiKey) in keys) {
+          val startedAtNs = System.nanoTime()
           val request =
             if (provider.providerId == AI_HORDE_PROVIDER_ID) {
               buildModelsListRequest(
@@ -278,22 +279,30 @@ class LiveAgentLlmClient(
           val result =
             runCatching {
               executeCancellable(request) { response ->
+                val elapsedMs = ((System.nanoTime() - startedAtNs) / 1_000_000L).coerceAtLeast(1L)
                 val body = readBoundedUtf8(response.body, MAX_CONTROL_BODY_BYTES)
                 if (!response.isSuccessful) {
-                  throw IllegalStateException(formatHttpStatus("HTTP", response.code, response.message, body.take(220)))
+                  val errDetail = extractReadableError(body)
+                  throw IllegalStateException(formatHttpStatus("HTTP", response.code, response.message, errDetail))
                 }
-                if (provider.providerId == AI_HORDE_PROVIDER_ID && cleanModel != "horde") {
+                if (provider.providerId == AI_HORDE_PROVIDER_ID) {
                   val available =
                     ProviderModelRouter.parseModelsResponse(
                       protocol = provider.protocol,
                       body = body,
                       providerId = provider.providerId,
                     )
-                  if (available.isNotEmpty() && available.none { it.id.equals(cleanModel, ignoreCase = true) }) {
+                  if (cleanModel != "horde" &&
+                    available.isNotEmpty() &&
+                    available.none { it.id.equals(cleanModel, ignoreCase = true) }
+                  ) {
                     throw IllegalStateException("Model $cleanModel is currently offline on AI Horde.")
                   }
+                  return@executeCancellable "Verified $cleanModel · Ready (${elapsedMs}ms) · HTTP ${response.code}"
                 }
-                "Verified $cleanModel · HTTP ${response.code}"
+                val replyText = verifyLiveCompletionResponse(provider.protocol, body, cleanModel)
+                val preview = replyText.replace('\n', ' ').trim().take(24)
+                "Verified $cleanModel · Ready (${elapsedMs}ms) · \"$preview\" · HTTP ${response.code}"
               }
             }
           if (result.isSuccess) {
@@ -305,7 +314,7 @@ class LiveAgentLlmClient(
             lastError = err
           }
         }
-        throw (lastError ?: IllegalStateException("Model ping failed for $cleanModel."))
+        throw (lastError ?: IllegalStateException("Model test failed for $cleanModel."))
       }
     }
 
@@ -627,6 +636,7 @@ class LiveAgentLlmClient(
     modelId: String,
   ): Request {
     val cleanApiKey = apiKey.trim()
+    val pingPrompt = "Reply with only: OK"
     return when (protocol) {
       LlmProviderType.GEMINI -> {
         val payload =
@@ -636,11 +646,11 @@ class LiveAgentLlmClient(
               JSONArray().put(
                 JSONObject().apply {
                   put("role", "user")
-                  put("parts", JSONArray().put(JSONObject().put("text", "hello")))
+                  put("parts", JSONArray().put(JSONObject().put("text", pingPrompt)))
                 }
               ),
             )
-            put("generationConfig", JSONObject().put("maxOutputTokens", 1))
+            put("generationConfig", JSONObject().put("maxOutputTokens", 24))
           }
         val builder =
           Request.Builder()
@@ -657,10 +667,10 @@ class LiveAgentLlmClient(
         val payload =
           JSONObject().apply {
             put("model", modelId)
-            put("max_tokens", 1)
+            put("max_tokens", 24)
             put(
               "messages",
-              JSONArray().put(JSONObject().put("role", "user").put("content", "hello")),
+              JSONArray().put(JSONObject().put("role", "user").put("content", pingPrompt)),
             )
           }
         val builder =
@@ -677,13 +687,19 @@ class LiveAgentLlmClient(
 
       LlmProviderType.OPENAI_COMPATIBLE -> {
         val chatUrl = ProviderModelRouter.chatCompletionsUrl(baseUrl)
+        val lowerModel = modelId.lowercase(Locale.US).substringAfterLast('/')
+        val usesCompletionTokens =
+          lowerModel.startsWith("o1") ||
+            lowerModel.startsWith("o3") ||
+            lowerModel.startsWith("o4") ||
+            lowerModel.startsWith("gpt-5")
         val payload =
           JSONObject().apply {
             put("model", modelId)
-            put("max_tokens", 1)
+            put(if (usesCompletionTokens) "max_completion_tokens" else "max_tokens", 24)
             put(
               "messages",
-              JSONArray().put(JSONObject().put("role", "user").put("content", "hello")),
+              JSONArray().put(JSONObject().put("role", "user").put("content", pingPrompt)),
             )
           }
         val builder =
@@ -697,6 +713,111 @@ class LiveAgentLlmClient(
         builder.build()
       }
     }
+  }
+
+  private fun extractReadableError(body: String): String {
+    val trimmed = body.trim()
+    if (trimmed.isEmpty()) return ""
+    val json = runCatching { JSONObject(trimmed) }.getOrNull() ?: return trimmed.take(220)
+    val errObj = json.optJSONObject("error")
+    if (errObj != null) {
+      val msg = errObj.optString("message").trim()
+      val code = errObj.optString("code").trim()
+      val type = errObj.optString("type").trim()
+      val base = msg.ifBlank { errObj.toString().take(200) }
+      val qualifier = listOf(type, code).filter { it.isNotBlank() }.joinToString("/")
+      return if (qualifier.isNotBlank()) "[$qualifier] $base".take(220) else base.take(220)
+    }
+    val errStr = json.optString("error").trim()
+    if (errStr.isNotEmpty() && errStr != "null") return errStr.take(220)
+    val detail = json.optString("detail").trim().ifBlank { json.optString("message").trim() }
+    return detail.ifBlank { trimmed }.take(220)
+  }
+
+  private fun verifyLiveCompletionResponse(
+    protocol: LlmProviderType,
+    body: String,
+    modelId: String,
+  ): String {
+    val trimmed = body.trim()
+    if (trimmed.isEmpty()) {
+      throw IllegalStateException("Model $modelId returned an empty response body.")
+    }
+    val json =
+      runCatching { JSONObject(trimmed) }.getOrNull()
+        ?: throw IllegalStateException("Unexpected non-JSON response from $modelId: ${trimmed.take(120)}")
+
+    if (json.has("error") && !json.isNull("error")) {
+      throw IllegalStateException(extractReadableError(trimmed).ifBlank { "Provider rejected $modelId request." })
+    }
+
+    val extractedReply: String? =
+      when (protocol) {
+        LlmProviderType.OPENAI_COMPATIBLE -> {
+          val choices = json.optJSONArray("choices")
+          val first = choices?.optJSONObject(0)
+          val msg = first?.optJSONObject("message")
+          val content =
+            msg?.optString("content")?.takeIf { it.isNotBlank() && it != "null" }
+              ?: msg?.optString("reasoning_content")?.takeIf { it.isNotBlank() && it != "null" }
+              ?: msg?.optString("reasoning")?.takeIf { it.isNotBlank() && it != "null" }
+              ?: first?.optString("text")?.takeIf { it.isNotBlank() && it != "null" }
+          val finishReason = first?.optString("finish_reason").orEmpty()
+          if (content == null && finishReason.equals("content_filter", ignoreCase = true)) {
+            throw IllegalStateException("Model $modelId blocked by provider content filter.")
+          }
+          content
+        }
+
+        LlmProviderType.ANTHROPIC -> {
+          val contentArr = json.optJSONArray("content")
+          var textOut: String? = null
+          if (contentArr != null) {
+            for (i in 0 until contentArr.length()) {
+              val block = contentArr.optJSONObject(i) ?: continue
+              val t = block.optString("text").takeIf { it.isNotBlank() }
+              if (t != null) {
+                textOut = t
+                break
+              }
+            }
+          }
+          textOut
+        }
+
+        LlmProviderType.GEMINI -> {
+          val promptFeedback = json.optJSONObject("promptFeedback")
+          val blockReason = promptFeedback?.optString("blockReason").orEmpty()
+          if (blockReason.isNotBlank()) {
+            throw IllegalStateException("Gemini rejected prompt for $modelId ($blockReason).")
+          }
+          val candidates = json.optJSONArray("candidates")
+          val first = candidates?.optJSONObject(0)
+          val parts = first?.optJSONObject("content")?.optJSONArray("parts")
+          var textOut: String? = null
+          if (parts != null) {
+            for (i in 0 until parts.length()) {
+              val t = parts.optJSONObject(i)?.optString("text")?.takeIf { it.isNotBlank() }
+              if (t != null) {
+                textOut = t
+                break
+              }
+            }
+          }
+          if (textOut == null) {
+            val finishReason = first?.optString("finishReason").orEmpty()
+            if (finishReason.isNotBlank() && finishReason != "STOP" && finishReason != "MAX_TOKENS") {
+              throw IllegalStateException("Model $modelId stopped with $finishReason.")
+            }
+          }
+          textOut
+        }
+      }
+
+    return extractedReply
+      ?: throw IllegalStateException(
+        "Model $modelId did not return a completion reply. Check account plan, credits, or model ID."
+      )
   }
 
   private suspend fun callGeminiSse(

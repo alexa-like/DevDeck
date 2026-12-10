@@ -97,6 +97,17 @@ interface KeyVaultRepository {
     status: ModelTestStatus,
     message: String? = null,
   ): Result<Unit>
+  suspend fun addManualProviderModel(
+    providerId: String,
+    modelId: String,
+    displayName: String? = null,
+  ): Result<ProviderModelInfo> =
+    Result.failure(UnsupportedOperationException("Manual model entry is not implemented"))
+  suspend fun removeManualProviderModel(
+    providerId: String,
+    modelId: String,
+  ): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Manual model removal is not implemented"))
   suspend fun setChatModelSelection(selection: ChatModelSelection): Result<Unit>
   suspend fun saveCustomSandboxProvider(
     providerId: String?,

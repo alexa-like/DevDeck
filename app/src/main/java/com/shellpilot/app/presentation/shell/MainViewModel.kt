@@ -75,6 +75,7 @@ import com.shellpilot.app.domain.repository.MarketStreamSource
 import com.shellpilot.app.domain.repository.SandboxTransport
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -303,6 +304,19 @@ class MainViewModel(
   private var persistedMessagesChatId: String? = null
   private var persistedMessagesSnapshot: List<AgentMessage> = emptyList()
   private var batchModelTestJob: Job? = null
+  private val notificationCounter = AtomicLong(0L)
+
+  private fun nextNotification(
+    message: String?,
+    tone: NotificationTone = NotificationTone.INFO,
+  ): FloatingNotification? =
+    message?.trim()?.takeIf { it.isNotEmpty() }?.let { clean ->
+      FloatingNotification(
+        id = notificationCounter.incrementAndGet(),
+        message = clean,
+        tone = tone,
+      )
+    }
 
   private val _uiState =
     MutableStateFlow(
@@ -1023,7 +1037,12 @@ class MainViewModel(
               }
             }
             .onFailure { error ->
-              _uiState.update { it.copy(fileActionError = error.message) }
+              _uiState.update {
+                it.copy(
+                  fileActionError = error.message,
+                  activeNotification = nextNotification(error.message, NotificationTone.ERROR) ?: it.activeNotification,
+                )
+              }
             }
         }
       }
@@ -1120,7 +1139,12 @@ class MainViewModel(
               )
             }
             .onFailure { error ->
-              _uiState.update { it.copy(fileActionError = error.message) }
+              _uiState.update {
+                it.copy(
+                  fileActionError = error.message,
+                  activeNotification = nextNotification(error.message, NotificationTone.ERROR) ?: it.activeNotification,
+                )
+              }
             }
         }
       }
@@ -1330,21 +1354,31 @@ class MainViewModel(
       is MainUiEvent.TestLlmConnection -> {
         if (_uiState.value.isTestingLlmConnection) return
         _uiState.update {
-          it.copy(isTestingLlmConnection = true, vaultStatusMessage = "Testing LLM endpoint...")
+          it.copy(
+            isTestingLlmConnection = true,
+            vaultStatusMessage = "Testing LLM endpoint...",
+            activeNotification = nextNotification("Testing LLM endpoint...", NotificationTone.INFO),
+          )
         }
         viewModelScope.launch {
           llmClient
             .testConnection()
             .onSuccess { summary ->
               _uiState.update {
-                it.copy(isTestingLlmConnection = false, vaultStatusMessage = summary)
+                it.copy(
+                  isTestingLlmConnection = false,
+                  vaultStatusMessage = summary,
+                  activeNotification = nextNotification(summary, NotificationTone.SUCCESS),
+                )
               }
             }
             .onFailure { err ->
+              val msg = "LLM connection check failed: ${err.message ?: "Network error"}"
               _uiState.update {
                 it.copy(
                   isTestingLlmConnection = false,
-                  vaultStatusMessage = "LLM connection check failed: ${err.message ?: "Network error"}",
+                  vaultStatusMessage = msg,
+                  activeNotification = nextNotification(msg, NotificationTone.ERROR),
                 )
               }
             }
@@ -1409,229 +1443,258 @@ class MainViewModel(
               label = event.label,
               secretChars = chars,
             )
-            .onSuccess { added ->
-              _uiState.update {
-                it.copy(
-                  vaultStatusMessage =
-                    "Added ${added.label} for ${provider.displayName} in Android Keystore.",
-                  keyValidationMessage =
-                    "Added ${added.label} (${added.maskedPreview ?: "BOUND"}) to ${provider.displayName}.",
-                  keyValidationSuccess = true,
-                )
+              .onSuccess { added ->
+                val msg = "Added ${added.label} for ${provider.displayName} in Android Keystore."
+                _uiState.update {
+                  it.copy(
+                    vaultStatusMessage = msg,
+                    activeNotification = nextNotification(msg, NotificationTone.SUCCESS),
+                    keyValidationMessage =
+                      "Added ${added.label} (${added.maskedPreview ?: "BOUND"}) to ${provider.displayName}.",
+                    keyValidationSuccess = true,
+                  )
+                }
               }
-            }
-            .onFailure { err ->
-              _uiState.update {
-                it.copy(
-                  keyValidationMessage = err.message ?: "Failed to add API key.",
-                  keyValidationSuccess = false,
-                )
+              .onFailure { err ->
+                val msg = err.message ?: "Failed to add API key."
+                _uiState.update {
+                  it.copy(
+                    keyValidationMessage = msg,
+                    keyValidationSuccess = false,
+                    activeNotification = nextNotification(msg, NotificationTone.ERROR),
+                  )
+                }
               }
-            }
+          }
         }
-      }
 
-      is MainUiEvent.RevokeProviderApiKey -> {
-        if (rejectLockedKeyAction()) return
-        viewModelScope.launch {
-          keyVaultRepository
-            .revokeProviderApiKey(event.providerId, event.alias)
-            .onSuccess {
-              _uiState.update {
-                it.copy(
-                  revealedKeySecretsByAlias = it.revealedKeySecretsByAlias - event.alias,
-                  vaultStatusMessage = "Revoked API key from Keystore vault.",
+        is MainUiEvent.RevokeProviderApiKey -> {
+          if (rejectLockedKeyAction()) return
+          viewModelScope.launch {
+            keyVaultRepository
+              .revokeProviderApiKey(event.providerId, event.alias)
+              .onSuccess {
+                val msg = "Revoked API key from Keystore vault."
+                _uiState.update {
+                  it.copy(
+                    revealedKeySecretsByAlias = it.revealedKeySecretsByAlias - event.alias,
+                    vaultStatusMessage = msg,
+                    activeNotification = nextNotification(msg, NotificationTone.INFO),
+                  )
+                }
+              }
+              .onFailure { err ->
+                val msg = err.message ?: "Failed to revoke API key."
+                _uiState.update {
+                  it.copy(
+                    vaultStatusMessage = msg,
+                    activeNotification = nextNotification(msg, NotificationTone.ERROR),
+                  )
+                }
+              }
+          }
+        }
+
+        is MainUiEvent.TestSavedProviderKey -> {
+          val provider =
+            _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
+          _uiState.update { it.copy(testingKeyAliases = it.testingKeyAliases + event.alias) }
+          viewModelScope.launch {
+            val secret = keyVaultRepository.readSecret(event.alias).orEmpty()
+            val res =
+              if (secret.isBlank()) {
+                Result.failure(IllegalStateException("Saved key could not be read from vault."))
+              } else {
+                llmClient.testProviderKey(
+                  protocol = provider.protocol,
+                  baseUrl = provider.baseUrl,
+                  apiKey = secret,
+                  fallbackModel = provider.defaultModel,
                 )
               }
-            }
-            .onFailure { err ->
-              _uiState.update {
-                it.copy(vaultStatusMessage = err.message ?: "Failed to revoke API key.")
-              }
-            }
-        }
-      }
-
-      is MainUiEvent.TestSavedProviderKey -> {
-        val provider =
-          _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
-        _uiState.update { it.copy(testingKeyAliases = it.testingKeyAliases + event.alias) }
-        viewModelScope.launch {
-          val secret = keyVaultRepository.readSecret(event.alias).orEmpty()
-          val res =
-            if (secret.isBlank()) {
-              Result.failure(IllegalStateException("Saved key could not be read from vault."))
-            } else {
-              llmClient.testProviderKey(
-                protocol = provider.protocol,
-                baseUrl = provider.baseUrl,
-                apiKey = secret,
-                fallbackModel = provider.defaultModel,
+            val success = res.isSuccess
+            val msg = res.getOrElse { it.message ?: "Validation failed." }
+            keyVaultRepository.updateKeyTestStatus(event.providerId, event.alias, success, msg)
+            _uiState.update {
+              it.copy(
+                testingKeyAliases = it.testingKeyAliases - event.alias,
+                keyValidationMessage = msg,
+                keyValidationSuccess = success,
+                activeNotification =
+                  nextNotification(
+                    "${provider.displayName}: $msg",
+                    if (success) NotificationTone.SUCCESS else NotificationTone.ERROR,
+                  ),
               )
             }
-          val success = res.isSuccess
-          val msg = res.getOrElse { it.message ?: "Validation failed." }
-          keyVaultRepository.updateKeyTestStatus(event.providerId, event.alias, success, msg)
-          _uiState.update {
-            it.copy(
-              testingKeyAliases = it.testingKeyAliases - event.alias,
-              keyValidationMessage = msg,
-              keyValidationSuccess = success,
-            )
           }
         }
-      }
 
-      is MainUiEvent.TestAllProviderKeys -> {
-        val provider =
-          _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
-        val keys = provider.apiKeys
-        if (keys.isEmpty()) return
-        _uiState.update {
-          it.copy(
-            testingKeyAliases = it.testingKeyAliases + keys.map { k -> k.alias },
-            keyValidationMessage = "Testing ${keys.size} key(s) for ${provider.displayName}...",
-            keyValidationSuccess = null,
-          )
-        }
-        viewModelScope.launch {
-          val gate = Semaphore(3)
-          val results =
-            coroutineScope {
-              keys.map { entry ->
-                async {
-                  gate.withPermit {
-                    val secret = keyVaultRepository.readSecret(entry.alias).orEmpty()
-                    val res =
-                      if (secret.isBlank()) {
-                        Result.failure(IllegalStateException("Empty key in vault."))
-                      } else {
-                        llmClient.testProviderKey(
-                          protocol = provider.protocol,
-                          baseUrl = provider.baseUrl,
-                          apiKey = secret,
-                          fallbackModel = provider.defaultModel,
-                        )
-                      }
-                    val ok = res.isSuccess
-                    val msg = res.getOrElse { it.message ?: "Failed" }
-                    keyVaultRepository.updateKeyTestStatus(provider.providerId, entry.alias, ok, msg)
-                    _uiState.update { it.copy(testingKeyAliases = it.testingKeyAliases - entry.alias) }
-                    ok
+        is MainUiEvent.TestAllProviderKeys -> {
+          val provider =
+            _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
+          val keys = provider.apiKeys
+          if (keys.isEmpty()) return
+          _uiState.update {
+            it.copy(
+              testingKeyAliases = it.testingKeyAliases + keys.map { k -> k.alias },
+              keyValidationMessage = "Testing ${keys.size} key(s) for ${provider.displayName}...",
+              keyValidationSuccess = null,
+            )
+          }
+          viewModelScope.launch {
+            val gate = Semaphore(3)
+            val results =
+              coroutineScope {
+                keys.map { entry ->
+                  async {
+                    gate.withPermit {
+                      val secret = keyVaultRepository.readSecret(entry.alias).orEmpty()
+                      val res =
+                        if (secret.isBlank()) {
+                          Result.failure(IllegalStateException("Empty key in vault."))
+                        } else {
+                          llmClient.testProviderKey(
+                            protocol = provider.protocol,
+                            baseUrl = provider.baseUrl,
+                            apiKey = secret,
+                            fallbackModel = provider.defaultModel,
+                          )
+                        }
+                      val ok = res.isSuccess
+                      val msg = res.getOrElse { it.message ?: "Failed" }
+                      keyVaultRepository.updateKeyTestStatus(provider.providerId, entry.alias, ok, msg)
+                      _uiState.update { it.copy(testingKeyAliases = it.testingKeyAliases - entry.alias) }
+                      ok
+                    }
                   }
-                }
-              }.awaitAll()
+                }.awaitAll()
+              }
+            val passedCount = results.count { it }
+            val failedCount = results.size - passedCount
+            val summaryMsg = "Tested ${results.size} key(s): $passedCount healthy, $failedCount failed."
+            _uiState.update {
+              it.copy(
+                keyValidationMessage = summaryMsg,
+                keyValidationSuccess = passedCount > 0 && failedCount == 0,
+                activeNotification =
+                  nextNotification(
+                    summaryMsg,
+                    if (passedCount > 0 && failedCount == 0) NotificationTone.SUCCESS else NotificationTone.ERROR,
+                  ),
+              )
             }
-          val passedCount = results.count { it }
-          val failedCount = results.size - passedCount
+          }
+        }
+
+        is MainUiEvent.SetProviderKeyRoutingMode -> {
+          viewModelScope.launch {
+            keyVaultRepository.setProviderKeyRoutingMode(event.providerId, event.mode)
+          }
+        }
+
+        is MainUiEvent.RevealProviderKey -> {
+          if (rejectLockedKeyAction()) return
+          viewModelScope.launch {
+            val secret = keyVaultRepository.readSecret(event.alias)
+            if (!secret.isNullOrBlank()) {
+              _uiState.update {
+                it.copy(revealedKeySecretsByAlias = it.revealedKeySecretsByAlias + (event.alias to secret))
+              }
+            } else {
+              val msg = "Saved secret could not be located in Keystore vault."
+              _uiState.update {
+                it.copy(
+                  vaultStatusMessage = msg,
+                  activeNotification = nextNotification(msg, NotificationTone.ERROR),
+                )
+              }
+            }
+          }
+        }
+
+        is MainUiEvent.HideProviderKey -> {
+          _uiState.update {
+            it.copy(revealedKeySecretsByAlias = it.revealedKeySecretsByAlias - event.alias)
+          }
+        }
+
+        is MainUiEvent.TestProviderKey -> {
+          if (_uiState.value.isTestingProviderKey) return
           _uiState.update {
             it.copy(
-              keyValidationMessage =
-                "Tested ${results.size} key(s): $passedCount healthy, $failedCount failed.",
-              keyValidationSuccess = passedCount > 0 && failedCount == 0,
+              isTestingProviderKey = true,
+              keyValidationMessage = "Validating API key...",
+              keyValidationSuccess = null,
             )
           }
-        }
-      }
-
-      is MainUiEvent.SetProviderKeyRoutingMode -> {
-        viewModelScope.launch {
-          keyVaultRepository.setProviderKeyRoutingMode(event.providerId, event.mode)
-        }
-      }
-
-      is MainUiEvent.RevealProviderKey -> {
-        if (rejectLockedKeyAction()) return
-        viewModelScope.launch {
-          val secret = keyVaultRepository.readSecret(event.alias)
-          if (!secret.isNullOrBlank()) {
-            _uiState.update {
-              it.copy(revealedKeySecretsByAlias = it.revealedKeySecretsByAlias + (event.alias to secret))
-            }
-          } else {
-            _uiState.update {
-              it.copy(vaultStatusMessage = "Saved secret could not be located in Keystore vault.")
-            }
+          viewModelScope.launch {
+            val resolvedKey =
+              event.apiKeyInput.trim().ifEmpty {
+                event.existingAlias?.let { alias -> keyVaultRepository.readSecret(alias) }.orEmpty()
+              }
+            llmClient
+              .testProviderKey(
+                protocol = event.protocol,
+                baseUrl = event.baseUrl,
+                apiKey = resolvedKey,
+                fallbackModel = event.fallbackModel,
+              )
+              .onSuccess { msg ->
+                _uiState.update {
+                  it.copy(
+                    isTestingProviderKey = false,
+                    keyValidationMessage = msg,
+                    keyValidationSuccess = true,
+                    activeNotification = nextNotification(msg, NotificationTone.SUCCESS),
+                  )
+                }
+              }
+              .onFailure { err ->
+                val msg = err.message ?: "API key validation failed."
+                _uiState.update {
+                  it.copy(
+                    isTestingProviderKey = false,
+                    keyValidationMessage = msg,
+                    keyValidationSuccess = false,
+                    activeNotification = nextNotification(msg, NotificationTone.ERROR),
+                  )
+                }
+              }
           }
         }
-      }
 
-      is MainUiEvent.HideProviderKey -> {
-        _uiState.update {
-          it.copy(revealedKeySecretsByAlias = it.revealedKeySecretsByAlias - event.alias)
-        }
-      }
-
-      is MainUiEvent.TestProviderKey -> {
-        if (_uiState.value.isTestingProviderKey) return
-        _uiState.update {
-          it.copy(
-            isTestingProviderKey = true,
-            keyValidationMessage = "Validating API key...",
-            keyValidationSuccess = null,
-          )
-        }
-        viewModelScope.launch {
-          val resolvedKey =
-            event.apiKeyInput.trim().ifEmpty {
-              event.existingAlias?.let { alias -> keyVaultRepository.readSecret(alias) }.orEmpty()
-            }
-          llmClient
-            .testProviderKey(
-              protocol = event.protocol,
-              baseUrl = event.baseUrl,
-              apiKey = resolvedKey,
-              fallbackModel = event.fallbackModel,
-            )
-            .onSuccess { msg ->
-              _uiState.update {
-                it.copy(
-                  isTestingProviderKey = false,
-                  keyValidationMessage = msg,
-                  keyValidationSuccess = true,
-                )
+        is MainUiEvent.SaveProviderKey -> {
+          if (rejectLockedKeyAction()) return
+          val provider =
+            _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
+          viewModelScope.launch {
+            val chars = event.apiKey.toCharArray()
+            keyVaultRepository
+              .storeKey(provider.keystoreAlias, chars)
+              .onSuccess {
+                val msg = "Saved ${provider.displayName} API key in Android Keystore. Switch to Models to fetch or add models."
+                _uiState.update {
+                  it.copy(
+                    vaultStatusMessage = msg,
+                    activeNotification = nextNotification(msg, NotificationTone.SUCCESS),
+                    keyValidationMessage = "Key saved for ${provider.displayName}.",
+                    keyValidationSuccess = true,
+                  )
+                }
               }
-            }
-            .onFailure { err ->
-              _uiState.update {
-                it.copy(
-                  isTestingProviderKey = false,
-                  keyValidationMessage = err.message ?: "API key validation failed.",
-                  keyValidationSuccess = false,
-                )
+              .onFailure { err ->
+                val msg = err.message ?: "Failed to save API key."
+                _uiState.update {
+                  it.copy(
+                    keyValidationMessage = msg,
+                    keyValidationSuccess = false,
+                    activeNotification = nextNotification(msg, NotificationTone.ERROR),
+                  )
+                }
               }
-            }
+          }
         }
-      }
-
-      is MainUiEvent.SaveProviderKey -> {
-        if (rejectLockedKeyAction()) return
-        val provider =
-          _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId } ?: return
-        viewModelScope.launch {
-          val chars = event.apiKey.toCharArray()
-          keyVaultRepository
-            .storeKey(provider.keystoreAlias, chars)
-            .onSuccess {
-              _uiState.update {
-                it.copy(
-                  vaultStatusMessage =
-                    "Saved ${provider.displayName} API key in Android Keystore. Tap Fetch Models to continue.",
-                  keyValidationMessage = "Key saved for ${provider.displayName}.",
-                  keyValidationSuccess = true,
-                )
-              }
-            }
-            .onFailure { err ->
-              _uiState.update {
-                it.copy(
-                  keyValidationMessage = err.message ?: "Failed to save API key.",
-                  keyValidationSuccess = false,
-                )
-              }
-            }
-        }
-      }
 
       is MainUiEvent.SaveCustomProvider -> {
         if (rejectLockedKeyAction()) return
@@ -1665,22 +1728,25 @@ class MainViewModel(
                   return@onSuccess
                 }
               }
+              val savedMsg = "Saved custom provider '${saved.displayName}'."
               _uiState.update {
                 it.copy(
                   selectedProviderIdForConfig = saved.providerId,
                   isProviderDetailOpen = true,
-                  vaultStatusMessage =
-                    "Saved custom provider '${saved.displayName}'. Tap Fetch Models to list models.",
+                  vaultStatusMessage = savedMsg,
+                  activeNotification = nextNotification(savedMsg, NotificationTone.SUCCESS),
                   keyValidationMessage = "Saved ${saved.displayName}.",
                   keyValidationSuccess = true,
                 )
               }
             }
             .onFailure { err ->
+              val msg = err.message ?: "Invalid custom provider configuration."
               _uiState.update {
                 it.copy(
-                  keyValidationMessage = err.message ?: "Invalid custom provider configuration.",
+                  keyValidationMessage = msg,
                   keyValidationSuccess = false,
+                  activeNotification = nextNotification(msg, NotificationTone.ERROR),
                 )
               }
             }
@@ -1693,6 +1759,7 @@ class MainViewModel(
           keyVaultRepository
             .deleteCustomProvider(event.providerId)
             .onSuccess {
+              val msg = "Deleted custom provider."
               _uiState.update {
                 it.copy(
                   selectedProviderIdForConfig = "openai",
@@ -1700,13 +1767,18 @@ class MainViewModel(
                   revealedKeySecretsByAlias = emptyMap(),
                   keyValidationMessage = null,
                   keyValidationSuccess = null,
-                  vaultStatusMessage = "Deleted custom provider.",
+                  vaultStatusMessage = msg,
+                  activeNotification = nextNotification(msg, NotificationTone.INFO),
                 )
               }
             }
             .onFailure { err ->
+              val msg = err.message ?: "Failed to delete custom provider."
               _uiState.update {
-                it.copy(vaultStatusMessage = err.message ?: "Failed to delete custom provider.")
+                it.copy(
+                  vaultStatusMessage = msg,
+                  activeNotification = nextNotification(msg, NotificationTone.ERROR),
+                )
               }
             }
         }
@@ -1722,20 +1794,22 @@ class MainViewModel(
             .fetchProviderModels(provider)
             .onSuccess { models ->
               keyVaultRepository.updateProviderFetchedModels(provider.providerId, models)
+              val msg = "Fetched ${models.size} model(s) from ${provider.displayName}. Select preferred models and save."
               _uiState.update {
                 it.copy(
                   isFetchingModels = false,
-                  vaultStatusMessage =
-                    "Fetched ${models.size} model(s) from ${provider.displayName}. Check preferred models and click Save.",
+                  vaultStatusMessage = msg,
+                  activeNotification = nextNotification(msg, NotificationTone.SUCCESS),
                 )
               }
             }
             .onFailure { err ->
+              val msg = "Fetch models failed (${provider.displayName}): ${err.message ?: "Network error"}"
               _uiState.update {
                 it.copy(
                   isFetchingModels = false,
-                  vaultStatusMessage =
-                    "Fetch models failed (${provider.displayName}): ${err.message ?: "Network error"}",
+                  vaultStatusMessage = msg,
+                  activeNotification = nextNotification(msg, NotificationTone.ERROR),
                 )
               }
             }
@@ -1751,7 +1825,7 @@ class MainViewModel(
             providerId = provider.providerId,
             modelId = event.modelId,
             status = ModelTestStatus.TESTING,
-            message = "Pinging...",
+            message = "Sending verification message...",
           )
           llmClient
             .testSingleModel(provider, event.modelId)
@@ -1762,16 +1836,27 @@ class MainViewModel(
                 status = ModelTestStatus.PASSED,
                 message = summary,
               )
-              _uiState.update { it.copy(testingModelIds = it.testingModelIds - event.modelId) }
+              _uiState.update {
+                it.copy(
+                  testingModelIds = it.testingModelIds - event.modelId,
+                  activeNotification = nextNotification(summary, NotificationTone.SUCCESS),
+                )
+              }
             }
             .onFailure { err ->
+              val errMsg = err.message ?: "Verification message failed"
               keyVaultRepository.updateModelTestStatus(
                 providerId = provider.providerId,
                 modelId = event.modelId,
                 status = ModelTestStatus.FAILED,
-                message = err.message ?: "Ping failed",
+                message = errMsg,
               )
-              _uiState.update { it.copy(testingModelIds = it.testingModelIds - event.modelId) }
+              _uiState.update {
+                it.copy(
+                  testingModelIds = it.testingModelIds - event.modelId,
+                  activeNotification = nextNotification("${event.modelId}: $errMsg", NotificationTone.ERROR),
+                )
+              }
             }
         }
       }
@@ -1802,7 +1887,7 @@ class MainViewModel(
                           providerId = provider.providerId,
                           modelId = modelId,
                           status = ModelTestStatus.TESTING,
-                          message = "Pinging...",
+                          message = "Sending verification message...",
                         )
                         val res = llmClient.testSingleModel(provider, modelId)
                         res
@@ -1819,7 +1904,7 @@ class MainViewModel(
                               providerId = provider.providerId,
                               modelId = modelId,
                               status = ModelTestStatus.FAILED,
-                              message = err.message ?: "Ping failed",
+                              message = err.message ?: "Verification message failed",
                             )
                           }
                         _uiState.update { it.copy(testingModelIds = it.testingModelIds - modelId) }
@@ -1830,10 +1915,16 @@ class MainViewModel(
                 }
               val passed = outcomes.count { it }
               val failed = outcomes.size - passed
+              val summaryMsg =
+                "Tested ${outcomes.size} model(s) on ${provider.displayName}: $passed active, $failed failed."
               _uiState.update {
                 it.copy(
-                  vaultStatusMessage =
-                    "Tested ${outcomes.size} model(s) on ${provider.displayName}: $passed working, $failed failed.",
+                  vaultStatusMessage = summaryMsg,
+                  activeNotification =
+                    nextNotification(
+                      summaryMsg,
+                      if (passed > 0 && failed == 0) NotificationTone.SUCCESS else if (passed == 0) NotificationTone.ERROR else NotificationTone.INFO,
+                    ),
                 )
               }
             } finally {
@@ -1865,18 +1956,93 @@ class MainViewModel(
           keyVaultRepository
             .updateProviderEnabledModels(event.providerId, event.enabledModelIds)
             .onSuccess {
+              val msg =
+                "Enabled ${event.enabledModelIds.size} model(s) for ${provider?.displayName ?: event.providerId} in chat selector."
               _uiState.update {
                 it.copy(
-                  vaultStatusMessage =
-                    "Enabled ${event.enabledModelIds.size} model(s) for ${provider?.displayName ?: event.providerId} in chat selector.",
+                  vaultStatusMessage = msg,
+                  activeNotification = nextNotification(msg, NotificationTone.SUCCESS),
                 )
               }
             }
             .onFailure { err ->
+              val msg = err.message ?: "Failed to save enabled models."
               _uiState.update {
-                it.copy(vaultStatusMessage = err.message ?: "Failed to save enabled models.")
+                it.copy(
+                  vaultStatusMessage = msg,
+                  activeNotification = nextNotification(msg, NotificationTone.ERROR),
+                )
               }
             }
+        }
+      }
+
+      is MainUiEvent.AddManualProviderModel -> {
+        val provider =
+          _uiState.value.providerConfigs.firstOrNull { it.providerId == event.providerId }
+        viewModelScope.launch {
+          keyVaultRepository
+            .addManualProviderModel(event.providerId, event.modelId, event.displayName)
+            .onSuccess { added ->
+              val msg =
+                "Added '${added.id}' to ${provider?.displayName ?: event.providerId}."
+              _uiState.update {
+                it.copy(
+                  vaultStatusMessage = msg,
+                  activeNotification = nextNotification(msg, NotificationTone.SUCCESS),
+                )
+              }
+            }
+            .onFailure { err ->
+              val msg = err.message ?: "Failed to add manual model."
+              _uiState.update {
+                it.copy(
+                  vaultStatusMessage = msg,
+                  activeNotification = nextNotification(msg, NotificationTone.ERROR),
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.RemoveManualProviderModel -> {
+        viewModelScope.launch {
+          keyVaultRepository
+            .removeManualProviderModel(event.providerId, event.modelId)
+            .onSuccess {
+              val msg = "Removed model '${event.modelId}'."
+              _uiState.update {
+                it.copy(
+                  vaultStatusMessage = msg,
+                  activeNotification = nextNotification(msg, NotificationTone.INFO),
+                )
+              }
+            }
+            .onFailure { err ->
+              val msg = err.message ?: "Failed to remove model."
+              _uiState.update {
+                it.copy(
+                  vaultStatusMessage = msg,
+                  activeNotification = nextNotification(msg, NotificationTone.ERROR),
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.ShowNotification -> {
+        _uiState.update {
+          it.copy(activeNotification = nextNotification(event.message, event.tone))
+        }
+      }
+
+      is MainUiEvent.DismissNotification -> {
+        _uiState.update { current ->
+          if (current.activeNotification?.id == event.id) {
+            current.copy(activeNotification = null)
+          } else {
+            current
+          }
         }
       }
 
@@ -2182,7 +2348,12 @@ class MainViewModel(
       }
 
       is MainUiEvent.SetVaultStatusMessage -> {
-        _uiState.update { it.copy(vaultStatusMessage = event.message) }
+        _uiState.update {
+          it.copy(
+            vaultStatusMessage = event.message,
+            activeNotification = nextNotification(event.message, NotificationTone.INFO),
+          )
+        }
       }
 
       is MainUiEvent.StartOpenRouterSignIn -> {
@@ -2196,11 +2367,12 @@ class MainViewModel(
             )
           }
         } catch (error: Exception) {
+          val msg = "Could not start OpenRouter sign-in: ${error.message ?: "Unexpected error"}"
           _uiState.update {
             it.copy(
               openRouterAuthorizationUrl = null,
-              vaultStatusMessage =
-                "Could not start OpenRouter sign-in: ${error.message ?: "Unexpected error"}",
+              vaultStatusMessage = msg,
+              activeNotification = nextNotification(msg, NotificationTone.ERROR),
             )
           }
         }
@@ -2224,20 +2396,23 @@ class MainViewModel(
                 secretChars = apiKey.toCharArray(),
               )
               .getOrThrow()
+            val msg = "OpenRouter connected. The account key is stored on this device."
             _uiState.update {
               it.copy(
                 isOpenRouterConnecting = false,
-                vaultStatusMessage = "OpenRouter connected. The account key is stored on this device.",
+                vaultStatusMessage = msg,
+                activeNotification = nextNotification(msg, NotificationTone.SUCCESS),
               )
             }
           } catch (error: CancellationException) {
             throw error
           } catch (error: Exception) {
+            val msg = "OpenRouter sign-in failed: ${error.message ?: "Unexpected error"}"
             _uiState.update {
               it.copy(
                 isOpenRouterConnecting = false,
-                vaultStatusMessage =
-                  "OpenRouter sign-in failed: ${error.message ?: "Unexpected error"}",
+                vaultStatusMessage = msg,
+                activeNotification = nextNotification(msg, NotificationTone.ERROR),
               )
             }
           }
@@ -4368,9 +4543,11 @@ class MainViewModel(
 
   private fun rejectLockedKeyAction(): Boolean {
     if (!isVaultLockedForKeyAction()) return false
+    val msg = "Unlock Key Vault with biometrics / device PIN first."
     _uiState.update {
       it.copy(
-        vaultStatusMessage = "Unlock Key Vault with biometrics / device PIN first.",
+        vaultStatusMessage = msg,
+        activeNotification = nextNotification(msg, NotificationTone.ERROR),
       )
     }
     return true

@@ -9,6 +9,8 @@ import com.shellpilot.app.domain.model.ExternalConnectorType
 import com.shellpilot.app.domain.model.KeyCategory
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
+import com.shellpilot.app.domain.model.ModelCategory
+import com.shellpilot.app.domain.model.ModelCategoryClassifier
 import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.ModelTier
 import com.shellpilot.app.domain.model.ModelTierClassifier
@@ -450,15 +452,20 @@ class SecureKeyVault(
           val map = loadProviderMetadataLocked().toMutableMap()
           val existing = map[providerId] ?: ProviderModelMetadata()
           val previousStatusById = existing.fetchedModels.associateBy { it.id }
-          val mergedModels =
+          val manualModels = existing.fetchedModels.filter { it.isManual }
+          val mergedFetched =
             models.distinctBy { it.id }.map { incoming ->
               val prev = previousStatusById[incoming.id]
-              if (prev != null && incoming.testStatus == ModelTestStatus.UNTESTED) {
-                incoming.copy(testStatus = prev.testStatus, testMessage = prev.testMessage)
-              } else {
-                incoming
-              }
+              val preserved =
+                if (prev != null && incoming.testStatus == ModelTestStatus.UNTESTED) {
+                  incoming.copy(testStatus = prev.testStatus, testMessage = prev.testMessage)
+                } else {
+                  incoming
+                }
+              if (prev?.isManual == true) preserved.copy(isManual = true) else preserved
             }
+          val fetchedIds = mergedFetched.map { it.id }.toSet()
+          val mergedModels = manualModels.filterNot { it.id in fetchedIds } + mergedFetched
           map[providerId] = existing.copy(fetchedModels = mergedModels)
           saveProviderMetadataLocked(map)
           refreshStateLocked()
@@ -514,20 +521,91 @@ class SecureKeyVault(
         runCatching {
           val map = loadProviderMetadataLocked().toMutableMap()
           val existing = map[providerId] ?: ProviderModelMetadata()
-          val baseModels =
-            if (existing.fetchedModels.isNotEmpty()) {
-              existing.fetchedModels
-            } else {
-              PRECONFIGURED_PROVIDERS.firstOrNull { it.id == providerId }?.defaultModels.orEmpty()
-            }
           val updatedModels =
-            baseModels.map { item ->
+            existing.fetchedModels.map { item ->
               if (item.id == modelId) item.copy(testStatus = status, testMessage = message)
               else item
             }
           map[providerId] = existing.copy(fetchedModels = updatedModels)
           saveProviderMetadataLocked(map)
           refreshStateLocked()
+        }
+      }
+    }
+
+  override suspend fun addManualProviderModel(
+    providerId: String,
+    modelId: String,
+    displayName: String?,
+  ): Result<ProviderModelInfo> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val cleanId = modelId.trim()
+          require(cleanId.isNotEmpty()) { "Enter a valid model ID (e.g., gpt-4.1-mini or claude-sonnet-4)." }
+          val cleanDisplay = displayName?.trim()?.takeIf { it.isNotEmpty() } ?: cleanId
+          val map = loadProviderMetadataLocked().toMutableMap()
+          val existing = map[providerId] ?: ProviderModelMetadata()
+          require(existing.fetchedModels.none { it.id.equals(cleanId, ignoreCase = true) }) {
+            "Model '$cleanId' already exists in this provider."
+          }
+          val (tier, pricingLabel) = ModelTierClassifier.classify(providerId, cleanId)
+          val categories =
+            ModelCategoryClassifier.classify(
+              modelId = cleanId,
+              displayName = cleanDisplay,
+              tier = tier,
+            )
+          val created =
+            ProviderModelInfo(
+              id = cleanId,
+              displayName = cleanDisplay,
+              tier = tier,
+              pricingLabel = pricingLabel,
+              categories = categories,
+              isManual = true,
+            )
+          val updatedFetched = listOf(created) + existing.fetchedModels
+          val updatedEnabled = (existing.enabledModelIds + cleanId).distinct()
+          map[providerId] =
+            existing.copy(
+              fetchedModels = updatedFetched,
+              enabledModelIds = updatedEnabled,
+            )
+          saveProviderMetadataLocked(map)
+          refreshStateLocked()
+          created
+        }
+      }
+    }
+
+  override suspend fun removeManualProviderModel(
+    providerId: String,
+    modelId: String,
+  ): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val cleanId = modelId.trim()
+          val map = loadProviderMetadataLocked().toMutableMap()
+          val existing = map[providerId] ?: return@runCatching
+          val updatedFetched = existing.fetchedModels.filterNot { it.id == cleanId }
+          val updatedEnabled = existing.enabledModelIds.filterNot { it == cleanId }
+          map[providerId] =
+            existing.copy(
+              fetchedModels = updatedFetched,
+              enabledModelIds = updatedEnabled,
+            )
+          saveProviderMetadataLocked(map)
+          refreshStateLocked()
+
+          val currentSel = _chatModelSelection.value
+          if (currentSel is ChatModelSelection.SpecificModel &&
+            currentSel.providerId == providerId &&
+            currentSel.modelId == cleanId
+          ) {
+            persistChatSelectionLocked(ChatModelSelection.GlobalAuto)
+          }
         }
       }
     }
@@ -764,17 +842,40 @@ class SecureKeyVault(
         val keyEntries = buildApiKeyEntriesLocked(entry.keystoreAlias, meta, unlocked)
         val configured = keyEntries.isNotEmpty()
         val resolvedModels =
-          if (meta.fetchedModels.isNotEmpty()) {
-            meta.fetchedModels.map { model ->
-              if (model.tier == ModelTier.UNKNOWN) {
-                val (tier, label) = ModelTierClassifier.classify(entry.id, model.id)
-                model.copy(tier = tier, pricingLabel = model.pricingLabel ?: label)
-              } else {
-                model
-              }
+          meta.fetchedModels.map { model ->
+            val resolvedTier: ModelTier
+            val resolvedLabel: String?
+            if (model.tier == ModelTier.UNKNOWN) {
+              val (tier, label) = ModelTierClassifier.classify(entry.id, model.id)
+              resolvedTier = tier
+              resolvedLabel = model.pricingLabel ?: label
+            } else {
+              resolvedTier = model.tier
+              resolvedLabel = model.pricingLabel
             }
+            val resolvedCats =
+              model.categories.ifEmpty {
+                ModelCategoryClassifier.classify(
+                  modelId = model.id,
+                  displayName = model.displayName,
+                  tier = resolvedTier,
+                  supportsToolCalling = model.supportsToolCalling,
+                  supportsVision = model.supportsVision,
+                )
+              }
+            model.copy(
+              tier = resolvedTier,
+              pricingLabel = resolvedLabel,
+              categories = resolvedCats,
+            )
+          }
+        val effectiveEnabled =
+          if (meta.enabledModelIds.isNotEmpty()) {
+            meta.enabledModelIds
+          } else if (!entry.requiresApiKey && entry.defaultModel.isNotBlank()) {
+            listOf(entry.defaultModel)
           } else {
-            entry.defaultModels
+            emptyList()
           }
         SavedProviderConfig(
           providerId = entry.id,
@@ -788,13 +889,11 @@ class SecureKeyVault(
           isKeyConfigured = configured,
           maskedKeyPreview = keyEntries.firstOrNull()?.maskedPreview,
           fetchedModels = resolvedModels,
-          enabledModelIds =
-            meta.enabledModelIds.ifEmpty {
-              if (entry.requiresApiKey) emptyList() else entry.defaultModels.map { it.id }
-            },
+          enabledModelIds = effectiveEnabled,
           apiKeys = keyEntries,
           keyRoutingMode = meta.keyRoutingMode,
           requiresApiKey = entry.requiresApiKey,
+          apiKeyPortalUrl = entry.apiKeyPortalUrl,
         )
       }
 
@@ -955,14 +1054,49 @@ class SecureKeyVault(
                   } else {
                     null
                   }
+                val displayName = mObj.optString("displayName", id).ifBlank { id }
+                val supportsToolCalling =
+                  if (mObj.has("supportsToolCalling") && !mObj.isNull("supportsToolCalling")) {
+                    mObj.optBoolean("supportsToolCalling")
+                  } else {
+                    null
+                  }
+                val supportsVision =
+                  if (mObj.has("supportsVision") && !mObj.isNull("supportsVision")) {
+                    mObj.optBoolean("supportsVision")
+                  } else {
+                    null
+                  }
+                val categoriesArr = mObj.optJSONArray("categories")
+                val parsedCategories =
+                  if (categoriesArr != null && categoriesArr.length() > 0) {
+                    buildSet {
+                      for (cIdx in 0 until categoriesArr.length()) {
+                        val cName = categoriesArr.optString(cIdx)
+                        ModelCategory.entries.firstOrNull { it.name == cName }?.let { add(it) }
+                      }
+                    }
+                  } else {
+                    ModelCategoryClassifier.classify(
+                      modelId = id,
+                      displayName = displayName,
+                      tier = tier,
+                      supportsToolCalling = supportsToolCalling,
+                      supportsVision = supportsVision,
+                    )
+                  }
                 add(
                   ProviderModelInfo(
                     id = id,
-                    displayName = mObj.optString("displayName", id).ifBlank { id },
+                    displayName = displayName,
                     testStatus = status,
                     testMessage = testMessage,
                     tier = tier,
                     pricingLabel = pricingLabel,
+                    supportsToolCalling = supportsToolCalling,
+                    supportsVision = supportsVision,
+                    categories = parsedCategories,
+                    isManual = mObj.optBoolean("isManual", false),
                   )
                 )
               }
@@ -1037,6 +1171,18 @@ class SecureKeyVault(
             put("tier", model.tier.name)
             if (model.pricingLabel != null) {
               put("pricingLabel", model.pricingLabel)
+            }
+            if (model.supportsToolCalling != null) {
+              put("supportsToolCalling", model.supportsToolCalling)
+            }
+            if (model.supportsVision != null) {
+              put("supportsVision", model.supportsVision)
+            }
+            if (model.isManual) {
+              put("isManual", true)
+            }
+            if (model.categories.isNotEmpty()) {
+              put("categories", JSONArray(model.categories.map { it.name }))
             }
           }
         )

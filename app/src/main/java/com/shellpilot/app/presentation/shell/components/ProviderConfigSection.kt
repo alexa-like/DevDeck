@@ -22,15 +22,22 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -96,6 +103,8 @@ fun ProviderConfigSection(
   onSetKeyRoutingMode: (providerId: String, mode: ProviderKeyRoutingMode) -> Unit = { _, _ -> },
   onTestAllModels: (providerId: String, modelIds: List<String>) -> Unit = { _, _ -> },
   onStopBatchModelTesting: () -> Unit = {},
+  onAddManualModel: (providerId: String, modelId: String, displayName: String?) -> Unit = { _, _, _ -> },
+  onRemoveManualModel: (providerId: String, modelId: String) -> Unit = { _, _ -> },
   onStatusMessage: (String) -> Unit = {},
   isKeyActionLocked: Boolean = false,
   onRequestBiometricUnlock: (() -> Unit) -> Unit = { it() },
@@ -165,6 +174,8 @@ fun ProviderConfigSection(
             onTestSingleModel = onTestSingleModel,
             onTestAllModels = onTestAllModels,
             onStopBatchModelTesting = onStopBatchModelTesting,
+            onAddManualModel = onAddManualModel,
+            onRemoveManualModel = onRemoveManualModel,
             onSaveEnabledModels = onSaveEnabledModels,
             onStatusMessage = onStatusMessage,
           )
@@ -183,6 +194,20 @@ private fun ProviderDirectoryView(
   onChangeViewMode: (ProviderViewMode) -> Unit,
   onOpenProvider: (String) -> Unit,
 ) {
+  var searchQuery by remember { mutableStateOf("") }
+  val filteredProviders =
+    remember(providers, searchQuery) {
+      val q = searchQuery.trim()
+      if (q.isEmpty()) providers
+      else {
+        providers.filter {
+          it.displayName.contains(q, ignoreCase = true) ||
+            it.providerId.contains(q, ignoreCase = true) ||
+            it.baseUrl.contains(q, ignoreCase = true)
+        }
+      }
+    }
+
   Column(
     modifier = Modifier.fillMaxWidth().padding(14.dp).testTag("provider_directory_view"),
     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -208,8 +233,9 @@ private fun ProviderDirectoryView(
           )
         }
         val readyCount = providers.count { !it.requiresApiKey || it.isKeyConfigured }
+        val modelsCount = providers.sumOf { it.fetchedModels.size }
         Text(
-          text = "$readyCount of ${providers.size} ready · tap to manage keys & models",
+          text = "$readyCount of ${providers.size} ready · $modelsCount models loaded",
           style = MaterialTheme.typography.bodySmall,
           color = ShellTheme.colors.secondaryText,
         )
@@ -269,6 +295,30 @@ private fun ProviderDirectoryView(
       }
     }
 
+    if (providers.size > 5) {
+      OutlinedTextField(
+        value = searchQuery,
+        onValueChange = { searchQuery = it },
+        placeholder = { Text("Filter providers...", style = MaterialTheme.typography.bodySmall) },
+        leadingIcon = {
+          Icon(
+            imageVector = Icons.Outlined.Search,
+            contentDescription = null,
+            tint = ShellTheme.colors.secondaryText,
+            modifier = Modifier.size(18.dp),
+          )
+        },
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodySmall,
+        colors =
+          OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = MaterialTheme.colorScheme.onSurface,
+            unfocusedBorderColor = ShellTheme.colors.border,
+          ),
+        modifier = Modifier.fillMaxWidth().testTag("provider_directory_search_input"),
+      )
+    }
+
     if (isKeyActionLocked) {
       BiometricGateBanner(onClick = { onRequestBiometricUnlock {} })
     }
@@ -281,7 +331,7 @@ private fun ProviderDirectoryView(
           modifier = Modifier.fillMaxWidth().testTag("provider_directory_list"),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          providers.forEach { provider ->
+          filteredProviders.forEach { provider ->
             ProviderListRowCard(
               provider = provider,
               onClick = { onOpenProvider(provider.providerId) },
@@ -295,7 +345,7 @@ private fun ProviderDirectoryView(
           modifier = Modifier.fillMaxWidth().testTag("provider_directory_grid"),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          providers.chunked(2).forEach { rowProviders ->
+          filteredProviders.chunked(2).forEach { rowProviders ->
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),

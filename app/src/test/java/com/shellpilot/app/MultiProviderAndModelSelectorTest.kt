@@ -216,11 +216,16 @@ class MultiProviderAndModelSelectorTest {
       val pplxProvider = vault.observeProviderConfigs().value.first { it.providerId == "perplexity" }
       vault.storeKey(pplxProvider.keystoreAlias, "pplx-key-123".toCharArray()).getOrThrow()
       server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
-      val pplxModels = client.fetchProviderModels(pplxProvider).getOrThrow()
-      assertTrue(pplxModels.any { it.id == "sonar" })
+      val pplxResult = client.fetchProviderModels(pplxProvider)
+      assertTrue(pplxResult.isFailure)
+      assertTrue(pplxResult.exceptionOrNull()?.message?.contains("does not expose a /models list") == true)
 
       // 4. Single model ping check
-      server.enqueue(MockResponse().setResponseCode(200).setBody("""{"candidates":[]}"""))
+      server.enqueue(
+        MockResponse()
+          .setResponseCode(200)
+          .setBody("""{"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}""")
+      )
       val pingOk = client.testSingleModel(googleProvider, "gemini-2.5-pro")
       assertTrue(pingOk.isSuccess)
       assertTrue(pingOk.getOrThrow().contains("gemini-2.5-pro"))
@@ -732,6 +737,9 @@ class MultiProviderAndModelSelectorTest {
     composeRule.onNodeWithTag("provider_test_key_button").performScrollTo().performClick()
     assertEquals("sk-test-unsaved", testedUnsavedKey)
 
+    // Switch to Models sub-navigation tab
+    composeRule.onNodeWithTag("provider_tab_models").performScrollTo().performClick()
+
     // Fetch Models, Test All, Select Working, ping single model, check second model, and Save
     composeRule.onNodeWithTag("provider_fetch_models_button").performScrollTo().performClick()
     assertEquals("openai", fetchedFor)
@@ -891,6 +899,12 @@ class MultiProviderAndModelSelectorTest {
     var pingedModel: String? = null
     val providers =
       PRECONFIGURED_PROVIDERS.map { entry ->
+        val models =
+          if (entry.id == "pollinations") {
+            listOf(ProviderModelInfo("openai", "OpenAI GPT-4o-mini", tier = com.shellpilot.app.domain.model.ModelTier.FREE))
+          } else {
+            emptyList()
+          }
         SavedProviderConfig(
           providerId = entry.id,
           displayName = entry.displayName,
@@ -899,9 +913,8 @@ class MultiProviderAndModelSelectorTest {
           baseUrl = entry.defaultBaseUrl,
           keystoreAlias = entry.keystoreAlias,
           defaultModel = entry.defaultModel,
-          fetchedModels = entry.defaultModels,
-          enabledModelIds =
-            if (entry.requiresApiKey) emptyList() else entry.defaultModels.map { it.id },
+          fetchedModels = models,
+          enabledModelIds = models.map { it.id },
           requiresApiKey = entry.requiresApiKey,
         )
       }
@@ -956,6 +969,7 @@ class MultiProviderAndModelSelectorTest {
 
     composeRule.onNodeWithTag("provider_card_pollinations").performScrollTo().performClick()
     composeRule.onNodeWithText("KEYLESS FREE").assertIsDisplayed()
+    composeRule.onNodeWithTag("provider_tab_models").performScrollTo().performClick()
     composeRule.onNodeWithTag("provider_fetch_models_button").performScrollTo().performClick()
     assertEquals("pollinations", fetchedProviderId)
     composeRule.onNodeWithTag("test_model_button_openai").performScrollTo().performClick()

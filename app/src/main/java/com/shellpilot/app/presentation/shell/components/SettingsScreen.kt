@@ -253,38 +253,6 @@ fun SettingsScreen(
       )
       HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
 
-      if (uiState.vaultStatusMessage != null) {
-        Surface(
-          color = ShellTheme.colors.surfaceSubtle,
-          tonalElevation = 0.dp,
-          shadowElevation = 0.dp,
-          modifier = Modifier.fillMaxWidth().testTag("settings_status_banner"),
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              text = uiState.vaultStatusMessage,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.weight(1f),
-            )
-            IconButton(
-              onClick = { onEvent(MainUiEvent.SetVaultStatusMessage(null)) },
-              modifier = Modifier.minimumInteractiveComponentSize(),
-            ) {
-              Icon(
-                imageVector = Icons.Outlined.Close,
-                contentDescription = "Dismiss status",
-                tint = MaterialTheme.colorScheme.onSurface,
-              )
-            }
-          }
-        }
-        HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-      }
 
       if (isWide) {
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -765,6 +733,12 @@ private fun SettingsSectionContent(
             onStopBatchModelTesting = { onEvent(MainUiEvent.StopBatchModelTesting) },
             onSaveEnabledModels = { providerId, enabledModelIds ->
               onEvent(MainUiEvent.SaveProviderEnabledModels(providerId, enabledModelIds))
+            },
+            onAddManualModel = { providerId, modelId, displayName ->
+              onEvent(MainUiEvent.AddManualProviderModel(providerId, modelId, displayName))
+            },
+            onRemoveManualModel = { providerId, modelId ->
+              onEvent(MainUiEvent.RemoveManualProviderModel(providerId, modelId))
             },
             onStatusMessage = { msg -> onEvent(MainUiEvent.SetVaultStatusMessage(msg)) },
             isKeyActionLocked = isKeyActionLocked,

@@ -6,6 +6,7 @@ import com.shellpilot.app.domain.model.AgentMode
 import com.shellpilot.app.domain.model.ChatModelSelection
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
+import com.shellpilot.app.domain.model.ModelCategoryClassifier
 import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.ModelTier
 import com.shellpilot.app.domain.model.ModelTierClassifier
@@ -111,15 +112,6 @@ internal object RoutingTaskClassifier {
 internal object ProviderModelRouter {
 
   private val roundRobinCounters = ConcurrentHashMap<String, AtomicInteger>()
-
-  private val PERPLEXITY_FALLBACK_MODELS =
-    listOf(
-      ProviderModelInfo(id = "sonar", displayName = "Sonar", tier = ModelTier.PAID, pricingLabel = "Paid"),
-      ProviderModelInfo(id = "sonar-pro", displayName = "Sonar Pro", tier = ModelTier.PAID, pricingLabel = "Paid"),
-      ProviderModelInfo(id = "sonar-reasoning", displayName = "Sonar Reasoning", tier = ModelTier.PAID, pricingLabel = "Paid"),
-      ProviderModelInfo(id = "sonar-reasoning-pro", displayName = "Sonar Reasoning Pro", tier = ModelTier.PAID, pricingLabel = "Paid"),
-      ProviderModelInfo(id = "sonar-deep-research", displayName = "Sonar Deep Research", tier = ModelTier.PAID, pricingLabel = "Paid"),
-    )
 
   internal fun nextRoundRobinOffset(providerId: String): Int {
     val counter = roundRobinCounters.getOrPut(providerId) { AtomicInteger(0) }
@@ -626,9 +618,6 @@ internal object ProviderModelRouter {
 
   private fun modelInfo(provider: SavedProviderConfig, modelId: String): ProviderModelInfo? =
     provider.fetchedModels.firstOrNull { it.id.equals(modelId, ignoreCase = true) }
-      ?: PRECONFIGURED_MODELS[provider.providerId]?.firstOrNull {
-        it.id.equals(modelId, ignoreCase = true)
-      }
 
   private fun contextWindow(provider: SavedProviderConfig, modelId: String): Int {
     modelInfo(provider, modelId)?.contextWindowTokens?.takeIf { it > 0 }?.let { return it }
@@ -653,7 +642,7 @@ internal object ProviderModelRouter {
     }
     return listOf(
       "gemini", "claude", "gpt-", "o1", "o3", "deepseek", "llama", "qwen",
-      "mistral", "mixtral", "command", "sonar",
+      "mistral", "mixtral", "command", "sonar", "openai", "kilo-auto",
     ).any(lower::contains) && !lower.contains("gemma")
   }
 
@@ -693,9 +682,6 @@ internal object ProviderModelRouter {
   private const val MAX_SPECIFIC_MODEL_CANDIDATES = 3
   private const val MAX_AUTO_CANDIDATES_PER_TURN = 8
   private const val MAX_CANDIDATES_PER_PROVIDER = 2
-
-  private val PRECONFIGURED_MODELS =
-    com.shellpilot.app.domain.model.PRECONFIGURED_PROVIDERS.associate { it.id to it.defaultModels }
 
   fun resolveValidatedUrl(rawUrl: String): String {
     val clean = rawUrl.trim().trimEnd('/')
@@ -800,8 +786,6 @@ internal object ProviderModelRouter {
     return parsed.distinctBy { it.id }
   }
 
-  fun perplexityFallbackModels(): List<ProviderModelInfo> = PERPLEXITY_FALLBACK_MODELS
-
   private fun parseGeminiModels(body: String, providerId: String): List<ProviderModelInfo> {
     val json = JSONObject(body)
     val arr = json.optJSONArray("models") ?: return emptyList()
@@ -821,6 +805,8 @@ internal object ProviderModelRouter {
         if (id.isBlank()) continue
         val display = obj.optString("displayName", id).trim().ifEmpty { id }
         val (tier, pricingLabel) = ModelTierClassifier.classify(providerId, id)
+        val supportsTools = !id.contains("gemma", ignoreCase = true)
+        val supportsVision = !id.contains("gemma", ignoreCase = true)
         add(
           ProviderModelInfo(
             id = id,
@@ -828,8 +814,16 @@ internal object ProviderModelRouter {
             tier = tier,
             pricingLabel = pricingLabel,
             contextWindowTokens = obj.optInt("inputTokenLimit").takeIf { it > 0 },
-            supportsToolCalling = !id.contains("gemma", ignoreCase = true),
-            supportsVision = !id.contains("gemma", ignoreCase = true),
+            supportsToolCalling = supportsTools,
+            supportsVision = supportsVision,
+            categories =
+              ModelCategoryClassifier.classify(
+                modelId = id,
+                displayName = display,
+                tier = tier,
+                supportsToolCalling = supportsTools,
+                supportsVision = supportsVision,
+              ),
           )
         )
       }
@@ -855,6 +849,14 @@ internal object ProviderModelRouter {
             contextWindowTokens = obj.optInt("max_input_tokens").takeIf { it > 0 },
             supportsToolCalling = true,
             supportsVision = true,
+            categories =
+              ModelCategoryClassifier.classify(
+                modelId = id,
+                displayName = display,
+                tier = tier,
+                supportsToolCalling = true,
+                supportsVision = true,
+              ),
           )
         )
       }
@@ -914,6 +916,14 @@ internal object ProviderModelRouter {
             outputPricePerMillion = completionPrice?.times(1_000_000.0),
             supportsToolCalling = supportsTools,
             supportsVision = supportsVision,
+            categories =
+              ModelCategoryClassifier.classify(
+                modelId = id,
+                displayName = display,
+                tier = tier,
+                supportsToolCalling = supportsTools,
+                supportsVision = supportsVision,
+              ),
           )
         )
       }
