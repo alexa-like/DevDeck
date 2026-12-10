@@ -15,7 +15,9 @@ import com.shellpilot.app.domain.agent.AgentToolRegistry
 import com.shellpilot.app.domain.agent.ConnectorToolPlugins
 import com.shellpilot.app.domain.agent.PermissionGateManager
 import com.shellpilot.app.data.git.GitHubRepositoryClient
+import com.shellpilot.app.data.jarvis.JarvisBackgroundService
 import com.shellpilot.app.data.jarvis.JarvisEngine
+import com.shellpilot.app.data.jarvis.JarvisRuntimeBridge
 import com.shellpilot.app.data.llm.LiveAgentLlmClient
 import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
 import com.shellpilot.app.data.local.PersistentWorkspaceRepository
@@ -150,6 +152,34 @@ class MainViewModel(
     ).also { engine ->
       jarvisEngineInstance = engine
       engine.updateConfig(_uiState.value.jarvisConfig)
+      engine.updateProviderConfigs(_uiState.value.providerConfigs)
+      JarvisRuntimeBridge.attach(
+        engine = engine,
+        configProvider = { _uiState.value.jarvisConfig },
+        onWakeQuery = { spokenQuery, inputSource ->
+          val currentState = _uiState.value
+          val workspaceFiles = currentState.fileNodes.filter { !it.isDirectory }.map { it.path }
+          viewModelScope.launch {
+            runCatching {
+              engine.processQuery(
+                query = spokenQuery,
+                projectContext = currentState.activeProject,
+                workspaceFiles = workspaceFiles,
+                config = currentState.jarvisConfig,
+                source = inputSource,
+              )
+            }
+          }
+        },
+      )
+      JarvisRuntimeBridge.onServiceStoppedByUser = {
+        val disabled = _uiState.value.jarvisConfig.copy(backgroundListeningEnabled = false)
+        _uiState.update { it.copy(jarvisConfig = disabled) }
+        jarvisEngineInstance?.updateConfig(disabled)
+        viewModelScope.launch {
+          userPreferencesRepository.setJarvisConfig(disabled)
+        }
+      }
       engine.state
         .onEach { state -> _uiState.update { it.copy(jarvisState = state) } }
         .launchIn(viewModelScope)
@@ -163,6 +193,13 @@ class MainViewModel(
         .onEach { error -> _uiState.update { it.copy(jarvisVoiceError = error) } }
         .launchIn(viewModelScope)
     }
+  }
+
+  private fun syncJarvisBackgroundService(config: com.shellpilot.app.domain.model.JarvisConfig) {
+    if (config.isEnabled && config.wakeWordEnabled && config.backgroundListeningEnabled) {
+      getOrCreateJarvisEngine()
+    }
+    JarvisRuntimeBridge.syncServiceState(getApplication(), config)
   }
 
   constructor(application: Application) : this(
@@ -513,6 +550,10 @@ class MainViewModel(
         } else {
           marketStreamSource.pauseStream()
         }
+        val effectiveJarvisConfig = _uiState.value.jarvisConfig
+        if (effectiveJarvisConfig.isEnabled && effectiveJarvisConfig.wakeWordEnabled && effectiveJarvisConfig.backgroundListeningEnabled) {
+          syncJarvisBackgroundService(effectiveJarvisConfig)
+        }
         refreshSandboxUsageInternal(fetchRemote = false)
       } finally {
         startupReady.complete(Unit)
@@ -702,7 +743,10 @@ class MainViewModel(
 
     keyVaultRepository
       .observeProviderConfigs()
-      .onEach { configs -> _uiState.update { it.copy(providerConfigs = configs) } }
+      .onEach { configs ->
+        _uiState.update { it.copy(providerConfigs = configs) }
+        jarvisEngineInstance?.updateProviderConfigs(configs)
+      }
       .launchIn(viewModelScope)
 
     keyVaultRepository
@@ -1633,12 +1677,18 @@ class MainViewModel(
               event.apiKeyInput.trim().ifEmpty {
                 event.existingAlias?.let { alias -> keyVaultRepository.readSecret(alias) }.orEmpty()
               }
+            val matchedProvider =
+              _uiState.value.providerConfigs.firstOrNull {
+                (!event.existingAlias.isNullOrBlank() && it.keystoreAlias == event.existingAlias) ||
+                  it.baseUrl.trimEnd('/').equals(event.baseUrl.trimEnd('/'), ignoreCase = true)
+              }
             llmClient
               .testProviderKey(
                 protocol = event.protocol,
                 baseUrl = event.baseUrl,
                 apiKey = resolvedKey,
                 fallbackModel = event.fallbackModel,
+                requiresApiKey = matchedProvider?.requiresApiKey ?: true,
               )
               .onSuccess { msg ->
                 _uiState.update {
@@ -3900,6 +3950,7 @@ class MainViewModel(
         hasUserModifiedJarvis = true
         _uiState.update { it.copy(jarvisConfig = event.config) }
         jarvisEngineInstance?.updateConfig(event.config)
+        syncJarvisBackgroundService(event.config)
         viewModelScope.launch {
           userPreferencesRepository.setJarvisConfig(event.config)
         }
@@ -3910,7 +3961,13 @@ class MainViewModel(
         if (event.isOpen) {
           engine.clearVoiceError()
         } else {
-          engine.stopVoiceInput()
+          val keepBgListening =
+            _uiState.value.jarvisConfig.backgroundListeningEnabled &&
+              _uiState.value.jarvisConfig.wakeWordEnabled &&
+              engine.isContinuousWakeActive.value
+          if (!keepBgListening) {
+            engine.stopVoiceInput()
+          }
           engine.stopSpeaking()
         }
         _uiState.update {
@@ -4742,7 +4799,18 @@ class MainViewModel(
       browserControllerService.destroyTab(tab.id)
     }
     livePreviewManager.close()
-    jarvisEngineInstance?.release()
+    jarvisEngineInstance?.let { engine ->
+      val keepBackground =
+        _uiState.value.jarvisConfig.isEnabled &&
+          _uiState.value.jarvisConfig.wakeWordEnabled &&
+          _uiState.value.jarvisConfig.backgroundListeningEnabled &&
+          JarvisRuntimeBridge.hasRecordAudioPermission(getApplication())
+      JarvisRuntimeBridge.detachIfSame(engine)
+      engine.release()
+      if (keepBackground) {
+        JarvisRuntimeBridge.syncServiceState(getApplication(), _uiState.value.jarvisConfig)
+      }
+    }
     (marketStreamSource as? MarketStreamEngine)?.close()
     (sandboxTransport as? SandboxTerminalClient)?.close()
   }

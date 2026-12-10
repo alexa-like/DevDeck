@@ -78,8 +78,7 @@ internal object RoutingTaskClassifier {
     val requiresVision =
       visionTerms.any(prompt::contains) ||
         visionTerms.any(recentUserText::contains) ||
-        hasVisionArtifacts ||
-        hasActiveBrowserSteps
+        hasVisionArtifacts
     val requiresTools =
       actionTerms.any(prompt::contains) ||
         hasVisionArtifacts ||
@@ -211,8 +210,9 @@ internal object ProviderModelRouter {
     pinnedCandidateKey: String? = null,
     excludedCandidateKeys: Set<String> = emptySet(),
     allowCrossProviderEscalation: Boolean = false,
+    selectionOverride: ChatModelSelection? = null,
   ): List<RoutedCandidate> {
-    val selection = keyVault.observeChatModelSelection().value
+    val selection = selectionOverride ?: keyVault.observeChatModelSelection().value
     val providers = keyVault.observeProviderConfigs().value
     val legacyConfig = keyVault.observeLlmConfig().value
     val classifiedTask = RoutingTaskClassifier.classify(conversation, workspaceFiles, mode)
@@ -276,7 +276,7 @@ internal object ProviderModelRouter {
           if (keys.isEmpty()) return emptyList()
           val baseUrl = resolveCandidateBaseUrl(provider.baseUrl, baseUrlOverride)
           val rankedModels =
-            rankModelsForProvider(provider, task, routingPreference)
+            rankModelsForProvider(provider, task, routingPreference, healthTracker)
               .ifEmpty {
                 if (!provider.requiresApiKey) {
                   val fallbackPool = provider.enabledModelIds.ifEmpty { listOf(provider.defaultModel) }
@@ -312,7 +312,7 @@ internal object ProviderModelRouter {
             val keys = resolveOrderedKeys(provider, keyVault)
             if (keys.isEmpty()) continue
             val baseUrl = resolveCandidateBaseUrl(provider.baseUrl, baseUrlOverride)
-            val rankedModels = rankModelsForProvider(provider, task, routingPreference)
+            val rankedModels = rankModelsForProvider(provider, task, routingPreference, healthTracker)
             val providerCandidates =
               buildList {
                 for ((alias, secret) in keys) {
@@ -375,7 +375,7 @@ internal object ProviderModelRouter {
             orderedKeylessProviders.mapNotNull { provider ->
               val keys = resolveCandidateKeys(provider, keyVault)
               val baseUrl = resolveCandidateBaseUrl(provider.baseUrl, baseUrlOverride)
-              val eligibleModels = rankModelsForProvider(provider, task, routingPreference)
+              val eligibleModels = rankModelsForProvider(provider, task, routingPreference, healthTracker)
               val rawFallbackModels =
                 provider.enabledModelIds.ifEmpty { listOf(provider.defaultModel) }
               val fallbackModels =
@@ -445,7 +445,7 @@ internal object ProviderModelRouter {
         .withIndex()
         .sortedWith(
           compareBy<IndexedValue<RoutedCandidate>> {
-            candidatePriority(it.value, task, routingPreference)
+            candidatePriority(it.value, task, routingPreference, healthTracker)
           }.thenBy { it.index }
         )
         .map { it.value }
@@ -455,7 +455,7 @@ internal object ProviderModelRouter {
         .withIndex()
         .sortedWith(
           compareBy<IndexedValue<RoutedCandidate>> {
-            candidatePriority(it.value, task, routingPreference)
+            candidatePriority(it.value, task, routingPreference, healthTracker)
           }.thenBy { it.index }
         )
         .map { it.value }
@@ -541,10 +541,16 @@ internal object ProviderModelRouter {
     provider: SavedProviderConfig,
     task: RoutingTaskProfile,
     routingPreference: RoutingPreference = RoutingPreference.BALANCED,
+    healthTracker: ProviderHealthTracker? = null,
   ): List<String> {
     val rawIds =
-      if (provider.enabledModelIds.isNotEmpty()) provider.enabledModelIds
-      else listOf(provider.defaultModel)
+      if (provider.providerId == "kilo-gateway-free") {
+        (provider.enabledModelIds + provider.defaultModel).filter { it.isNotBlank() }.distinct()
+      } else if (provider.enabledModelIds.isNotEmpty()) {
+        provider.enabledModelIds
+      } else {
+        listOf(provider.defaultModel)
+      }
     val statusById = provider.fetchedModels.associateBy({ it.id }, { it.testStatus })
 
     return rawIds
@@ -553,7 +559,10 @@ internal object ProviderModelRouter {
       .sortedWith(
         compareBy<String>(
           { statusPriority(statusById[it] ?: ModelTestStatus.UNTESTED) },
-          { modelPriority(provider, it, task, routingPreference) },
+          {
+            modelPriority(provider, it, task, routingPreference) +
+              (healthTracker?.trustScoreAdjustment(provider.providerId, it) ?: 0)
+          },
         )
       )
   }
@@ -599,9 +608,13 @@ internal object ProviderModelRouter {
     candidate: RoutedCandidate,
     task: RoutingTaskProfile,
     preference: RoutingPreference,
+    healthTracker: ProviderHealthTracker? = null,
   ): Int {
     val status = modelInfo(candidate.provider, candidate.modelId)?.testStatus ?: ModelTestStatus.UNTESTED
-    return statusPriority(status) * 10 + modelPriority(candidate.provider, candidate.modelId, task, preference)
+    val trustDelta = healthTracker?.trustScoreAdjustment(candidate.provider.providerId, candidate.modelId) ?: 0
+    return statusPriority(status) * 20 +
+      modelPriority(candidate.provider, candidate.modelId, task, preference) * 5 +
+      trustDelta
   }
 
   private fun isEligible(
@@ -623,12 +636,15 @@ internal object ProviderModelRouter {
     modelInfo(provider, modelId)?.contextWindowTokens?.takeIf { it > 0 }?.let { return it }
     val lower = modelId.lowercase(Locale.US)
     return when {
-      lower.contains("gemini-2") -> 1_000_000
+      provider.providerId == "kilo-gateway-free" || lower.contains("kilo-auto") -> 128_000
+      provider.providerId == "pollinations" && lower == "openai" -> 128_000
+      lower.contains("gemini-2") || lower.contains("gemini-3") -> 1_000_000
       lower.contains("claude") -> 200_000
-      lower.contains("gpt-4.1") -> 1_000_000
-      lower.contains("gpt-4o") -> 128_000
-      lower.contains("o3") || lower.contains("o1") -> 200_000
+      lower.contains("gpt-4.1") || lower.contains("gpt-5") -> 1_000_000
+      lower.contains("gpt-4o") || lower.contains("gpt-4.5") -> 128_000
+      lower.contains("o4") || lower.contains("o3") || lower.contains("o1") -> 200_000
       lower.contains("deepseek") || lower.contains("qwen") -> 64_000
+      lower.contains("llama-4") -> 128_000
       lower.contains("llama") || lower.contains("mistral") -> 32_000
       else -> 16_000
     }
@@ -641,16 +657,22 @@ internal object ProviderModelRouter {
       return false
     }
     return listOf(
-      "gemini", "claude", "gpt-", "o1", "o3", "deepseek", "llama", "qwen",
-      "mistral", "mixtral", "command", "sonar", "openai", "kilo-auto",
+      "gemini", "claude", "gpt-", "o1", "o3", "o4", "deepseek", "llama", "qwen",
+      "mistral", "mixtral", "command", "sonar", "openai", "kilo-auto", "grok", "nova", "glm",
     ).any(lower::contains) && !lower.contains("gemma")
   }
 
-  private fun supportsVision(provider: SavedProviderConfig, modelId: String): Boolean {
+  internal fun supportsVision(provider: SavedProviderConfig, modelId: String): Boolean {
     modelInfo(provider, modelId)?.supportsVision?.let { return it }
     val lower = modelId.lowercase(Locale.US)
+    if (provider.providerId == "pollinations" && lower in setOf("openai", "openai-large", "openai-fast", "gemini-fast", "claude-hybridspace")) {
+      return true
+    }
     return listOf(
-      "gemini", "claude", "gpt-4o", "gpt-4.1", "qwen-vl", "llava", "pixtral",
+      "gemini", "claude", "gpt-4o", "gpt-4.1", "gpt-4.5", "gpt-5",
+      "o3", "o4", "qwen-vl", "qwen2-vl", "qwen2.5-vl", "qwen3-vl",
+      "llava", "pixtral", "molmo", "llama-4", "llama-3.2-11b-vision", "llama-3.2-90b-vision",
+      "gemma-3", "grok-2-vision", "grok-vision", "nova-pro", "nova-lite", "openai/gpt-4o",
     ).any(lower::contains)
   }
 

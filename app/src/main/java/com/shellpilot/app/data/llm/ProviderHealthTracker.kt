@@ -18,8 +18,23 @@ class ProviderHealthTracker(
     val keyFingerprint: String,
   )
 
+  private data class ModelTrustStats(
+    var successCount: Int = 0,
+    var failureCount: Int = 0,
+    var consecutiveSuccesses: Int = 0,
+    var consecutiveFailures: Int = 0,
+    var ewmaLatencyMs: Long = 0L,
+  )
+
+  private data class TrustKey(
+    val providerId: String,
+    val modelId: String,
+  )
+
   private val disabledKeys = mutableMapOf<KeyIdentity, String>()
   private val cooldowns = mutableMapOf<CandidateIdentity, Long>()
+  private val modelTrustStats = mutableMapOf<TrustKey, ModelTrustStats>()
+  private val providerTrustStats = mutableMapOf<String, ModelTrustStats>()
 
   @Synchronized
   internal fun isAvailable(candidate: RoutedCandidate): Boolean {
@@ -43,8 +58,38 @@ class ProviderHealthTracker(
 
   @Synchronized
   internal fun recordSuccess(candidate: RoutedCandidate) {
+    recordSuccess(candidate, latencyMs = 0L)
+  }
+
+  @Synchronized
+  internal fun recordSuccess(candidate: RoutedCandidate, latencyMs: Long) {
     cooldowns.remove(candidate.identity(fingerprint(candidate.apiKey)))
     disabledKeys.remove(KeyIdentity(candidate.provider.providerId, candidate.keyAlias))
+    updateTrustSuccess(
+      modelTrustStats.getOrPut(TrustKey(candidate.provider.providerId, candidate.modelId)) { ModelTrustStats() },
+      latencyMs,
+    )
+    updateTrustSuccess(
+      providerTrustStats.getOrPut(candidate.provider.providerId) { ModelTrustStats() },
+      latencyMs,
+    )
+  }
+
+  private fun updateTrustSuccess(stats: ModelTrustStats, latencyMs: Long) {
+    stats.successCount++
+    stats.consecutiveSuccesses++
+    stats.consecutiveFailures = 0
+    if (latencyMs > 0L) {
+      stats.ewmaLatencyMs =
+        if (stats.ewmaLatencyMs <= 0L) latencyMs
+        else ((stats.ewmaLatencyMs * 7L) + (latencyMs * 3L)) / 10L
+    }
+  }
+
+  private fun updateTrustFailure(stats: ModelTrustStats) {
+    stats.failureCount++
+    stats.consecutiveFailures++
+    stats.consecutiveSuccesses = 0
   }
 
   @Synchronized
@@ -63,18 +108,60 @@ class ProviderHealthTracker(
       if (candidate.apiKey.isNotBlank()) {
         disabledKeys[KeyIdentity(candidate.provider.providerId, candidate.keyAlias)] = fingerprint
       } else {
-        cooldowns[identity] = cooldownDeadline(RATE_LIMIT_COOLDOWN_MS)
+        cooldowns[identity] = cooldownDeadline(KEYLESS_AUTH_COOLDOWN_MS)
       }
     } else if (statusCode == 429) {
       val cooldown = httpError.retryAfterMillis ?: RATE_LIMIT_COOLDOWN_MS
       cooldowns[identity] = cooldownDeadline(cooldown)
-    } else if (statusCode in listOf(402, 404, 405, 408, 422)) {
+    } else if (statusCode in listOf(400, 402, 404, 405, 408, 422)) {
       cooldowns[identity] = cooldownDeadline(UNAVAILABLE_COOLDOWN_MS)
     } else if (statusCode != null && statusCode in 500..599) {
       cooldowns[identity] = cooldownDeadline(SERVER_COOLDOWN_MS)
-    } else if (httpError == null && (error is IOException || error is ProviderTransportException)) {
+    } else if (
+      httpError == null &&
+        (error is IOException || error is ProviderTransportException || error is ProviderTimeoutException)
+    ) {
       cooldowns[identity] = cooldownDeadline(SERVER_COOLDOWN_MS)
     }
+
+    updateTrustFailure(
+      modelTrustStats.getOrPut(TrustKey(candidate.provider.providerId, candidate.modelId)) { ModelTrustStats() }
+    )
+    updateTrustFailure(
+      providerTrustStats.getOrPut(candidate.provider.providerId) { ModelTrustStats() }
+    )
+  }
+
+  /**
+   * Returns a priority delta where negative values reward consistently reliable, fast
+   * candidates and positive values demote flaky or slow ones. Returns 0 when untested so
+   * initial catalog order stays deterministic.
+   */
+  @Synchronized
+  internal fun trustScoreAdjustment(providerId: String, modelId: String): Int {
+    val stats = modelTrustStats[TrustKey(providerId, modelId)] ?: providerTrustStats[providerId] ?: return 0
+    val total = stats.successCount + stats.failureCount
+    if (total == 0) return 0
+
+    var score = 0
+    if (stats.consecutiveFailures > 0) {
+      score += (stats.consecutiveFailures * 12).coerceAtMost(40)
+    } else if (stats.successCount > 0) {
+      score -= (4 + stats.consecutiveSuccesses * 2).coerceAtMost(14)
+    }
+    if (stats.failureCount > 0) {
+      val failureRate = stats.failureCount.toDouble() / total.toDouble()
+      score += (failureRate * 20.0).toInt()
+    }
+    val latency = stats.ewmaLatencyMs
+    if (latency in 1L..2_500L) {
+      score -= 6
+    } else if (latency in 2_501L..6_000L) {
+      score -= 2
+    } else if (latency > 10_000L) {
+      score += 8
+    }
+    return score
   }
 
   private fun cooldownDeadline(durationMillis: Long): Long {
@@ -95,6 +182,7 @@ class ProviderHealthTracker(
     const val RATE_LIMIT_COOLDOWN_MS = 60_000L
     const val UNAVAILABLE_COOLDOWN_MS = 60_000L
     const val SERVER_COOLDOWN_MS = 30_000L
+    const val KEYLESS_AUTH_COOLDOWN_MS = UNAVAILABLE_COOLDOWN_MS
   }
 }
 

@@ -67,6 +67,8 @@ class JarvisAssistantTest {
   private class FakeLlmClient(
     private val nextResponse: (List<AgentMessage>) -> LlmTurnResponse,
   ) : AgentLlmClient {
+    var lastSelectionOverride: com.shellpilot.app.domain.model.ChatModelSelection? = null
+
     override suspend fun isConfigured(): Boolean = true
 
     override suspend fun testConnection(): Result<String> = Result.success("ok")
@@ -79,6 +81,19 @@ class JarvisAssistantTest {
       effort: AgentEffort,
       onTokenDelta: (String) -> Unit,
     ): Result<LlmTurnResponse> = Result.success(nextResponse(conversation))
+
+    override suspend fun planNextTurnWithSelection(
+      project: ProjectContext,
+      conversation: List<AgentMessage>,
+      workspaceFiles: List<String>,
+      mode: AgentMode,
+      effort: AgentEffort,
+      selectionOverride: com.shellpilot.app.domain.model.ChatModelSelection?,
+      onTokenDelta: (String) -> Unit,
+    ): Result<LlmTurnResponse> {
+      lastSelectionOverride = selectionOverride
+      return planNextTurn(project, conversation, workspaceFiles, mode, effort, onTokenDelta)
+    }
   }
 
   private class RecordingToolExecutor : ToolExecutor {
@@ -200,15 +215,72 @@ class JarvisAssistantTest {
   }
 
   @Test
-  fun `wake word command extraction strips configured wake phrase cleanly`() {
+  fun `wake word command extraction strips configured wake phrase and phonetic variants cleanly`() {
     val (matched, command) =
       JarvisEngine.extractWakeWordCommand("Hey JARVIS, run diagnostics on workspace", "hey jarvis")
     assertTrue(matched)
     assertEquals("run diagnostics on workspace", command)
 
+    val (variantMatched, variantCmd) =
+      JarvisEngine.extractWakeWordCommand("Okay Jarvas! Check git status", "hey jarvis")
+    assertTrue(variantMatched)
+    assertEquals("Check git status", variantCmd)
+
     val (unmatched, raw) = JarvisEngine.extractWakeWordCommand("show recent notes", "hey jarvis")
     assertFalse(unmatched)
     assertEquals("show recent notes", raw)
+  }
+
+  @Test
+  fun `jarvis defaults to global auto and honors independent model selection override`() = runBlocking {
+    val defaultConfig = JarvisConfig()
+    assertEquals("global_auto", defaultConfig.modelSelectionSerialized)
+    assertFalse(defaultConfig.backgroundListeningEnabled)
+
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val llm = FakeLlmClient {
+      LlmTurnResponse("Done", emptyList(), LlmProviderType.OPENAI_COMPATIBLE, "kilo-auto/free")
+    }
+    val engine = JarvisEngine(context = app, llmClient = llm, ioDispatcher = Dispatchers.Unconfined)
+    val kiloProvider =
+      com.shellpilot.app.domain.model.SavedProviderConfig(
+        providerId = "kilo-gateway-free",
+        displayName = "Kilo Gateway (Free)",
+        slug = "kilo-gateway-free",
+        protocol = LlmProviderType.OPENAI_COMPATIBLE,
+        baseUrl = "https://ai-gateway.kilo.ai/api/v1",
+        keystoreAlias = "byok_kilo_gateway_free",
+        defaultModel = "kilo-auto/free",
+        enabledModelIds = listOf("kilo-auto/free"),
+        requiresApiKey = false,
+      )
+    engine.updateProviderConfigs(listOf(kiloProvider))
+
+    engine.processQuery(
+      query = "Hello JARVIS",
+      projectContext = testProject,
+      workspaceFiles = emptyList(),
+      config = defaultConfig,
+    )
+    assertEquals(
+      com.shellpilot.app.domain.model.ChatModelSelection.GlobalAuto,
+      llm.lastSelectionOverride,
+    )
+
+    engine.processQuery(
+      query = "Use Kilo",
+      projectContext = testProject,
+      workspaceFiles = emptyList(),
+      config = defaultConfig.copy(modelSelectionSerialized = "specific:kilo-gateway-free:kilo-auto/free"),
+    )
+    assertEquals(
+      com.shellpilot.app.domain.model.ChatModelSelection.SpecificModel(
+        "kilo-gateway-free",
+        "Kilo Gateway (Free)",
+        "kilo-auto/free",
+      ),
+      llm.lastSelectionOverride,
+    )
   }
 
   @Test
@@ -418,5 +490,51 @@ class JarvisAssistantTest {
 
     composeRule.onNodeWithTag("jarvis_auto_critical_switch").performScrollTo().performClick()
     assertTrue(latestConfig.autoExecuteCritical)
+
+    composeRule.onNodeWithTag("jarvis_model_selector_button").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("jarvis_background_listening_switch").performScrollTo().assertIsDisplayed()
+  }
+
+  @Test
+  fun `continuous wake loop restarts after transient silence and dispatches bare follow-up commands`() = runBlocking {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val speechIn = FakeSpeechInput()
+    val voiceOut = RecordingVoiceOutput()
+    val llm = FakeLlmClient { LlmTurnResponse("Ok", emptyList(), LlmProviderType.GEMINI, "gemini-2.5-flash") }
+    val engine =
+      JarvisEngine(
+        context = app,
+        llmClient = llm,
+        ioDispatcher = Dispatchers.Unconfined,
+        voiceOutput = voiceOut,
+        speechInput = speechIn,
+      )
+    val captured = mutableListOf<Pair<String, JarvisInputSource>>()
+    val config = JarvisConfig(wakeWordEnabled = true, backgroundListeningEnabled = true)
+
+    engine.startContinuousWakeListening(config) { q, src ->
+      captured += q to src
+    }
+    kotlinx.coroutines.delay(50)
+    assertTrue(engine.isContinuousWakeActive.value)
+
+    // Transient silence must NOT surface a voice error
+    speechIn.onErrorCb?.invoke("No speech recognized")
+    kotlinx.coroutines.delay(500)
+    assertEquals(null, engine.voiceError.value)
+    assertTrue(engine.isContinuousWakeActive.value)
+
+    // Bare wake phrase prompts "Yes?" and opens follow-up window
+    speechIn.onResultCb?.invoke("Hey Jarvis")
+    kotlinx.coroutines.delay(800)
+    assertTrue(voiceOut.spokenEntries.any { it.first == "Yes?" })
+
+    // Next phrase runs as WAKE_WORD without needing wake phrase again
+    speechIn.onResultCb?.invoke("run diagnostics")
+    kotlinx.coroutines.delay(150)
+    assertEquals(listOf("run diagnostics" to JarvisInputSource.WAKE_WORD), captured)
+
+    engine.stopContinuousWakeListening()
+    assertFalse(engine.isContinuousWakeActive.value)
   }
 }

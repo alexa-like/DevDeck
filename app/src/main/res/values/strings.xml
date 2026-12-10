@@ -93,4 +93,8 @@
     <string name="action_connector_allow_session">Allow for This Session</string>
     <string name="action_connector_deny">Deny</string>
     <string name="cd_clear_connector_search">Clear connector search</string>
+    <string name="jarvis_notif_channel_name">JARVIS Voice Assistant</string>
+    <string name="jarvis_notif_title">JARVIS Always-On Listening</string>
+    <string name="jarvis_notif_text">Listening in background for your wake phrase</string>
+    <string name="jarvis_action_stop">Stop Listening</string>
 </resources>

@@ -441,7 +441,7 @@ class BrowserTestingSystemTest {
           parts.getJSONObject(1).getJSONObject("image_url").getString("url"),
         )
 
-        // All 7 browser tool schemas included
+        // All 8 browser tool schemas included (including explicit browser_screenshot)
         val toolNames =
           (0 until reqJson.getJSONArray("tools").length()).map { idx ->
             reqJson.getJSONArray("tools").getJSONObject(idx).getJSONObject("function").getString("name")
@@ -451,6 +451,7 @@ class BrowserTestingSystemTest {
             listOf(
               "browser_navigate",
               "browser_observe",
+              "browser_screenshot",
               "browser_click",
               "browser_type",
               "browser_scroll",
@@ -459,6 +460,95 @@ class BrowserTestingSystemTest {
             )
           )
         )
+
+        val screenshotResult =
+          registry.execute(
+            "proj-1",
+            AgentToolCall.Extension(
+              id = "tc-shot",
+              toolName = "browser_screenshot",
+              argumentsJson = JSONObject().put("full_page", true).toString(),
+              riskLevel = ToolRiskLevel.READ_ONLY,
+              approvalStatus = ApprovalStatus.AUTO_PERMITTED,
+            ),
+          )
+        assertTrue(screenshotResult.success)
+        assertEquals("image/jpeg", screenshotResult.imageMimeType)
+        assertEquals("ZmFrZS1qcGVnLXNjcmVlbnNob3Q=", screenshotResult.imageBase64)
+      } finally {
+        server.shutdown()
+      }
+    }
+
+  @Test
+  fun `llm client omits raw image parts when routed to a text-only fallback model`() =
+    runBlocking {
+      val kiloVault = FakeKeyVault(apiKey = "")
+      kiloVault.setSingleProvider(
+        SavedProviderConfig(
+          providerId = "kilo-gateway-free",
+          displayName = "Kilo Gateway (Free)",
+          slug = "kilo-gateway-free",
+          protocol = LlmProviderType.OPENAI_COMPATIBLE,
+          baseUrl = "https://ai-gateway.kilo.ai/api/v1",
+          keystoreAlias = "byok_kilo_gateway_free",
+          defaultModel = "kilo-auto/free",
+          enabledModelIds = listOf("kilo-auto/free"),
+          requiresApiKey = false,
+        ),
+        ChatModelSelection.SpecificModel("kilo-gateway-free", "Kilo Gateway (Free)", "kilo-auto/free"),
+      )
+      val fileRepo = LocalWorkspaceFileRepository(tempFolder.newFolder("kilo_ws"), Dispatchers.Unconfined)
+      val controller = BrowserControllerService(customDriver = LocalServerPageDriver(), settleDelayMs = 0L)
+      val registry = AgentToolRegistry(BrowserToolPlugins.createAll(controller))
+      val server = MockWebServer()
+      server.enqueue(
+        MockResponse()
+          .addHeader("Content-Type", "text/event-stream")
+          .setBody(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Analyzed DOM fallback cleanly.\"},\"finish_reason\":\"stop\"}]}\n\n" +
+              "data: [DONE]\n\n"
+          )
+      )
+      server.start()
+      try {
+        val client =
+          LiveAgentLlmClient(
+            keyVault = kiloVault,
+            fileRepository = fileRepo,
+            baseUrlOverride = server.url("/v1").toString(),
+            toolRegistry = registry,
+          )
+        val project = ProjectContext("p1", "demo", "main", "ubuntu:24.04", "/root/projects/p1")
+        val messages =
+          listOf(
+            AgentMessage(id = "u1", isAgent = false, timestamp = "NOW", body = "Check page text"),
+            AgentMessage(
+              id = "obs1",
+              isAgent = true,
+              timestamp = "NOW",
+              body = "Observed",
+              toolResults =
+                listOf(
+                  ToolExecutionResult(
+                    toolCallId = "tc-obs",
+                    toolName = "browser_screenshot",
+                    success = true,
+                    jsonPayload = """{"url":"http://127.0.0.1:3000","captured":true}""",
+                    summary = "Captured screenshot",
+                    imageBase64 = "ZmFrZUltYWdl",
+                    imageMimeType = "image/jpeg",
+                  )
+                ),
+            ),
+          )
+        val turnRes = client.planNextTurn(project, messages, listOf("index.html"), AgentMode.BUILD)
+        assertTrue(turnRes.isSuccess)
+        val reqBody = server.takeRequest().body.readUtf8()
+        assertFalse("image_url must not be sent to text-only kilo-auto/free", reqBody.contains("image_url"))
+        val reqMsgs = JSONObject(reqBody).getJSONArray("messages")
+        val userContent = reqMsgs.getJSONObject(1).getString("content")
+        assertTrue(userContent.contains("Screenshot attachment omitted because kilo-auto/free is text-only"))
       } finally {
         server.shutdown()
       }
@@ -555,6 +645,11 @@ class BrowserTestingSystemTest {
           modelId = "gpt-4o",
         )
       )
+
+    fun setSingleProvider(config: SavedProviderConfig, selection: ChatModelSelection) {
+      providersFlow.value = listOf(config)
+      selectionFlow.value = selection
+    }
     private val llmConfigFlow =
       MutableStateFlow(LlmConfig(activeProvider = LlmProviderType.OPENAI_COMPATIBLE, modelId = "gpt-4o"))
     private val keySlotsFlow = MutableStateFlow<List<ProviderKeySlot>>(emptyList())

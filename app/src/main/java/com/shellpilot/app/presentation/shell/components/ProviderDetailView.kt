@@ -720,7 +720,8 @@ internal fun ProviderDetailView(
                 !isTestingKey &&
                   effectiveUrl.isNotBlank() &&
                   (apiKeyInput.isNotBlank() ||
-                    (!isCreatingCustom && activeProvider?.isKeyConfigured == true))
+                    (!isCreatingCustom &&
+                      (activeProvider?.isKeyConfigured == true || activeProvider?.requiresApiKey == false)))
 
               OutlinedButton(
                 onClick = {
@@ -1092,6 +1093,33 @@ internal fun ProviderDetailView(
                   Spacer(modifier = Modifier.width(6.dp))
                   Text(stringResource(R.string.action_fetch_models))
                 }
+              }
+            }
+          }
+
+          if (activeProvider.providerId == "kilo-gateway-free") {
+            Surface(
+              shape = MaterialTheme.shapes.small,
+              color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+              tonalElevation = 0.dp,
+              shadowElevation = 0.dp,
+              modifier = Modifier.fillMaxWidth().testTag("kilo_default_model_info_card"),
+            ) {
+              Column(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                Text(
+                  text = "DEFAULT ROUTE READY",
+                  style = ShellCodeTextStyles.toolBadge,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                  text = "Kilo Gateway uses kilo-auto/free by default—no extra model selection is required.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
               }
             }
           }

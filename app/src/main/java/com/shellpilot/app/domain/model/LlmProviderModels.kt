@@ -253,6 +253,18 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       keystoreAlias = "byok_pollinations_keyless",
       requiresApiKey = false,
       apiKeyPortalUrl = "https://enter.pollinations.ai/",
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            id = "openai",
+            displayName = "OpenAI (Pollinations Auto)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Free",
+            contextWindowTokens = 128_000,
+            supportsToolCalling = true,
+            supportsVision = true,
+          )
+        ),
     ),
     ProviderCatalogEntry(
       id = "kilo-gateway-free",
@@ -264,6 +276,18 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       keystoreAlias = "byok_kilo_gateway_keyless",
       requiresApiKey = false,
       apiKeyPortalUrl = "https://app.kilo.ai/",
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            id = "kilo-auto/free",
+            displayName = "Kilo Auto (Free)",
+            tier = ModelTier.FREE,
+            pricingLabel = "Free",
+            contextWindowTokens = 128_000,
+            supportsToolCalling = true,
+            supportsVision = false,
+          )
+        ),
     ),
     ProviderCatalogEntry(
       id = "ai-horde",
@@ -275,6 +299,18 @@ val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
       keystoreAlias = "byok_ai_horde_keyless",
       requiresApiKey = false,
       apiKeyPortalUrl = "https://aihorde.net/register",
+      defaultModels =
+        listOf(
+          ProviderModelInfo(
+            id = "horde",
+            displayName = "AI Horde Auto Pool",
+            tier = ModelTier.FREE,
+            pricingLabel = "Free",
+            contextWindowTokens = 16_000,
+            supportsToolCalling = false,
+            supportsVision = false,
+          )
+        ),
     ),
   )
 
@@ -363,14 +399,22 @@ object ModelCategoryClassifier {
 
     val hasVision =
       supportsVision == true ||
-        Regex("(^|[/:_-])(vl|vision|multimodal|pixtral|llava)([/:_.-]|$)").containsMatchIn(haystack) ||
+        Regex("(^|[/:_-])(vl|vision|multimodal|pixtral|llava|molmo)([/:_.-]|$)").containsMatchIn(haystack) ||
         haystack.contains("gpt-4o") ||
         haystack.contains("gpt-4.1") ||
+        haystack.contains("gpt-4.5") ||
+        haystack.contains("gpt-5") ||
+        Regex("(^|[/:_-])(o3|o4)([/:_.-]|$)").containsMatchIn(haystack) ||
         haystack.contains("gemini-2") ||
+        haystack.contains("gemini-3") ||
         haystack.contains("gemini-1.5") ||
+        haystack.contains("gemma-3") ||
+        haystack.contains("llama-4") ||
         haystack.contains("claude-3") ||
         haystack.contains("claude-sonnet-4") ||
         haystack.contains("claude-opus-4") ||
+        haystack.contains("nova-pro") ||
+        haystack.contains("nova-lite") ||
         haystack.contains("glm-4.6v")
     if (hasVision) cats += ModelCategory.VISION
 

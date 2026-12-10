@@ -16,6 +16,7 @@ object BrowserToolPlugins {
     listOf(
       NavigateTool(browserPort),
       ObserveTool(browserPort),
+      ScreenshotTool(browserPort),
       ClickTool(browserPort),
       TypeTool(browserPort),
       ScrollTool(browserPort),
@@ -76,6 +77,48 @@ object BrowserToolPlugins {
             toolName = definition.name,
             actionDescription = "Observed ${bundle.url.ifBlank { "active page" }}",
             bundle = bundle,
+          )
+        },
+        onFailure = { err -> failureResult(definition.name, err) },
+      )
+    }
+  }
+
+  private class ScreenshotTool(private val browserPort: BrowserAutomationPort) : AgentToolPlugin {
+    override val definition =
+      AgentToolDefinition(
+        name = "browser_screenshot",
+        description =
+          "Capture a fresh visual screenshot (PNG base64) of the active embedded browser page for vision inspection.",
+        propertySpecs =
+          mapOf(
+            "full_page" to ToolPropertySchema("boolean", "Capture the entire scrollable page instead of viewport only."),
+          ),
+        required = emptyList(),
+        riskLevel = ToolRiskLevel.READ_ONLY,
+        availableInPlanMode = true,
+      )
+
+    override suspend fun execute(projectId: String, arguments: JSONObject): ToolExecutionResult {
+      val fullPage = arguments.optBoolean("full_page", false)
+      return browserPort.screenshot(fullPage = fullPage).fold(
+        onSuccess = { (base64, mimeType) ->
+          val activeUrl = browserPort.currentActiveUrl()
+          val payload =
+            JSONObject()
+              .put("url", activeUrl)
+              .put("fullPage", fullPage)
+              .put("captured", base64.isNotBlank())
+              .put("mimeType", mimeType)
+              .toString()
+          ToolExecutionResult(
+            toolCallId = "",
+            toolName = definition.name,
+            success = true,
+            jsonPayload = payload,
+            summary = "Captured ${if (fullPage) "full-page" else "viewport"} screenshot${if (activeUrl.isNotBlank()) " of $activeUrl" else ""}.",
+            imageBase64 = base64.takeIf { it.isNotBlank() },
+            imageMimeType = mimeType,
           )
         },
         onFailure = { err -> failureResult(definition.name, err) },

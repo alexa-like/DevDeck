@@ -73,7 +73,12 @@ data class JarvisConfig(
   val autoExecuteMid: Boolean = true,
   val autoExecuteCritical: Boolean = false,
   val speechRate: Float = 1.0f,
-)
+  val modelSelectionSerialized: String = "global_auto",
+  val backgroundListeningEnabled: Boolean = false,
+) {
+  fun resolveModelSelection(providers: List<SavedProviderConfig>): ChatModelSelection =
+    ChatModelSelection.deserialize(modelSelectionSerialized, providers)
+}
 
 object JarvisPermissionGate {
   fun classifyQuery(query: String): JarvisPermissionTier {

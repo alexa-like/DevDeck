@@ -58,6 +58,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
+import com.shellpilot.app.presentation.shell.NotificationTone
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -605,6 +606,11 @@ private fun SettingsSectionContent(
       JarvisSettingsPane(
         config = uiState.jarvisConfig,
         onUpdateConfig = { config -> onEvent(MainUiEvent.UpdateJarvisConfig(config)) },
+        providerConfigs = uiState.providerConfigs,
+        onPermissionDenied = { msg ->
+          onEvent(MainUiEvent.SetJarvisVoiceError(msg))
+          onEvent(MainUiEvent.ShowNotification(msg, NotificationTone.ERROR))
+        },
       )
 
     SettingsSection.LLM_USAGE ->

@@ -99,6 +99,8 @@ class UserPreferencesRepository(
             autoExecuteMid = prefs[KEY_JARVIS_AUTO_MID] ?: true,
             autoExecuteCritical = prefs[KEY_JARVIS_AUTO_CRITICAL] ?: false,
             speechRate = (prefs[KEY_JARVIS_SPEECH_RATE] ?: 1.0f).coerceIn(0.5f, 2.0f),
+            modelSelectionSerialized = prefs[KEY_JARVIS_MODEL_SELECTION] ?: "global_auto",
+            backgroundListeningEnabled = prefs[KEY_JARVIS_BACKGROUND_LISTENING] ?: false,
           ),
       )
     }
@@ -172,6 +174,8 @@ class UserPreferencesRepository(
       it[KEY_JARVIS_AUTO_MID] = config.autoExecuteMid
       it[KEY_JARVIS_AUTO_CRITICAL] = config.autoExecuteCritical
       it[KEY_JARVIS_SPEECH_RATE] = config.speechRate.coerceIn(0.5f, 2.0f)
+      it[KEY_JARVIS_MODEL_SELECTION] = config.modelSelectionSerialized.ifBlank { "global_auto" }
+      it[KEY_JARVIS_BACKGROUND_LISTENING] = config.backgroundListeningEnabled
     }
   }
 
@@ -219,5 +223,7 @@ class UserPreferencesRepository(
     private val KEY_JARVIS_AUTO_MID = booleanPreferencesKey("jarvis_auto_mid")
     private val KEY_JARVIS_AUTO_CRITICAL = booleanPreferencesKey("jarvis_auto_critical")
     private val KEY_JARVIS_SPEECH_RATE = floatPreferencesKey("jarvis_speech_rate")
+    private val KEY_JARVIS_MODEL_SELECTION = stringPreferencesKey("jarvis_model_selection")
+    private val KEY_JARVIS_BACKGROUND_LISTENING = booleanPreferencesKey("jarvis_background_listening")
   }
 }

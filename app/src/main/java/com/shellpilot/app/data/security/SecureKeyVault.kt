@@ -480,7 +480,13 @@ class SecureKeyVault(
     mutex.withLock {
       withContext(ioDispatcher) {
         runCatching {
-          val cleaned = enabledModelIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+          val cleanedRaw = enabledModelIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+          val cleaned =
+            if (providerId == "kilo-gateway-free" && cleanedRaw.isEmpty()) {
+              listOf("kilo-auto/free")
+            } else {
+              cleanedRaw
+            }
           val map = loadProviderMetadataLocked().toMutableMap()
           val existing = map[providerId] ?: ProviderModelMetadata()
           map[providerId] = existing.copy(enabledModelIds = cleaned)
@@ -841,8 +847,10 @@ class SecureKeyVault(
         val meta = metadataMap[entry.id] ?: ProviderModelMetadata()
         val keyEntries = buildApiKeyEntriesLocked(entry.keystoreAlias, meta, unlocked)
         val configured = keyEntries.isNotEmpty()
+        val baseModels =
+          meta.fetchedModels.ifEmpty { entry.defaultModels }
         val resolvedModels =
-          meta.fetchedModels.map { model ->
+          baseModels.map { model ->
             val resolvedTier: ModelTier
             val resolvedLabel: String?
             if (model.tier == ModelTier.UNKNOWN) {

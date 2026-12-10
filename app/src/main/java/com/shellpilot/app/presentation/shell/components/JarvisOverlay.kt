@@ -80,6 +80,7 @@ fun JarvisFloatingHud(
   jarvisState: JarvisState,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
+  backgroundListeningEnabled: Boolean = false,
 ) {
   val isActive = jarvisState != JarvisState.IDLE
   val infiniteTransition = rememberInfiniteTransition(label = "jarvis_hud_pulse")
@@ -95,7 +96,7 @@ fun JarvisFloatingHud(
 
   val activityText =
     when (jarvisState) {
-      JarvisState.IDLE -> "JARVIS"
+      JarvisState.IDLE -> if (backgroundListeningEnabled) "JARVIS · Always-On" else "JARVIS"
       JarvisState.LISTENING -> "Listening..."
       JarvisState.THINKING -> "Reasoning..."
       JarvisState.SPEAKING -> "Speaking..."
@@ -176,6 +177,8 @@ fun JarvisChatOverlay(
   onResolveApproval: (messageId: String, approve: Boolean) -> Unit,
   onPermissionDenied: () -> Unit,
   modifier: Modifier = Modifier,
+  activeModelLabel: String = "Auto",
+  backgroundListeningEnabled: Boolean = false,
 ) {
   var inputText by remember { mutableStateOf("") }
   val listState = rememberLazyListState()
@@ -269,9 +272,11 @@ fun JarvisChatOverlay(
                 Text(
                   text =
                     when (jarvisState) {
-                      JarvisState.IDLE -> "Standby"
+                      JarvisState.IDLE ->
+                        if (backgroundListeningEnabled) "Always-On · Model: $activeModelLabel"
+                        else "Standby · Model: $activeModelLabel"
                       JarvisState.LISTENING -> "Listening for voice command..."
-                      JarvisState.THINKING -> "Reasoning through plan..."
+                      JarvisState.THINKING -> "Reasoning via $activeModelLabel..."
                       JarvisState.SPEAKING -> "Speaking response..."
                       JarvisState.EXECUTING -> "Executing approved plan..."
                     },

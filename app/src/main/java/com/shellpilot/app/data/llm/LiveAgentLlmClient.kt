@@ -143,10 +143,27 @@ class LiveAgentLlmClient(
     apiKey: String,
     fallbackModel: String,
   ): Result<String> =
+    testProviderKey(
+      protocol = protocol,
+      baseUrl = baseUrl,
+      apiKey = apiKey,
+      fallbackModel = fallbackModel,
+      requiresApiKey = true,
+    )
+
+  override suspend fun testProviderKey(
+    protocol: LlmProviderType,
+    baseUrl: String,
+    apiKey: String,
+    fallbackModel: String,
+    requiresApiKey: Boolean,
+  ): Result<String> =
     withContext(ioDispatcher) {
       runCatching {
         val cleanKey = apiKey.trim()
-        require(cleanKey.isNotEmpty()) { "Enter an API key to test." }
+        if (requiresApiKey) {
+          require(cleanKey.isNotEmpty()) { "Enter an API key to test." }
+        }
         val effectiveBase =
           ProviderModelRouter.resolveValidatedUrl(
             baseUrlOverride?.takeIf { it.isNotBlank() } ?: baseUrl
@@ -157,10 +174,16 @@ class LiveAgentLlmClient(
           when {
             response.isSuccessful -> {
               healthTracker.resetKeyHealth(protocol.name.lowercase(), protocol.slotAlias)
-              "API key verified · HTTP ${response.code}"
+              if (cleanKey.isEmpty()) "Keyless endpoint reachable · HTTP ${response.code}"
+              else "API key verified · HTTP ${response.code}"
             }
             response.code == 401 || response.code == 403 -> {
               val err = readBoundedUtf8(response.body, MAX_ERROR_BODY_BYTES)
+              if (cleanKey.isEmpty()) {
+                throw IllegalStateException(
+                  "This endpoint returned HTTP ${response.code} without an API key. Add a free key from the provider portal or rely on Auto failover."
+                )
+              }
               throw IllegalStateException("Authentication failed (${formatHttpStatus("HTTP", response.code, response.message, err)})")
             }
             response.code == 404 || response.code == 405 -> {
@@ -172,7 +195,8 @@ class LiveAgentLlmClient(
                   throw IllegalStateException(formatHttpStatus("HTTP", pingResp.code, pingResp.message, err))
                 }
                 healthTracker.resetKeyHealth(protocol.name.lowercase(), protocol.slotAlias)
-                "API key verified ($pingModel) · HTTP ${pingResp.code}"
+                if (cleanKey.isEmpty()) "Keyless endpoint verified ($pingModel) · HTTP ${pingResp.code}"
+                else "API key verified ($pingModel) · HTTP ${pingResp.code}"
               }
             }
             else -> {
@@ -213,6 +237,15 @@ class LiveAgentLlmClient(
                 val body = readBoundedUtf8(response.body, MAX_CONTROL_BODY_BYTES)
                 if (!response.isSuccessful) {
                   val extractedErr = extractReadableError(body)
+                  if ((response.code == 401 || response.code == 403) && !provider.requiresApiKey && apiKey.isBlank()) {
+                    val hint =
+                      if (provider.providerId == "pollinations") {
+                        "Pollinations returned HTTP ${response.code} without a key. Add a free key from enter.pollinations.ai or rely on Auto / Kilo Gateway."
+                      } else {
+                        "${provider.displayName} returned HTTP ${response.code} without an API key."
+                      }
+                    throw IllegalStateException(hint)
+                  }
                   if (response.code == 404 || response.code == 405) {
                     throw IllegalStateException(
                       "${provider.displayName} does not expose a /models list (HTTP ${response.code}). Use 'Add Model Manually' in Models (e.g. ${provider.defaultModel})."
@@ -338,6 +371,28 @@ class LiveAgentLlmClient(
       },
     )
 
+  override suspend fun planNextTurnWithSelection(
+    project: ProjectContext,
+    conversation: List<AgentMessage>,
+    workspaceFiles: List<String>,
+    mode: AgentMode,
+    effort: AgentEffort,
+    selectionOverride: ChatModelSelection?,
+    onTokenDelta: (String) -> Unit,
+  ): Result<LlmTurnResponse> =
+    planNextTurnWithEvents(
+      project = project,
+      conversation = conversation,
+      workspaceFiles = workspaceFiles,
+      mode = mode,
+      effort = effort,
+      routingPreference = RoutingPreference.BALANCED,
+      selectionOverride = selectionOverride,
+      onEvent = { event ->
+        if (event is LlmStreamEvent.TextDelta) onTokenDelta(event.text)
+      },
+    )
+
   override suspend fun planNextTurnStream(
     project: ProjectContext,
     conversation: List<AgentMessage>,
@@ -373,6 +428,7 @@ class LiveAgentLlmClient(
     pinnedCandidateKey: String? = null,
     excludedCandidateKeys: Set<String> = emptySet(),
     allowCrossProviderEscalation: Boolean = false,
+    selectionOverride: ChatModelSelection? = null,
     onEvent: (LlmStreamEvent) -> Unit,
   ): Result<LlmTurnResponse> =
     withContext(ioDispatcher) {
@@ -390,8 +446,9 @@ class LiveAgentLlmClient(
             pinnedCandidateKey = pinnedCandidateKey,
             excludedCandidateKeys = excludedCandidateKeys,
             allowCrossProviderEscalation = allowCrossProviderEscalation,
+            selectionOverride = selectionOverride,
           )
-        val selection = keyVault.observeChatModelSelection().value
+        val selection = selectionOverride ?: keyVault.observeChatModelSelection().value
         if (candidates.isEmpty()) {
           when (selection) {
             is ChatModelSelection.ProviderAuto ->
@@ -421,6 +478,7 @@ class LiveAgentLlmClient(
           currentCoroutineContext().ensureActive()
           val streamedInAttempt = StringBuilder()
           var toolCallStarted = false
+          val attemptStartNs = System.nanoTime()
           onEvent(LlmStreamEvent.ProviderSelected(candidate.provider.providerId, candidate.modelId))
           val attemptResult =
             try {
@@ -447,7 +505,8 @@ class LiveAgentLlmClient(
             }
 
           if (attemptResult.isSuccess) {
-            healthTracker.recordSuccess(candidate)
+            val elapsedMs = ((System.nanoTime() - attemptStartNs) / 1_000_000L).coerceAtLeast(1L)
+            healthTracker.recordSuccess(candidate, elapsedMs)
             winningCandidate = candidate
             winningRaw = attemptResult.getOrThrow()
             break
@@ -524,6 +583,9 @@ class LiveAgentLlmClient(
           }
           val supportsTools =
             ProviderModelRouter.supportsToolCalling(candidate.provider, candidate.modelId)
+          val supportsVision =
+            ProviderModelRouter.supportsVision(candidate.provider, candidate.modelId)
+          val relaxToolSchema = !candidate.provider.requiresApiKey
           val raw =
             when {
               candidate.provider.providerId == AI_HORDE_PROVIDER_ID ->
@@ -552,6 +614,8 @@ class LiveAgentLlmClient(
                   turns = turns,
                   mode = mode,
                   supportsTools = supportsTools,
+                  supportsVision = supportsVision,
+                  relaxToolSchema = relaxToolSchema,
                   onEvent = emit,
                 )
             }
@@ -1189,6 +1253,8 @@ class LiveAgentLlmClient(
     turns: List<NormalizedTurn>,
     mode: AgentMode,
     supportsTools: Boolean,
+    supportsVision: Boolean = true,
+    relaxToolSchema: Boolean = false,
     onEvent: (LlmStreamEvent) -> Unit,
   ): RawLlmResult {
     val cleanApiKey = apiKey.trim()
@@ -1212,7 +1278,13 @@ class LiveAgentLlmClient(
           }
           messages.put(JSONObject().put("role", role).put("content", parts))
         } else {
-          messages.put(JSONObject().put("role", role).put("content", turn.text))
+          val bodyText =
+            if (!includeImages && !turn.isModel && turn.images.isNotEmpty()) {
+              "${turn.text}\n[Note: Screenshot attachment omitted because $modelId is text-only; rely on the Accessibility Tree and diagnostics text above.]"
+            } else {
+              turn.text
+            }
+          messages.put(JSONObject().put("role", role).put("content", bodyText))
         }
       }
       return messages
@@ -1228,7 +1300,7 @@ class LiveAgentLlmClient(
           put("stream", true)
           put("messages", buildOpenAiMessages(includeImages))
           if (includeTools) {
-            put("tools", buildOpenAiTools(mode))
+            put("tools", buildOpenAiTools(mode, includeAdditionalProperties = !relaxToolSchema))
           }
         }
       val requestBuilder =
@@ -1301,7 +1373,23 @@ class LiveAgentLlmClient(
       }
     }
 
-    consumeOpenAiSse(buildOpenAiRequest(supportsTools, includeImages = hasImages))
+    val includeImagesInitially = hasImages && supportsVision
+    try {
+      consumeOpenAiSse(buildOpenAiRequest(supportsTools, includeImages = includeImagesInitially))
+    } catch (http400: ProviderHttpException) {
+      if (
+        http400.statusCode == 400 &&
+          relaxToolSchema &&
+          supportsTools &&
+          textBuilder.isEmpty() &&
+          toolBuffers.isEmpty() &&
+          mode == AgentMode.PLAN
+      ) {
+        consumeOpenAiSse(buildOpenAiRequest(includeTools = false, includeImages = false))
+      } else {
+        throw http400
+      }
+    }
 
     val parsedCalls =
       toolBuffers.values.mapNotNull { (nameBuf, argsBuf) ->
@@ -1979,7 +2067,7 @@ class LiveAgentLlmClient(
       appendLine("4. When you create or update web apps (React/Vite/Next.js/HTML), backend APIs (Node/FastAPI/Flask), or scripts, ShellPilot automatically detects the project, starts the dev server in the active sandbox, forwards the port for Live Preview, and hot-reloads on subsequent edits.")
       appendLine("5. Autonomous Browser Testing & Visual Verification Loop (Observe -> Act -> Verify -> Self-Heal):")
       appendLine("   Whenever you write UI code, fix a frontend/runtime bug, or run an end-to-end verification flow against a web app or URL, automatically execute this loop using ShellPilot's embedded Chromium WebView tools:")
-      appendLine("   - Observe: Call browser_navigate(url) or browser_observe() to inspect the current Accessibility Tree ([ref=eN] element IDs), console/page/network errors, and visual screenshot.")
+      appendLine("   - Observe: Call browser_navigate(url), browser_observe(), or browser_screenshot(full_page) to inspect the Accessibility Tree ([ref=eN] element IDs), console/page/network errors, and visual screenshot.")
       appendLine("   - Act: Interact deterministically using [ref=eN] IDs via browser_click(ref_id), browser_type(ref_id, text, submit), and browser_scroll(direction, amount) rather than guessing coordinates. Use browser_evaluate(js_expression) only for read-only diagnostics if needed.")
       appendLine("   - Verify Visually & Technically: Inspect every returned screenshot for layout, overlap, clipping, or rendering defects AND call browser_assert_clean() to confirm zero console errors, zero uncaught page errors, and zero HTTP 5xx/failed network requests.")
       appendLine("   - Self-Heal: If an error or visual flaw appears, edit the source code, allow hot-reload/rebuild to settle, re-observe in the browser, and confirm the fix with browser_assert_clean() before concluding.")
@@ -2032,9 +2120,16 @@ class LiveAgentLlmClient(
       }
     }
 
-  private fun buildOpenAiTools(mode: AgentMode = AgentMode.BUILD): JSONArray =
+  private fun buildOpenAiTools(
+    mode: AgentMode = AgentMode.BUILD,
+    includeAdditionalProperties: Boolean = true,
+  ): JSONArray =
     JSONArray().apply {
       buildToolSchemas(mode).forEach { schema ->
+        val params = schema.toJsonSchemaObject(uppercaseTypes = false)
+        if (!includeAdditionalProperties) {
+          params.remove("additionalProperties")
+        }
         put(
           JSONObject().apply {
             put("type", "function")
@@ -2043,7 +2138,7 @@ class LiveAgentLlmClient(
               JSONObject().apply {
                 put("name", schema.name)
                 put("description", schema.description)
-                put("parameters", schema.toJsonSchemaObject(uppercaseTypes = false))
+                put("parameters", params)
               },
             )
           }

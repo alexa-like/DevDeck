@@ -2090,7 +2090,14 @@ class AgentOrchestrator(
     internal const val VERIFY_BEFORE_COMPLETE_NUDGE =
       "You modified workspace files but have not verified the result yet. Run browser_observe and browser_assert_clean (or run build/test verification) to confirm zero runtime, console, or layout errors before finishing."
     private val BROWSER_OBSERVATION_TOOLS =
-      setOf("browser_observe", "browser_navigate", "browser_click", "browser_type", "browser_scroll")
+      setOf(
+        "browser_observe",
+        "browser_screenshot",
+        "browser_navigate",
+        "browser_click",
+        "browser_type",
+        "browser_scroll",
+      )
     private val BROWSER_MUTATING_TOOLS =
       setOf("browser_navigate", "browser_click", "browser_type")
     private val LOCAL_PREVIEW_HOSTS =

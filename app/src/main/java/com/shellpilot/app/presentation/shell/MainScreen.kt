@@ -623,6 +623,8 @@ fun MainScreen(
           JarvisFloatingHud(
             jarvisState = uiState.jarvisState,
             onClick = { onEvent(MainUiEvent.SetJarvisChatOpen(true)) },
+            backgroundListeningEnabled =
+              uiState.jarvisConfig.backgroundListeningEnabled && uiState.jarvisConfig.wakeWordEnabled,
             modifier =
               Modifier.align(Alignment.TopEnd)
                 .statusBarsPadding()
@@ -660,6 +662,10 @@ fun MainScreen(
               )
             )
           },
+          activeModelLabel =
+            uiState.jarvisConfig.resolveModelSelection(uiState.providerConfigs).displayLabel(),
+          backgroundListeningEnabled =
+            uiState.jarvisConfig.backgroundListeningEnabled && uiState.jarvisConfig.wakeWordEnabled,
         )
 
         AnimatedVisibility(

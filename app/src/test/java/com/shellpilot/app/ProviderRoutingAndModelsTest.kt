@@ -616,6 +616,122 @@ class ProviderRoutingAndModelsTest {
     )
   }
 
+  @Test
+  fun `kilo auto free handles 128k context without forcing vision on accessibility browser loops`() = runTest {
+    val kiloEntry = PRECONFIGURED_PROVIDERS.first { it.id == "kilo-gateway-free" }
+    assertTrue(kiloEntry.defaultModels.any { it.id == "kilo-auto/free" && it.supportsToolCalling == true })
+    val kiloConfig =
+      SavedProviderConfig(
+        providerId = kiloEntry.id,
+        displayName = kiloEntry.displayName,
+        slug = kiloEntry.slug,
+        protocol = kiloEntry.protocol,
+        baseUrl = kiloEntry.defaultBaseUrl,
+        keystoreAlias = kiloEntry.keystoreAlias,
+        defaultModel = kiloEntry.defaultModel,
+        fetchedModels = kiloEntry.defaultModels,
+        enabledModelIds = emptyList(),
+        requiresApiKey = false,
+      )
+    val vault =
+      FakeKeyVaultRepository(
+        providers = listOf(kiloConfig),
+        selection = ChatModelSelection.GlobalAuto,
+        secrets = emptyMap(),
+      )
+
+    val browserDomHistory =
+      listOf(
+        AgentMessage(
+          id = "u1",
+          isAgent = false,
+          timestamp = "NOW",
+          body = "Click the login button in browser and check DOM refs",
+        ),
+        AgentMessage(
+          id = "a1",
+          isAgent = true,
+          timestamp = "NOW",
+          body = "Observing DOM tree",
+          toolCalls =
+            listOf(
+              com.shellpilot.app.domain.model.AgentToolCall.Extension(
+                id = "tc1",
+                toolName = "browser_observe",
+                argumentsJson = "{}",
+                riskLevel = com.shellpilot.app.domain.model.ToolRiskLevel.READ_ONLY,
+              )
+            ),
+        ),
+      )
+
+    val candidates =
+      ProviderModelRouter.resolveCandidates(
+        keyVault = vault,
+        conversation = browserDomHistory,
+        mode = AgentMode.BUILD,
+        baseUrlOverride = null,
+      )
+    assertEquals(1, candidates.size)
+    assertEquals("kilo-gateway-free", candidates.first().provider.providerId)
+    assertEquals("kilo-auto/free", candidates.first().modelId)
+    assertFalse(ProviderModelRouter.supportsVision(kiloConfig, candidates.first().modelId))
+    val ranked128k =
+      ProviderModelRouter.rankModelsForProvider(
+        provider = kiloConfig,
+        task = RoutingTaskProfile(isComplex = true, requiresTools = true, requiresVision = false, estimatedInputTokens = 128_000),
+      )
+    assertTrue(ranked128k.contains("kilo-auto/free"))
+  }
+
+  @Test
+  fun `provider health trustScoreAdjustment promotes fast reliable providers ahead of slow failing ones`() {
+    var now = 1_000L
+    val tracker = ProviderHealthTracker { now }
+    val pollinations =
+      SavedProviderConfig(
+        providerId = "pollinations",
+        displayName = "Pollinations AI",
+        slug = "pollinations",
+        protocol = LlmProviderType.OPENAI_COMPATIBLE,
+        baseUrl = "https://gen.pollinations.ai/v1",
+        keystoreAlias = "byok_pollinations_keyless",
+        defaultModel = "openai",
+        enabledModelIds = listOf("openai"),
+        requiresApiKey = false,
+      )
+    val kilo =
+      SavedProviderConfig(
+        providerId = "kilo-gateway-free",
+        displayName = "Kilo Gateway (Free)",
+        slug = "kilo-gateway-free",
+        protocol = LlmProviderType.OPENAI_COMPATIBLE,
+        baseUrl = "https://ai-gateway.kilo.ai/api/v1",
+        keystoreAlias = "byok_kilo_gateway_free",
+        defaultModel = "kilo-auto/free",
+        enabledModelIds = listOf("kilo-auto/free"),
+        requiresApiKey = false,
+      )
+
+    assertEquals(0, tracker.trustScoreAdjustment("pollinations", "openai"))
+    assertEquals(0, tracker.trustScoreAdjustment("kilo-gateway-free", "kilo-auto/free"))
+
+    val polCandidate = RoutedCandidate(pollinations, "openai", "", pollinations.baseUrl)
+    val kiloCandidate = RoutedCandidate(kilo, "kilo-auto/free", "", kilo.baseUrl)
+
+    tracker.recordFailure(polCandidate, ProviderHttpException(400, null, "bad request"))
+    assertFalse(tracker.isAvailable(polCandidate))
+    now += 61_000L
+    assertTrue(tracker.isAvailable(polCandidate))
+
+    tracker.recordSuccess(kiloCandidate, latencyMs = 650L)
+    tracker.recordSuccess(kiloCandidate, latencyMs = 700L)
+
+    val kiloScore = tracker.trustScoreAdjustment("kilo-gateway-free", "kilo-auto/free")
+    val polScore = tracker.trustScoreAdjustment("pollinations", "openai")
+    assertTrue("Trusted fast kilo ($kiloScore) must outrank penalized pollinations ($polScore)", kiloScore < polScore)
+  }
+
   private class FakeKeyVaultRepository(
     providers: List<SavedProviderConfig>,
     selection: ChatModelSelection,

@@ -208,6 +208,13 @@ interface AgentLlmClient {
     apiKey: String,
     fallbackModel: String,
   ): Result<String> = Result.failure(UnsupportedOperationException("Not implemented"))
+  suspend fun testProviderKey(
+    protocol: LlmProviderType,
+    baseUrl: String,
+    apiKey: String,
+    fallbackModel: String,
+    requiresApiKey: Boolean = true,
+  ): Result<String> = testProviderKey(protocol, baseUrl, apiKey, fallbackModel)
   suspend fun fetchProviderModels(provider: SavedProviderConfig): Result<List<ProviderModelInfo>> =
     Result.failure(UnsupportedOperationException("Not implemented"))
   suspend fun testSingleModel(provider: SavedProviderConfig, modelId: String): Result<String> =
@@ -220,6 +227,24 @@ interface AgentLlmClient {
     effort: AgentEffort = AgentEffort.MEDIUM,
     onTokenDelta: (String) -> Unit = {},
   ): Result<LlmTurnResponse>
+
+  suspend fun planNextTurnWithSelection(
+    project: ProjectContext,
+    conversation: List<AgentMessage>,
+    workspaceFiles: List<String>,
+    mode: AgentMode = AgentMode.BUILD,
+    effort: AgentEffort = AgentEffort.MEDIUM,
+    selectionOverride: ChatModelSelection? = null,
+    onTokenDelta: (String) -> Unit = {},
+  ): Result<LlmTurnResponse> =
+    planNextTurn(
+      project = project,
+      conversation = conversation,
+      workspaceFiles = workspaceFiles,
+      mode = mode,
+      effort = effort,
+      onTokenDelta = onTokenDelta,
+    )
 
   suspend fun planNextTurnStream(
     project: ProjectContext,
