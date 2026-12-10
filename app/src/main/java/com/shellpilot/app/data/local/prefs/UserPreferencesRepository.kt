@@ -106,6 +106,10 @@ class UserPreferencesRepository(
             speechRate = (prefs[KEY_JARVIS_SPEECH_RATE] ?: 1.0f).coerceIn(0.5f, 2.0f),
             modelSelectionSerialized = prefs[KEY_JARVIS_MODEL_SELECTION] ?: "global_auto",
             backgroundListeningEnabled = prefs[KEY_JARVIS_BACKGROUND_LISTENING] ?: false,
+            systemOverlayEnabled = prefs[KEY_JARVIS_SYSTEM_OVERLAY] ?: true,
+            backgroundAgentExecutionEnabled = prefs[KEY_JARVIS_BACKGROUND_AGENT] ?: true,
+            hudXFraction = (prefs[KEY_JARVIS_HUD_X] ?: 0.94f).coerceIn(0f, 1f),
+            hudYFraction = (prefs[KEY_JARVIS_HUD_Y] ?: 0.16f).coerceIn(0f, 1f),
           ),
         sharedBackendUrl = prefs[KEY_SHARED_BACKEND_URL].orEmpty(),
         cliProviderConfigsJson = prefs[KEY_CLI_PROVIDER_CONFIGS_JSON].orEmpty(),
@@ -184,6 +188,10 @@ class UserPreferencesRepository(
       it[KEY_JARVIS_SPEECH_RATE] = config.speechRate.coerceIn(0.5f, 2.0f)
       it[KEY_JARVIS_MODEL_SELECTION] = config.modelSelectionSerialized.ifBlank { "global_auto" }
       it[KEY_JARVIS_BACKGROUND_LISTENING] = config.backgroundListeningEnabled
+      it[KEY_JARVIS_SYSTEM_OVERLAY] = config.systemOverlayEnabled
+      it[KEY_JARVIS_BACKGROUND_AGENT] = config.backgroundAgentExecutionEnabled
+      it[KEY_JARVIS_HUD_X] = config.hudXFraction.coerceIn(0f, 1f)
+      it[KEY_JARVIS_HUD_Y] = config.hudYFraction.coerceIn(0f, 1f)
     }
   }
 
@@ -275,6 +283,10 @@ class UserPreferencesRepository(
     private val KEY_JARVIS_SPEECH_RATE = floatPreferencesKey("jarvis_speech_rate")
     private val KEY_JARVIS_MODEL_SELECTION = stringPreferencesKey("jarvis_model_selection")
     private val KEY_JARVIS_BACKGROUND_LISTENING = booleanPreferencesKey("jarvis_background_listening")
+    private val KEY_JARVIS_SYSTEM_OVERLAY = booleanPreferencesKey("jarvis_system_overlay")
+    private val KEY_JARVIS_BACKGROUND_AGENT = booleanPreferencesKey("jarvis_background_agent")
+    private val KEY_JARVIS_HUD_X = floatPreferencesKey("jarvis_hud_x")
+    private val KEY_JARVIS_HUD_Y = floatPreferencesKey("jarvis_hud_y")
     private val KEY_SHARED_BACKEND_URL = stringPreferencesKey("shared_backend_url")
     private val KEY_CLI_PROVIDER_CONFIGS_JSON = stringPreferencesKey("cli_provider_configs_json")
     private val KEY_CLAUDE_SESSIONS_JSON = stringPreferencesKey("claude_sessions_json")

@@ -42,7 +42,7 @@ import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Security-First BYOK port.
- * Phase 3 backs all operations with Android Keystore MasterKey (AES256-GCM)
+ * Backed by Android Keystore MasterKey (AES256-GCM)
  * and EncryptedSharedPreferences (AES256-SIV / AES256-GCM).
  */
 interface KeyVaultRepository {

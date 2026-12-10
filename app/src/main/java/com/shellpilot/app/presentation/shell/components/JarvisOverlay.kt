@@ -15,19 +15,25 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -58,6 +64,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -66,14 +73,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.shellpilot.app.domain.model.JarvisMessage
 import com.shellpilot.app.domain.model.JarvisState
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
+import kotlin.math.roundToInt
 
 @Composable
 fun JarvisFloatingHud(
@@ -81,12 +99,14 @@ fun JarvisFloatingHud(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
   backgroundListeningEnabled: Boolean = false,
+  hasAlertBadge: Boolean = false,
+  enableInternalClick: Boolean = true,
 ) {
   val isActive = jarvisState != JarvisState.IDLE
   val infiniteTransition = rememberInfiniteTransition(label = "jarvis_hud_pulse")
   val pulseScale by infiniteTransition.animateFloat(
     initialValue = 1.0f,
-    targetValue = if (isActive) 1.08f else 1.0f,
+    targetValue = if (isActive || hasAlertBadge) 1.08f else 1.0f,
     animationSpec = infiniteRepeatable(
       animation = tween(durationMillis = 700),
       repeatMode = RepeatMode.Reverse,
@@ -103,62 +123,172 @@ fun JarvisFloatingHud(
       JarvisState.EXECUTING -> "Executing plan..."
     }
 
-  val containerColor =
-    if (isActive) MaterialTheme.colorScheme.primaryContainer
-    else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
   val borderColor =
-    if (isActive) MaterialTheme.colorScheme.primary
-    else ShellTheme.colors.border
+    when {
+      hasAlertBadge -> ShellTheme.colors.dangerAccent
+      isActive -> MaterialTheme.colorScheme.primary
+      else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    }
 
-  Surface(
-    shape = CircleShape,
-    color = containerColor,
-    border = BorderStroke(1.dp, borderColor),
-    shadowElevation = 6.dp,
-    modifier =
-      modifier
-        .minimumInteractiveComponentSize()
-        .scale(pulseScale)
-        .clip(CircleShape)
-        .clickable(onClick = onClick)
-        .testTag("jarvis_floating_hud"),
+  Box(
+    modifier = modifier.minimumInteractiveComponentSize(),
+    contentAlignment = Alignment.Center,
   ) {
-    Row(
-      modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-      verticalAlignment = Alignment.CenterVertically,
+    Surface(
+      shape = CircleShape,
+      color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+      border = BorderStroke(1.5.dp, borderColor),
+      shadowElevation = 8.dp,
+      modifier =
+        Modifier
+          .size(50.dp)
+          .scale(pulseScale)
+          .clip(CircleShape)
+          .then(if (enableInternalClick) Modifier.clickable(onClick = onClick) else Modifier)
+          .semantics {
+            contentDescription = activityText
+            stateDescription = activityText
+            role = Role.Button
+          }
+          .testTag("jarvis_floating_hud"),
     ) {
       Box(
         modifier =
           Modifier
-            .size(22.dp)
+            .fillMaxSize()
+            .padding(4.dp)
             .clip(CircleShape)
             .background(
               Brush.linearGradient(
-                listOf(
-                  MaterialTheme.colorScheme.primary,
-                  MaterialTheme.colorScheme.tertiary,
-                )
+                if (isActive) {
+                  listOf(
+                    MaterialTheme.colorScheme.primary,
+                    MaterialTheme.colorScheme.secondary,
+                  )
+                } else {
+                  listOf(
+                    MaterialTheme.colorScheme.primary,
+                    MaterialTheme.colorScheme.tertiary,
+                  )
+                }
               )
             ),
         contentAlignment = Alignment.Center,
       ) {
         Icon(
           imageVector = Icons.Outlined.AutoAwesome,
-          contentDescription = "JARVIS Assistant HUD",
+          contentDescription = null,
           tint = MaterialTheme.colorScheme.onPrimary,
-          modifier = Modifier.size(14.dp),
+          modifier = Modifier.size(22.dp),
         )
       }
-      Text(
-        text = activityText,
-        style = MaterialTheme.typography.labelMedium,
-        color =
-          if (isActive) MaterialTheme.colorScheme.onPrimaryContainer
-          else MaterialTheme.colorScheme.onSurface,
+    }
+
+    if (hasAlertBadge || isActive) {
+      Box(
+        modifier =
+          Modifier
+            .align(Alignment.TopEnd)
+            .padding(2.dp)
+            .size(12.dp)
+            .clip(CircleShape)
+            .background(
+              if (hasAlertBadge) ShellTheme.colors.dangerAccent
+              else MaterialTheme.colorScheme.tertiary
+            )
+            .testTag("jarvis_hud_status_dot"),
       )
     }
   }
+}
+
+@Composable
+fun DraggableJarvisFloatingHud(
+  jarvisState: JarvisState,
+  xFraction: Float,
+  yFraction: Float,
+  containerWidthPx: Float,
+  containerHeightPx: Float,
+  onPositionCommitted: (xFraction: Float, yFraction: Float) -> Unit,
+  onClick: () -> Unit,
+  backgroundListeningEnabled: Boolean = false,
+  hasAlertBadge: Boolean = false,
+  modifier: Modifier = Modifier,
+) {
+  val density = LocalDensity.current
+  val hudSizeDp = 50.dp
+  val hudSizePx = with(density) { hudSizeDp.toPx() }
+  val marginPx = with(density) { 12.dp.toPx() }
+  val topInsetPx = WindowInsets.statusBars.getTop(density).toFloat()
+  val bottomInsetPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+
+  val minX = marginPx
+  val maxX = (containerWidthPx - hudSizePx - marginPx).coerceAtLeast(minX)
+  val minY = topInsetPx + marginPx
+  val maxY = (containerHeightPx - bottomInsetPx - hudSizePx - marginPx).coerceAtLeast(minY)
+
+  var isDragging by remember { mutableStateOf(false) }
+  var offsetX by remember { mutableFloatStateOf(minX + (maxX - minX) * xFraction.coerceIn(0f, 1f)) }
+  var offsetY by remember { mutableFloatStateOf(minY + (maxY - minY) * yFraction.coerceIn(0f, 1f)) }
+
+  LaunchedEffect(xFraction, yFraction, minX, maxX, minY, maxY) {
+    if (!isDragging) {
+      offsetX = (minX + (maxX - minX) * xFraction.coerceIn(0f, 1f)).coerceIn(minX, maxX)
+      offsetY = (minY + (maxY - minY) * yFraction.coerceIn(0f, 1f)).coerceIn(minY, maxY)
+    }
+  }
+
+  JarvisFloatingHud(
+    jarvisState = jarvisState,
+    onClick = onClick,
+    backgroundListeningEnabled = backgroundListeningEnabled,
+    hasAlertBadge = hasAlertBadge,
+    enableInternalClick = false,
+    modifier =
+      modifier
+        .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+        .semantics {
+          onClick {
+            onClick()
+            true
+          }
+        }
+        .pointerInput(minX, maxX, minY, maxY) {
+          val dragThresholdPx = 6f
+          awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            var dragged = false
+            var accumDistance = 0f
+            while (true) {
+              val event = awaitPointerEvent()
+              val change = event.changes.firstOrNull() ?: break
+              if (!change.pressed) {
+                change.consume()
+                break
+              }
+              val delta = change.positionChange()
+              accumDistance += delta.getDistance()
+              if (!dragged && accumDistance > dragThresholdPx) {
+                dragged = true
+                isDragging = true
+              }
+              if (dragged) {
+                change.consume()
+                offsetX = (offsetX + delta.x).coerceIn(minX, maxX)
+                offsetY = (offsetY + delta.y).coerceIn(minY, maxY)
+              }
+            }
+            if (dragged) {
+              isDragging = false
+              val xFrac = if (maxX > minX) (offsetX - minX) / (maxX - minX) else 0.94f
+              val yFrac = if (maxY > minY) (offsetY - minY) / (maxY - minY) else 0.16f
+              onPositionCommitted(xFrac.coerceIn(0f, 1f), yFrac.coerceIn(0f, 1f))
+            } else {
+              onClick()
+            }
+          }
+        },
+  )
 }
 
 @Composable

@@ -46,7 +46,6 @@ import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
-import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Visibility
@@ -74,7 +73,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -91,7 +89,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.shellpilot.app.R
 import com.shellpilot.app.domain.model.NoteStylePreset
 import com.shellpilot.app.domain.model.WorkspaceNote
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
@@ -152,7 +149,6 @@ internal object NoteFormattingHelper {
 fun NotesPane(
   notes: List<WorkspaceNote>,
   selectedNoteId: String?,
-  onOpenDrawer: () -> Unit,
   onSelectNote: (String?) -> Unit,
   onCreateNote: (title: String, topic: String) -> Unit,
   onSaveNote: (WorkspaceNote) -> Unit,
@@ -214,7 +210,6 @@ fun NotesPane(
             topics = availableTopics,
             selectedTopicFilter = selectedTopicFilter,
             onSelectTopicFilter = { selectedTopicFilter = it },
-            onOpenDrawer = onOpenDrawer,
             onSelectNote = { onSelectNote(it) },
             onOpenNewNote = { isCreateDialogOpen = true },
             modifier = Modifier.weight(0.42f).fillMaxHeight(),
@@ -267,7 +262,6 @@ fun NotesPane(
             topics = availableTopics,
             selectedTopicFilter = selectedTopicFilter,
             onSelectTopicFilter = { selectedTopicFilter = it },
-            onOpenDrawer = onOpenDrawer,
             onSelectNote = { onSelectNote(it) },
             onOpenNewNote = { isCreateDialogOpen = true },
             modifier = Modifier.fillMaxSize(),
@@ -299,7 +293,6 @@ private fun NotesLibraryColumn(
   topics: List<String>,
   selectedTopicFilter: String,
   onSelectTopicFilter: (String) -> Unit,
-  onOpenDrawer: () -> Unit,
   onSelectNote: (String) -> Unit,
   onOpenNewNote: () -> Unit,
   modifier: Modifier = Modifier,
@@ -325,17 +318,8 @@ private fun NotesLibraryColumn(
         Row(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.padding(start = 8.dp),
         ) {
-          IconButton(
-            onClick = onOpenDrawer,
-            modifier = Modifier.minimumInteractiveComponentSize().testTag("notes_drawer_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.Menu,
-              contentDescription = stringResource(R.string.cd_open_drawer),
-              tint = MaterialTheme.colorScheme.onSurface,
-            )
-          }
           Column {
             Text(
               text = "Notes",

@@ -447,7 +447,7 @@ internal object ProviderModelRouter {
             }
 
           // Explicit readiness gate: only authenticated, installed PRoot CLI providers can join GlobalAuto,
-          // and never when tools/vision are required (Phase 2A is text-only).
+          // and never when tools/vision are required (CLI bridge operates in text-only mode).
           val readyCliQueues =
             if (!disallowNonToolModels && !task.requiresVision) {
               providers

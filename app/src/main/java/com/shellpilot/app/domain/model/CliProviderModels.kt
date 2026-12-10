@@ -64,7 +64,7 @@ object CliProviderCatalog {
       defaultTimeoutSeconds = 120,
     )
 
-  val PHASE_2A_DEFINITIONS: List<CliProviderDefinition> = listOf(OPENCODE, KILO)
+  val DEFAULT_DEFINITIONS: List<CliProviderDefinition> = listOf(OPENCODE, KILO)
 }
 
 data class CliProviderConfig(

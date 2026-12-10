@@ -15,6 +15,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,11 +36,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -56,7 +55,6 @@ import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
@@ -87,18 +85,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.shellpilot.app.R
 import com.shellpilot.app.data.browser.BrowserControllerService
 import com.shellpilot.app.domain.browser.BrowserUrlValidator
 import com.shellpilot.app.domain.browser.ValidatedBrowserTarget
@@ -111,7 +108,6 @@ import com.shellpilot.app.ui.theme.ShellTheme
 fun BrowserPane(
   browserState: BrowserState,
   activePreviewUrl: String?,
-  onOpenDrawer: () -> Unit,
   onNavigate: (urlOrQuery: String, tabId: String?) -> Unit,
   onReload: (tabId: String?) -> Unit,
   onToggleDesktopMode: (enabled: Boolean, tabId: String?) -> Unit,
@@ -144,6 +140,7 @@ fun BrowserPane(
   }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var showMoreMenu by remember { mutableStateOf(false) }
+  var isAddressFocused by remember { mutableStateOf(false) }
   val loadedKeysByTab = remember { mutableStateMapOf<String, String>() }
 
   LaunchedEffect(activeTab.id, activeTab.currentUrl, activeTab.isNewTabPage) {
@@ -178,126 +175,177 @@ fun BrowserPane(
         .testTag("browser_pane"),
   ) {
     Column(modifier = Modifier.fillMaxSize()) {
-      // Chrome-style Top Omnibox + Tab Switcher Badge + New Tab + Menu
+      // Chrome-style single-row Top Navigation: Back/Forward + Omnibox (with Reload) + New Tab + Tabs + Menu
       Surface(
         color = activeTheme.surfaceSolid,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-          Row(
-            modifier =
-              Modifier.fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-          ) {
-            IconButton(
-              onClick = onOpenDrawer,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("browser_drawer_button"),
+        Box(modifier = Modifier.fillMaxWidth()) {
+          Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .padding(start = 2.dp, end = 4.dp, top = 4.dp, bottom = 5.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-              Icon(
-                imageVector = Icons.Outlined.Menu,
-                contentDescription = stringResource(R.string.cd_open_drawer),
-                tint = MaterialTheme.colorScheme.onSurface,
-              )
-            }
-
-            // Address / Search Omnibox
-            Surface(
-              shape = CircleShape,
-              color = ShellTheme.colors.surfaceSubtle,
-              border = BorderStroke(1.dp, ShellTheme.colors.border),
-              modifier = Modifier.weight(1f).heightIn(min = 42.dp),
-            ) {
-              Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              IconButton(
+                onClick = { webViewRef?.goBack() },
+                enabled = !activeTab.isNewTabPage && activeTab.canGoBack,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("browser_back_button"),
               ) {
-                val isLocal =
-                  !activeTab.isNewTabPage && BrowserUrlValidator.isLocalHostUrl(activeTab.currentUrl)
-                val isHttps =
-                  !activeTab.isNewTabPage && activeTab.currentUrl.startsWith("https://")
                 Icon(
-                  imageVector =
-                    when {
-                      activeTab.isNewTabPage -> Icons.Outlined.Search
-                      isLocal -> Icons.Outlined.Dns
-                      isHttps -> Icons.Outlined.Lock
-                      else -> Icons.Outlined.Public
-                    },
-                  contentDescription = null,
+                  imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                  contentDescription = "Back",
                   tint =
-                    if (isHttps) ShellTheme.colors.diffAddedText
-                    else ShellTheme.colors.secondaryText,
-                  modifier = Modifier.size(16.dp),
+                    if (!activeTab.isNewTabPage && activeTab.canGoBack) MaterialTheme.colorScheme.onSurface
+                    else ShellTheme.colors.secondaryText.copy(alpha = 0.4f),
+                  modifier = Modifier.size(20.dp),
                 )
+              }
 
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                  if (urlInput.isEmpty()) {
-                    Text(
-                      text = "Search or type web address",
-                      style = ShellCodeTextStyles.codeSnippet,
-                      color = ShellTheme.colors.secondaryText,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                  }
-                  BasicTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it },
-                    singleLine = true,
-                    textStyle =
-                      ShellCodeTextStyles.codeSnippet.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
-                      ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    keyboardOptions =
-                      KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        imeAction = ImeAction.Go,
-                      ),
-                    keyboardActions = KeyboardActions(onGo = { submitAddress() }),
-                    modifier = Modifier.fillMaxWidth().testTag("browser_url_input"),
+              AnimatedVisibility(visible = !activeTab.isNewTabPage && activeTab.canGoForward) {
+                IconButton(
+                  onClick = { webViewRef?.goForward() },
+                  modifier = Modifier.minimumInteractiveComponentSize().testTag("browser_forward_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                    contentDescription = "Forward",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp),
                   )
                 }
+              }
 
-                if (urlInput.isNotEmpty()) {
-                  IconButton(
-                    onClick = { urlInput = "" },
-                    modifier = Modifier.size(24.dp).testTag("browser_clear_url_button"),
+              // Chrome-style Address / Search Omnibox with integrated Reload / Stop / Clear action
+              Surface(
+                shape = CircleShape,
+                color = ShellTheme.colors.surfaceSubtle,
+                border = BorderStroke(1.dp, ShellTheme.colors.border),
+                modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  val isLocal =
+                    !activeTab.isNewTabPage && BrowserUrlValidator.isLocalHostUrl(activeTab.currentUrl)
+                  val isHttps =
+                    !activeTab.isNewTabPage && activeTab.currentUrl.startsWith("https://")
+                  Icon(
+                    imageVector =
+                      when {
+                        activeTab.isNewTabPage -> Icons.Outlined.Search
+                        isLocal -> Icons.Outlined.Dns
+                        isHttps -> Icons.Outlined.Lock
+                        else -> Icons.Outlined.Public
+                      },
+                    contentDescription = null,
+                    tint =
+                      if (isHttps) ShellTheme.colors.diffAddedText
+                      else ShellTheme.colors.secondaryText,
+                    modifier = Modifier.size(16.dp),
+                  )
+
+                  Box(
+                    modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+                    contentAlignment = Alignment.CenterStart,
                   ) {
-                    Icon(
-                      imageVector = Icons.Outlined.Close,
-                      contentDescription = "Clear URL",
-                      tint = ShellTheme.colors.secondaryText,
-                      modifier = Modifier.size(15.dp),
+                    if (urlInput.isEmpty()) {
+                      Text(
+                        text = "Search or type web address",
+                        style = ShellCodeTextStyles.codeSnippet,
+                        color = ShellTheme.colors.secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    BasicTextField(
+                      value = urlInput,
+                      onValueChange = { urlInput = it },
+                      singleLine = true,
+                      textStyle =
+                        ShellCodeTextStyles.codeSnippet.copy(
+                          color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                      cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                      keyboardOptions =
+                        KeyboardOptions(
+                          keyboardType = KeyboardType.Uri,
+                          imeAction = ImeAction.Go,
+                        ),
+                      keyboardActions = KeyboardActions(onGo = { submitAddress() }),
+                      modifier =
+                        Modifier.fillMaxWidth()
+                          .onFocusChanged { isAddressFocused = it.isFocused }
+                          .testTag("browser_url_input"),
                     )
+                  }
+
+                  if (isAddressFocused && urlInput.isNotEmpty()) {
+                    IconButton(
+                      onClick = { urlInput = "" },
+                      modifier =
+                        Modifier.minimumInteractiveComponentSize().testTag("browser_clear_url_button"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Clear URL",
+                        tint = ShellTheme.colors.secondaryText,
+                        modifier = Modifier.size(17.dp),
+                      )
+                    }
+                  } else {
+                    IconButton(
+                      onClick = {
+                        if (activeTab.isLoading) {
+                          webViewRef?.stopLoading()
+                        } else if (!activeTab.isNewTabPage) {
+                          onReload(activeTab.id)
+                          webViewRef?.reload()
+                        }
+                      },
+                      enabled = !activeTab.isNewTabPage,
+                      modifier =
+                        Modifier.minimumInteractiveComponentSize().testTag("browser_reload_button"),
+                    ) {
+                      Icon(
+                        imageVector =
+                          if (activeTab.isLoading) Icons.Outlined.Close else Icons.Outlined.Refresh,
+                        contentDescription =
+                          if (activeTab.isLoading) "Stop loading" else "Reload page",
+                        tint =
+                          if (!activeTab.isNewTabPage) MaterialTheme.colorScheme.onSurface
+                          else ShellTheme.colors.secondaryText.copy(alpha = 0.4f),
+                        modifier = Modifier.size(18.dp),
+                      )
+                    }
                   }
                 }
               }
-            }
 
-            // New Tab (+) button
-            IconButton(
-              onClick = { onNewTab(null, true) },
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("browser_new_tab_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Outlined.Add,
-                contentDescription = "New tab",
-                tint = MaterialTheme.colorScheme.onSurface,
-              )
-            }
+              // New Tab (+) button
+              IconButton(
+                onClick = { onNewTab(null, true) },
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("browser_new_tab_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Add,
+                  contentDescription = "New tab",
+                  tint = MaterialTheme.colorScheme.onSurface,
+                )
+              }
 
-            // Chrome-style Tab Switcher [N] rounded square badge
-            Box(
-              contentAlignment = Alignment.Center,
-              modifier =
-                Modifier.minimumInteractiveComponentSize()
-                  .clickable { onSetTabSwitcherOpen(!browserState.isTabSwitcherOpen) }
+              // Chrome-style Tab Switcher [N] rounded square badge
+              Box(
+                contentAlignment = Alignment.Center,
+                modifier =
+                  Modifier.minimumInteractiveComponentSize()
+                    .clickable { onSetTabSwitcherOpen(!browserState.isTabSwitcherOpen) }
                   .testTag("browser_tab_switcher_button"),
             ) {
               Surface(
@@ -500,142 +548,15 @@ fun BrowserPane(
             }
           }
 
-          // Chrome Tab Strip + Back / Forward / Refresh controls
-          Row(
-            modifier =
-              Modifier.fillMaxWidth()
-                .padding(horizontal = 4.dp)
-                .padding(bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-          ) {
-            IconButton(
-              onClick = { webViewRef?.goBack() },
-              enabled = !activeTab.isNewTabPage && activeTab.canGoBack,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("browser_back_button"),
-            ) {
-              Icon(
-                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                contentDescription = "Back",
-                tint =
-                  if (!activeTab.isNewTabPage && activeTab.canGoBack) MaterialTheme.colorScheme.onSurface
-                  else ShellTheme.colors.secondaryText.copy(alpha = 0.4f),
-                modifier = Modifier.size(18.dp),
-              )
-            }
-
-            IconButton(
-              onClick = { webViewRef?.goForward() },
-              enabled = !activeTab.isNewTabPage && activeTab.canGoForward,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("browser_forward_button"),
-            ) {
-              Icon(
-                imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                contentDescription = "Forward",
-                tint =
-                  if (!activeTab.isNewTabPage && activeTab.canGoForward) MaterialTheme.colorScheme.onSurface
-                  else ShellTheme.colors.secondaryText.copy(alpha = 0.4f),
-                modifier = Modifier.size(18.dp),
-              )
-            }
-
-            IconButton(
-              onClick = {
-                if (activeTab.isLoading) {
-                  webViewRef?.stopLoading()
-                } else if (!activeTab.isNewTabPage) {
-                  onReload(activeTab.id)
-                  webViewRef?.reload()
-                }
-              },
-              enabled = !activeTab.isNewTabPage,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("browser_reload_button"),
-            ) {
-              Icon(
-                imageVector = if (activeTab.isLoading) Icons.Outlined.Close else Icons.Outlined.Refresh,
-                contentDescription = if (activeTab.isLoading) "Stop loading" else "Reload page",
-                tint =
-                  if (!activeTab.isNewTabPage) MaterialTheme.colorScheme.onSurface
-                  else ShellTheme.colors.secondaryText.copy(alpha = 0.4f),
-                modifier = Modifier.size(18.dp),
-              )
-            }
-
-            LazyRow(
-              modifier = Modifier.weight(1f).testTag("browser_tab_strip"),
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              items(items = browserState.tabs, key = { it.id }) { tab ->
-                val isSelected = tab.id == activeTab.id
-                Surface(
-                  onClick = { onSelectTab(tab.id) },
-                  shape = RoundedCornerShape(10.dp),
-                  color =
-                    if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                    else ShellTheme.colors.surfaceSubtle,
-                  border =
-                    BorderStroke(
-                      width = 1.dp,
-                      color = if (isSelected) MaterialTheme.colorScheme.primary else ShellTheme.colors.border,
-                    ),
-                  modifier =
-                    Modifier.widthIn(min = 112.dp, max = 186.dp)
-                      .heightIn(min = 36.dp)
-                      .testTag("browser_tab_${tab.id}"),
-                ) {
-                  Row(
-                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                  ) {
-                    Icon(
-                      imageVector = if (tab.isNewTabPage) Icons.Outlined.Add else Icons.Outlined.Public,
-                      contentDescription = null,
-                      tint =
-                        if (isSelected) MaterialTheme.colorScheme.primary
-                        else ShellTheme.colors.secondaryText,
-                      modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                      text = tab.title.ifBlank { "New Tab" },
-                      style = ShellCodeTextStyles.toolBadge,
-                      color =
-                        if (isSelected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurface,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                      modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Box(
-                      contentAlignment = Alignment.Center,
-                      modifier =
-                        Modifier.size(26.dp)
-                          .clickable { onCloseTab(tab.id) }
-                          .testTag("browser_tab_close_${tab.id}"),
-                    ) {
-                      Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Close tab ${tab.title}",
-                        tint =
-                          if (isSelected) MaterialTheme.colorScheme.primary
-                          else ShellTheme.colors.secondaryText,
-                        modifier = Modifier.size(14.dp),
-                      )
-                    }
-                  }
-                }
-              }
-            }
+            HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
           }
 
           if (activeTab.isLoading && !activeTab.isNewTabPage) {
             LinearProgressIndicator(
               progress = { (activeTab.progress / 100f).coerceIn(0.05f, 1f) },
-              modifier = Modifier.fillMaxWidth().height(2.dp),
+              modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
             )
           }
-          HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
         }
       }
 

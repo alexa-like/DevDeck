@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -35,6 +36,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +47,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.shellpilot.app.data.jarvis.DefaultAssistantHelper
 import com.shellpilot.app.domain.model.ChatModelSelection
 import com.shellpilot.app.domain.model.JarvisConfig
 import com.shellpilot.app.domain.model.JarvisPermissionTier
@@ -67,10 +73,43 @@ fun JarvisSettingsPane(
   modifier: Modifier = Modifier,
   providerConfigs: List<SavedProviderConfig> = emptyList(),
   isBackgroundServiceActive: Boolean = false,
+  isAgentBackgroundServiceActive: Boolean = false,
   onPermissionDenied: (String) -> Unit = {},
 ) {
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   var modelMenuExpanded by remember { mutableStateOf(false) }
+  var canDrawOverlays by remember { mutableStateOf(DefaultAssistantHelper.canDrawOverlays(context)) }
+  var isDefaultAssistant by remember { mutableStateOf(DefaultAssistantHelper.isDefaultAssistant(context)) }
+
+  DisposableEffect(lifecycleOwner, context) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        canDrawOverlays = DefaultAssistantHelper.canDrawOverlays(context)
+        isDefaultAssistant = DefaultAssistantHelper.isDefaultAssistant(context)
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  val overlayPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+      canDrawOverlays = DefaultAssistantHelper.canDrawOverlays(context)
+      if (canDrawOverlays && !config.systemOverlayEnabled) {
+        onUpdateConfig(config.copy(isEnabled = true, systemOverlayEnabled = true))
+      }
+    }
+
+  val assistantRoleLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+      isDefaultAssistant = DefaultAssistantHelper.isDefaultAssistant(context)
+    }
+
+  val notificationPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+      onUpdateConfig(config.copy(backgroundAgentExecutionEnabled = true))
+    }
 
   val backgroundPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
@@ -540,6 +579,221 @@ fun JarvisSettingsPane(
               colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primary),
               modifier = Modifier.testTag("jarvis_auto_critical_switch"),
             )
+          }
+        }
+      }
+    }
+
+    item {
+      Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, ShellTheme.colors.border),
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Text(
+            text = "Background Execution, Floating Overlay & Default Assistant",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+
+          // Keep Agent Running in Background
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(text = "Continue Agent in Background", style = MaterialTheme.typography.bodyMedium)
+                if (isAgentBackgroundServiceActive) {
+                  Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                  ) {
+                    Text(
+                      text = "ACTIVE",
+                      style = ShellCodeTextStyles.toolBadge,
+                      color = MaterialTheme.colorScheme.onPrimaryContainer,
+                      modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                  }
+                }
+              }
+              Text(
+                text = "Keep coding agent loops & tool runs executing uninterrupted when you leave the app",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(
+              checked = config.backgroundAgentExecutionEnabled,
+              onCheckedChange = { enable ->
+                if (!enable) {
+                  onUpdateConfig(config.copy(backgroundAgentExecutionEnabled = false))
+                } else {
+                  val needsNotif =
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                      ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                      ) != PackageManager.PERMISSION_GRANTED
+                  if (needsNotif) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                  } else {
+                    onUpdateConfig(config.copy(backgroundAgentExecutionEnabled = true))
+                  }
+                }
+              },
+              colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primary),
+              modifier = Modifier.testTag("jarvis_background_agent_switch"),
+            )
+          }
+
+          HorizontalDivider(color = ShellTheme.colors.border)
+
+          // Floating Circle Overlay Over Other Apps
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(text = "Floating JARVIS Over Apps", style = MaterialTheme.typography.bodyMedium)
+                  Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color =
+                      if (canDrawOverlays) MaterialTheme.colorScheme.primaryContainer
+                      else ShellTheme.colors.surfaceSubtle,
+                  ) {
+                    Text(
+                      text = if (canDrawOverlays) "GRANTED" else "PERMISSION NEEDED",
+                      style = ShellCodeTextStyles.toolBadge,
+                      color =
+                        if (canDrawOverlays) MaterialTheme.colorScheme.onPrimaryContainer
+                        else ShellTheme.colors.dangerAccent,
+                      modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                  }
+                }
+                Text(
+                  text = "Show draggable JARVIS orb over any app for quick permission accept, completion alerts & app updates",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Switch(
+                checked = config.systemOverlayEnabled,
+                onCheckedChange = { enable ->
+                  if (enable && !canDrawOverlays) {
+                    onUpdateConfig(config.copy(isEnabled = true, systemOverlayEnabled = true))
+                    runCatching {
+                      overlayPermissionLauncher.launch(
+                        DefaultAssistantHelper.createOverlayPermissionIntent(context)
+                      )
+                    }
+                  } else {
+                    onUpdateConfig(config.copy(systemOverlayEnabled = enable))
+                  }
+                },
+                colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primary),
+                modifier = Modifier.testTag("jarvis_system_overlay_switch"),
+              )
+            }
+
+            if (!canDrawOverlays) {
+              OutlinedButton(
+                onClick = {
+                  runCatching {
+                    overlayPermissionLauncher.launch(
+                      DefaultAssistantHelper.createOverlayPermissionIntent(context)
+                    )
+                  }
+                },
+                border = BorderStroke(1.dp, ShellTheme.colors.border),
+                modifier = Modifier.fillMaxWidth().testTag("jarvis_grant_overlay_button"),
+              ) {
+                Text("Grant Display Over Other Apps Permission")
+              }
+            }
+          }
+
+          HorizontalDivider(color = ShellTheme.colors.border)
+
+          // Default AI Assistant Role
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(text = "Device Default AI Assistant", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                  text =
+                    if (isDefaultAssistant) "ShellPilot / JARVIS is set as your default digital assistant"
+                    else "Launch JARVIS from Android's power button or corner assist gesture",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Surface(
+                shape = MaterialTheme.shapes.small,
+                color =
+                  if (isDefaultAssistant) MaterialTheme.colorScheme.primaryContainer
+                  else ShellTheme.colors.surfaceSubtle,
+              ) {
+                Text(
+                  text = if (isDefaultAssistant) "DEFAULT" else "NOT SET",
+                  style = ShellCodeTextStyles.toolBadge,
+                  color =
+                    if (isDefaultAssistant) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+              }
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Button(
+                onClick = {
+                  runCatching {
+                    assistantRoleLauncher.launch(
+                      DefaultAssistantHelper.createRequestDefaultAssistantIntent(context)
+                    )
+                  }.onFailure {
+                    runCatching {
+                      context.startActivity(DefaultAssistantHelper.createVoiceInputSettingsIntent())
+                    }
+                  }
+                },
+                modifier = Modifier.weight(1f).testTag("jarvis_default_assistant_button"),
+              ) {
+                Text(if (isDefaultAssistant) "Assistant Role Active" else "Set as Default Assistant")
+              }
+              OutlinedButton(
+                onClick = {
+                  runCatching {
+                    context.startActivity(DefaultAssistantHelper.createVoiceInputSettingsIntent())
+                  }
+                },
+                border = BorderStroke(1.dp, ShellTheme.colors.border),
+                modifier = Modifier.testTag("jarvis_assistant_settings_button"),
+              ) {
+                Text("System Settings")
+              }
+            }
           }
         }
       }

@@ -19,6 +19,28 @@ data class ProviderUsageSnapshot(
   val lastUpdatedMs: Long = 0L,
 )
 
+data class ModelHealthSnapshot(
+  val providerId: String,
+  val modelId: String,
+  val successCount: Int = 0,
+  val failureCount: Int = 0,
+  val consecutiveFailures: Int = 0,
+  val ewmaLatencyMs: Long = 0L,
+  val lastLatencyMs: Long = 0L,
+  val lastHttpStatus: Int? = null,
+  val lastErrorMessage: String? = null,
+  val isInCooldown: Boolean = false,
+  val isKeyDisabled: Boolean = false,
+  val lastUpdatedMs: Long = 0L,
+) {
+  val key: String
+    get() = modelHealthKey(providerId, modelId)
+
+  companion object {
+    fun modelHealthKey(providerId: String, modelId: String): String = "$providerId::$modelId"
+  }
+}
+
 class ProviderHealthTracker(
   private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
@@ -55,6 +77,9 @@ class ProviderHealthTracker(
   private val providerUsageMap = mutableMapOf<String, ProviderUsageSnapshot>()
   private val _usageSnapshots = MutableStateFlow<Map<String, ProviderUsageSnapshot>>(emptyMap())
   val usageSnapshots: StateFlow<Map<String, ProviderUsageSnapshot>> = _usageSnapshots.asStateFlow()
+  private val modelHealthMap = mutableMapOf<String, ModelHealthSnapshot>()
+  private val _modelHealthSnapshots = MutableStateFlow<Map<String, ModelHealthSnapshot>>(emptyMap())
+  val modelHealthSnapshots: StateFlow<Map<String, ModelHealthSnapshot>> = _modelHealthSnapshots.asStateFlow()
 
   @Synchronized
   fun applyRemoteHealthSnapshots(snapshots: List<RemoteModelHealth>) {
@@ -80,6 +105,7 @@ class ProviderHealthTracker(
     val cooldownUntil = cooldowns[identity] ?: return true
     if (cooldownUntil <= nowMillis()) {
       cooldowns.remove(identity)
+      refreshModelCooldownFlag(candidate.provider.providerId, candidate.modelId)
       return true
     }
     return false
@@ -94,14 +120,14 @@ class ProviderHealthTracker(
   internal fun recordSuccess(candidate: RoutedCandidate, latencyMs: Long) {
     cooldowns.remove(candidate.identity(fingerprint(candidate.apiKey)))
     disabledKeys.remove(KeyIdentity(candidate.provider.providerId, candidate.keyAlias))
-    updateTrustSuccess(
-      modelTrustStats.getOrPut(TrustKey(candidate.provider.providerId, candidate.modelId)) { ModelTrustStats() },
-      latencyMs,
-    )
+    val modelStats =
+      modelTrustStats.getOrPut(TrustKey(candidate.provider.providerId, candidate.modelId)) { ModelTrustStats() }
+    updateTrustSuccess(modelStats, latencyMs)
     updateTrustSuccess(
       providerTrustStats.getOrPut(candidate.provider.providerId) { ModelTrustStats() },
       latencyMs,
     )
+    val nowWall = System.currentTimeMillis()
     val prev = providerUsageMap[candidate.provider.providerId]
       ?: ProviderUsageSnapshot(providerId = candidate.provider.providerId)
     providerUsageMap[candidate.provider.providerId] =
@@ -109,9 +135,28 @@ class ProviderHealthTracker(
         requestsSucceeded = prev.requestsSucceeded + 1,
         lastHttpStatus = 200,
         lastLatencyMs = latencyMs.coerceAtLeast(prev.lastLatencyMs.takeIf { latencyMs <= 0L } ?: 0L),
-        lastUpdatedMs = System.currentTimeMillis(),
+        lastUpdatedMs = nowWall,
       )
     _usageSnapshots.value = providerUsageMap.toMap()
+
+    val modelKey = ModelHealthSnapshot.modelHealthKey(candidate.provider.providerId, candidate.modelId)
+    val prevModel = modelHealthMap[modelKey]
+    modelHealthMap[modelKey] =
+      ModelHealthSnapshot(
+        providerId = candidate.provider.providerId,
+        modelId = candidate.modelId,
+        successCount = modelStats.successCount,
+        failureCount = modelStats.failureCount,
+        consecutiveFailures = 0,
+        ewmaLatencyMs = modelStats.ewmaLatencyMs,
+        lastLatencyMs = if (latencyMs > 0L) latencyMs else (prevModel?.lastLatencyMs ?: 0L),
+        lastHttpStatus = 200,
+        lastErrorMessage = null,
+        isInCooldown = hasActiveCooldown(candidate.provider.providerId, candidate.modelId),
+        isKeyDisabled = hasDisabledKey(candidate.provider.providerId),
+        lastUpdatedMs = nowWall,
+      )
+    _modelHealthSnapshots.value = modelHealthMap.toMap()
   }
 
   @Synchronized
@@ -151,6 +196,23 @@ class ProviderHealthTracker(
   internal fun resetKeyHealth(providerId: String, keyAlias: String) {
     disabledKeys.remove(KeyIdentity(providerId, keyAlias))
     cooldowns.entries.removeIf { it.key.providerId == providerId && it.key.keyAlias == keyAlias }
+    var changed = false
+    val keysToUpdate = modelHealthMap.keys.filter { it.startsWith("$providerId::") }
+    for (k in keysToUpdate) {
+      val existing = modelHealthMap[k] ?: continue
+      val updated =
+        existing.copy(
+          isInCooldown = hasActiveCooldown(providerId, existing.modelId),
+          isKeyDisabled = hasDisabledKey(providerId),
+        )
+      if (updated != existing) {
+        modelHealthMap[k] = updated
+        changed = true
+      }
+    }
+    if (changed) {
+      _modelHealthSnapshots.value = modelHealthMap.toMap()
+    }
   }
 
   @Synchronized
@@ -179,12 +241,13 @@ class ProviderHealthTracker(
       cooldowns[identity] = cooldownDeadline(SERVER_COOLDOWN_MS)
     }
 
-    updateTrustFailure(
+    val modelStats =
       modelTrustStats.getOrPut(TrustKey(candidate.provider.providerId, candidate.modelId)) { ModelTrustStats() }
-    )
+    updateTrustFailure(modelStats)
     updateTrustFailure(
-      providerTrustStats.getOrPut(candidate.provider.providerId) { ModelTrustStats() }
+      providerTrustStats.getOrPut(candidate.provider.providerId) { ModelTrustStats() },
     )
+    val nowWall = System.currentTimeMillis()
     val prev = providerUsageMap[candidate.provider.providerId]
       ?: ProviderUsageSnapshot(providerId = candidate.provider.providerId)
     providerUsageMap[candidate.provider.providerId] =
@@ -192,9 +255,28 @@ class ProviderHealthTracker(
         requestsFailed = prev.requestsFailed + 1,
         requestsRateLimited = prev.requestsRateLimited + if (statusCode == 429) 1 else 0,
         lastHttpStatus = statusCode ?: prev.lastHttpStatus,
-        lastUpdatedMs = System.currentTimeMillis(),
+        lastUpdatedMs = nowWall,
       )
     _usageSnapshots.value = providerUsageMap.toMap()
+
+    val modelKey = ModelHealthSnapshot.modelHealthKey(candidate.provider.providerId, candidate.modelId)
+    val prevModel = modelHealthMap[modelKey]
+    modelHealthMap[modelKey] =
+      ModelHealthSnapshot(
+        providerId = candidate.provider.providerId,
+        modelId = candidate.modelId,
+        successCount = modelStats.successCount,
+        failureCount = modelStats.failureCount,
+        consecutiveFailures = modelStats.consecutiveFailures,
+        ewmaLatencyMs = modelStats.ewmaLatencyMs,
+        lastLatencyMs = prevModel?.lastLatencyMs ?: 0L,
+        lastHttpStatus = statusCode ?: prevModel?.lastHttpStatus,
+        lastErrorMessage = sanitizeErrorMessage(error, statusCode),
+        isInCooldown = hasActiveCooldown(candidate.provider.providerId, candidate.modelId),
+        isKeyDisabled = hasDisabledKey(candidate.provider.providerId),
+        lastUpdatedMs = nowWall,
+      )
+    _modelHealthSnapshots.value = modelHealthMap.toMap()
   }
 
   /**
@@ -231,6 +313,42 @@ class ProviderHealthTracker(
       score += 8
     }
     return score + (remoteAdj / 3)
+  }
+
+  private fun hasActiveCooldown(providerId: String, modelId: String): Boolean {
+    val now = nowMillis()
+    return cooldowns.any { (identity, until) ->
+      identity.providerId == providerId && identity.modelId == modelId && until > now
+    }
+  }
+
+  private fun hasDisabledKey(providerId: String): Boolean =
+    disabledKeys.keys.any { it.providerId == providerId }
+
+  private fun refreshModelCooldownFlag(providerId: String, modelId: String) {
+    val modelKey = ModelHealthSnapshot.modelHealthKey(providerId, modelId)
+    val existing = modelHealthMap[modelKey] ?: return
+    val activeCooldown = hasActiveCooldown(providerId, modelId)
+    if (existing.isInCooldown != activeCooldown) {
+      modelHealthMap[modelKey] = existing.copy(isInCooldown = activeCooldown)
+      _modelHealthSnapshots.value = modelHealthMap.toMap()
+    }
+  }
+
+  private fun sanitizeErrorMessage(error: Throwable, statusCode: Int?): String {
+    val raw = error.message?.trim().orEmpty()
+    val redacted =
+      raw
+        .replace(Regex("(Bearer\\s+)[A-Za-z0-9._-]+", RegexOption.IGNORE_CASE), "$1[REDACTED]")
+        .replace(Regex("(sk-|gsk_|AIza)[A-Za-z0-9_-]{8,}"), "[REDACTED]")
+        .take(140)
+    if (redacted.isNotBlank()) return redacted
+    return when {
+      error is ProviderTimeoutException -> "Request timed out"
+      statusCode == 429 -> "HTTP 429 rate limited"
+      statusCode != null -> "HTTP $statusCode error"
+      else -> error::class.simpleName ?: "No response"
+    }
   }
 
   private fun cooldownDeadline(durationMillis: Long): Long {

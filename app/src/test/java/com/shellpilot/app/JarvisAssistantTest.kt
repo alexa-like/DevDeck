@@ -4,12 +4,15 @@ import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.shellpilot.app.data.jarvis.JarvisEngine
@@ -400,28 +403,44 @@ class JarvisAssistantTest {
   }
 
   @Test
-  fun `floating HUD renders active labels for all Jarvis states`() {
+  fun `floating HUD renders circular icon and reflects all Jarvis states and alert badge`() {
     var activeState by androidx.compose.runtime.mutableStateOf(JarvisState.IDLE)
+    var hasAlert by androidx.compose.runtime.mutableStateOf(false)
     composeRule.setContent {
       ShellPilotTheme {
-        JarvisFloatingHud(jarvisState = activeState, onClick = {})
+        JarvisFloatingHud(
+          jarvisState = activeState,
+          hasAlertBadge = hasAlert,
+          onClick = {},
+        )
       }
     }
 
-    composeRule.onNodeWithTag("jarvis_floating_hud").assertIsDisplayed()
-    composeRule.onNodeWithText("JARVIS").assertIsDisplayed()
+    composeRule.onNodeWithTag("jarvis_floating_hud")
+      .assertIsDisplayed()
+      .assertContentDescriptionEquals("JARVIS")
+    composeRule.onNodeWithTag("jarvis_hud_status_dot").assertDoesNotExist()
 
     composeRule.runOnIdle { activeState = JarvisState.LISTENING }
-    composeRule.onNodeWithText("Listening...").assertIsDisplayed()
+    composeRule.onNodeWithTag("jarvis_floating_hud")
+      .assertContentDescriptionEquals("Listening...")
+    composeRule.onNodeWithTag("jarvis_hud_status_dot").assertIsDisplayed()
 
     composeRule.runOnIdle { activeState = JarvisState.THINKING }
-    composeRule.onNodeWithText("Reasoning...").assertIsDisplayed()
+    composeRule.onNodeWithTag("jarvis_floating_hud")
+      .assertContentDescriptionEquals("Reasoning...")
 
     composeRule.runOnIdle { activeState = JarvisState.SPEAKING }
-    composeRule.onNodeWithText("Speaking...").assertIsDisplayed()
+    composeRule.onNodeWithTag("jarvis_floating_hud")
+      .assertContentDescriptionEquals("Speaking...")
 
-    composeRule.runOnIdle { activeState = JarvisState.EXECUTING }
-    composeRule.onNodeWithText("Executing plan...").assertIsDisplayed()
+    composeRule.runOnIdle {
+      activeState = JarvisState.EXECUTING
+      hasAlert = true
+    }
+    composeRule.onNodeWithTag("jarvis_floating_hud")
+      .assertContentDescriptionEquals("Executing plan...")
+    composeRule.onNodeWithTag("jarvis_hud_status_dot").assertIsDisplayed()
   }
 
   @Test
@@ -485,14 +504,30 @@ class JarvisAssistantTest {
       }
     }
 
-    composeRule.onNodeWithTag("jarvis_voice_output_switch").performScrollTo().performClick()
+    composeRule.onNodeWithTag("jarvis_settings_pane").performScrollToNode(hasTestTag("jarvis_voice_output_switch"))
+    composeRule.onNodeWithTag("jarvis_voice_output_switch").performClick()
     assertFalse(latestConfig.voiceOutputEnabled)
 
-    composeRule.onNodeWithTag("jarvis_auto_critical_switch").performScrollTo().performClick()
+    composeRule.onNodeWithTag("jarvis_settings_pane").performScrollToNode(hasTestTag("jarvis_auto_critical_switch"))
+    composeRule.onNodeWithTag("jarvis_auto_critical_switch").performClick()
     assertTrue(latestConfig.autoExecuteCritical)
 
-    composeRule.onNodeWithTag("jarvis_model_selector_button").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("jarvis_background_listening_switch").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("jarvis_settings_pane").performScrollToNode(hasTestTag("jarvis_model_selector_button"))
+    composeRule.onNodeWithTag("jarvis_model_selector_button").assertIsDisplayed()
+
+    composeRule.onNodeWithTag("jarvis_settings_pane").performScrollToNode(hasTestTag("jarvis_background_listening_switch"))
+    composeRule.onNodeWithTag("jarvis_background_listening_switch").assertIsDisplayed()
+
+    composeRule.onNodeWithTag("jarvis_settings_pane").performScrollToNode(hasTestTag("jarvis_background_agent_switch"))
+    composeRule.onNodeWithTag("jarvis_background_agent_switch").performClick()
+    assertFalse(latestConfig.backgroundAgentExecutionEnabled)
+
+    composeRule.onNodeWithTag("jarvis_settings_pane").performScrollToNode(hasTestTag("jarvis_system_overlay_switch"))
+    composeRule.onNodeWithTag("jarvis_system_overlay_switch").performClick()
+    assertFalse(latestConfig.systemOverlayEnabled)
+
+    composeRule.onNodeWithTag("jarvis_settings_pane").performScrollToNode(hasTestTag("jarvis_default_assistant_button"))
+    composeRule.onNodeWithTag("jarvis_default_assistant_button").assertIsDisplayed()
   }
 
   @Test

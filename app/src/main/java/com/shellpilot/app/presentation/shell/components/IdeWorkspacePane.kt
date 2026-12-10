@@ -27,7 +27,6 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,13 +47,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.shellpilot.app.R
 import com.shellpilot.app.domain.model.FileNode
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.RecentEditorFile
@@ -68,7 +65,6 @@ fun IdeWorkspacePane(
   selectedPreview: WorkspaceFilePreview?,
   recentFiles: List<RecentEditorFile>,
   workspaceNodes: List<FileNode>,
-  onOpenDrawer: () -> Unit,
   onSelectFilePath: (String) -> Unit,
   onCloseFilePreview: () -> Unit,
   onOpenFilesExplorer: () -> Unit,
@@ -126,18 +122,8 @@ fun IdeWorkspacePane(
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).padding(start = 8.dp),
           ) {
-            IconButton(
-              onClick = onOpenDrawer,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("ide_drawer_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Outlined.Menu,
-                contentDescription = stringResource(R.string.cd_open_drawer),
-                tint = MaterialTheme.colorScheme.onSurface,
-              )
-            }
             Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = "IDE · ${project.name}",

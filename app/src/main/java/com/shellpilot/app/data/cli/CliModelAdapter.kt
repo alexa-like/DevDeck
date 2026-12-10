@@ -89,7 +89,7 @@ interface CliModelAdapter {
  * Adapter for OpenCode CLI (`opencode`) and Kilo Code CLI (`kilo`), using only flags directly
  * verified against `--help` in OpenCode 1.19.6 and Kilo Code 7.8.40.
  *
- * Phase 2A executes text-only + reasoning turns with built-in CLI tools disabled via
+ * Executes text-only + reasoning turns with built-in CLI tools disabled via
  * `OPENCODE_CONFIG_CONTENT` / `KILO_CONFIG_CONTENT` and `--agent shellpilot_chat`.
  */
 class OpenCodeKiloCliAdapter(
@@ -653,7 +653,7 @@ class OpenCodeKiloCliAdapter(
                   contextWindowTokens = contextLimit,
                   inputPricePerMillion = inputCost,
                   outputPricePerMillion = outputCost,
-                  // Phase 2A executes text-only + reasoning turns with built-in CLI tools disabled.
+                  // Text-only + reasoning turns with built-in CLI tools disabled.
                   supportsToolCalling = false,
                   supportsVision = false,
                   isAlwaysFree = isFree,
@@ -774,8 +774,8 @@ class OpenCodeKiloCliAdapter(
 }
 
 object CliAdapterCatalog {
-  fun createPhase2AAdapters(): Map<String, CliModelAdapter> =
-    CliProviderCatalog.PHASE_2A_DEFINITIONS.associate { def ->
+  fun createDefaultAdapters(): Map<String, CliModelAdapter> =
+    CliProviderCatalog.DEFAULT_DEFINITIONS.associate { def ->
       def.cliId to OpenCodeKiloCliAdapter(def)
     }
 }

@@ -63,6 +63,7 @@ certificate makes Android reject the update.
 
 ## 3. GitHub Actions and Release Requirements
 
+- **Do not build APKs locally (`assembleDebug`, `assembleRelease`, or any APK-packaging task) unless explicitly requested by the user.** ShellPilot APKs are built exclusively on GitHub Actions (`.github/workflows/build-apk.yml`) and must remain cleanly buildable there. For local verification, use `:app:compileDebugKotlin` and `:app:testDebugUnitTest` without producing APK outputs.
 - `.github/workflows/build-apk.yml` is part of the app's release contract. Keep
   its branch/main job separation, signing-secret checks, certificate
   verification, version metadata checks, temporary-key cleanup, and artifact
@@ -71,7 +72,7 @@ certificate makes Android reject the update.
   Gradle wrapper, `:app:testDebugUnitTest`, and a minified
   `:app:assembleRelease`. Preserve compatible toolchain settings unless the
   user explicitly requests a toolchain upgrade and both debug and release
-  builds are verified.
+  builds are verified in GitHub Actions.
 - The `main` release job requires the repository Actions variable
   `SHELLPILOT_GITHUB_OAUTH_CLIENT_ID`, the Android signing secrets above, and
   `SHELLPILOT_DOWNLOAD_TOKEN`. The OAuth client ID is a public client
@@ -129,22 +130,23 @@ Do not claim a check passed unless it actually completed successfully.
 
 - For normal Android changes, run the directly affected unit/UI tests and
   `./gradlew --no-daemon :app:compileDebugKotlin` (use `.\gradlew.bat` on
-  Windows). Do not run or claim the entire unit suite as a substitute for the
-  relevant tests.
+  Windows) without building an APK locally. Do not run or claim the entire
+  unit suite as a substitute for the relevant tests.
 - GitHub Actions currently gates APK builds with these test classes:
   `ProotRuntimeAndProvisionerTest`, `AppUpdateClientTest`, `PathSanitizerTest`,
-  `Phase4PersistenceAndWorkspaceTest`, `ThemesAndChatRedesignTest`,
+  `WorkspacePersistenceAndEventsTest`, `ThemesAndChatRedesignTest`,
   `MainViewModelTest`, and `GitHubOAuthDeviceFlowTest`. Keep the workflow's
   selectors synchronized with tests that are added or renamed.
-- Before declaring an APK change ready, run the same focused selector set as
-  the workflow (or verify the corresponding GitHub Actions job passed):
+- Before declaring a change ready for CI APK builds, run the same focused
+  selector set as the workflow (or verify the corresponding GitHub Actions job
+  passed):
 
   ```sh
   ./gradlew --no-daemon :app:testDebugUnitTest \
     --tests "com.shellpilot.app.ProotRuntimeAndProvisionerTest" \
     --tests "com.shellpilot.app.AppUpdateClientTest" \
     --tests "com.shellpilot.app.PathSanitizerTest" \
-    --tests "com.shellpilot.app.Phase4PersistenceAndWorkspaceTest" \
+    --tests "com.shellpilot.app.WorkspacePersistenceAndEventsTest" \
     --tests "com.shellpilot.app.ThemesAndChatRedesignTest" \
     --tests "com.shellpilot.app.MainViewModelTest" \
     --tests "com.shellpilot.app.GitHubOAuthDeviceFlowTest"
@@ -155,16 +157,18 @@ Do not claim a check passed unless it actually completed successfully.
   UI changes, run the directly affected Compose tests. For provider/tool
   changes, run their focused parsing, cancellation, approval, and failure-path
   tests.
-- For changes to dependencies, ProGuard/R8, resources, manifest, signing,
-  versions, or build workflows, verify release shrinking with
-  `./gradlew --no-daemon :app:minifyReleaseWithR8` when the environment permits,
-  then verify the complete signed release build in GitHub Actions. A debug build
-  does not verify release shrinking or signing.
-- For an APK intended to update an installed app, require a successful
-  `assembleRelease`, matching `apksigner` certificate fingerprint, unchanged
-  application ID, and a version code greater than the previous published build.
-  Use the GitHub branch artifact for install testing; do not use a local
-  debug-signed APK.
+- Do **not** run `:app:assembleDebug` or `:app:assembleRelease` locally unless
+  the user explicitly asks for a local APK build. For changes to dependencies,
+  ProGuard/R8, resources, manifest, signing, versions, or build workflows,
+  verify compilation/tests locally and verify the complete minified, signed
+  `assembleRelease` APK build in GitHub Actions (only run
+  `./gradlew --no-daemon :app:minifyReleaseWithR8` locally if release shrinking
+  must be debugged without building an APK).
+- For an APK intended to update an installed app, require GitHub Actions to
+  produce a successful `assembleRelease`, matching `apksigner` certificate
+  fingerprint, unchanged application ID, and a version code greater than the
+  previous published build. Use the GitHub branch artifact for install testing;
+  do not use a local debug-signed APK.
 - Run `git diff --check`. Inspect `git status` and the final diff to ensure no
   generated keystores, build outputs, credentials, or unrelated files are
   included.

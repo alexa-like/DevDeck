@@ -2,6 +2,7 @@
   "name": "shellpilot-vercel-backend",
   "version": "1.0.0",
   "private": true,
+  "license": "Proprietary - All Rights Reserved",
   "description": "Zero-API-key-cost Vercel serverless backend for ShellPilot shared keyless health telemetry, live provider catalog discovery, and optional Vercel OAuth relay.",
   "type": "module",
   "engines": {

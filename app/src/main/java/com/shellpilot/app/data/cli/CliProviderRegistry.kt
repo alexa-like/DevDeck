@@ -33,7 +33,7 @@ import org.json.JSONObject
 class CliProviderRegistry(
   private val executor: CliProcessExecutor,
   private val keyVault: KeyVaultRepository,
-  private val adapters: Map<String, CliModelAdapter> = CliAdapterCatalog.createPhase2AAdapters(),
+  private val adapters: Map<String, CliModelAdapter> = CliAdapterCatalog.createDefaultAdapters(),
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val onPersistConfigs: (suspend (String) -> Unit)? = null,
 ) {
@@ -690,7 +690,7 @@ class CliProviderRegistry(
         val keys = root.keys()
         while (keys.hasNext()) {
           val cliId = keys.next()
-          val def = CliProviderCatalog.PHASE_2A_DEFINITIONS.firstOrNull { it.cliId == cliId } ?: continue
+          val def = CliProviderCatalog.DEFAULT_DEFINITIONS.firstOrNull { it.cliId == cliId } ?: continue
           val obj = root.optJSONObject(cliId) ?: continue
           out[cliId] =
             CliProviderConfig(

@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.EditNote
@@ -55,7 +57,6 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Menu
-import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
@@ -82,6 +83,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -102,10 +104,12 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import com.shellpilot.app.R
 import com.shellpilot.app.data.browser.BrowserControllerService
+import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.ExternalConnectorType
 import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
+import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.SettingsSection
 import com.shellpilot.app.domain.model.WorkspaceTab
@@ -122,8 +126,8 @@ import com.shellpilot.app.presentation.shell.components.FileExplorerPane
 import com.shellpilot.app.presentation.shell.components.FilesBreadcrumbHeader
 import com.shellpilot.app.presentation.shell.components.GitHubBranchPrSheet
 import com.shellpilot.app.presentation.shell.components.GitHubRepoPickerSheet
+import com.shellpilot.app.presentation.shell.components.DraggableJarvisFloatingHud
 import com.shellpilot.app.presentation.shell.components.JarvisChatOverlay
-import com.shellpilot.app.presentation.shell.components.JarvisFloatingHud
 import com.shellpilot.app.presentation.shell.components.KeySlotEditorSheet
 import com.shellpilot.app.presentation.shell.components.LivePreviewModalDialog
 import com.shellpilot.app.presentation.shell.components.LivePreviewPaneContent
@@ -249,9 +253,24 @@ fun MainScreen(
     }
   }
 
+  val isAgentSidebarEnabled =
+    uiState.activeTab == WorkspaceTab.AGENT &&
+      !uiState.isSettingsOpen &&
+      !uiState.isThemesPickerOpen &&
+      !uiState.isAgentMetricsDashboardOpen &&
+      !isPagesSwitcherOpen &&
+      !uiState.isPreviewViewerOpen &&
+      !uiState.isJarvisChatOpen
+
+  LaunchedEffect(isAgentSidebarEnabled) {
+    if (!isAgentSidebarEnabled && drawerState.isOpen) {
+      drawerState.close()
+    }
+  }
+
   ModalNavigationDrawer(
     drawerState = drawerState,
-    gesturesEnabled = !uiState.isSettingsOpen && !uiState.isThemesPickerOpen,
+    gesturesEnabled = isAgentSidebarEnabled,
     drawerContent = {
       SidebarDrawerContent(
         projects = uiState.projects,
@@ -377,8 +396,10 @@ fun MainScreen(
             ) {
               Box(
                 modifier =
-                  Modifier.fillMaxSize()
-                    .widthIn(max = if (isWideLayout) 1040.dp else 760.dp),
+                  Modifier.fillMaxSize().then(
+                    if (uiState.activeTab == WorkspaceTab.BROWSER) Modifier
+                    else Modifier.widthIn(max = if (isWideLayout) 1040.dp else 760.dp)
+                  ),
               ) {
                 Crossfade(
                   targetState = uiState.activeTab,
@@ -508,7 +529,7 @@ fun MainScreen(
                         },
                         projectName = uiState.activeProject.name,
                         projectBranch = uiState.activeProject.branch,
-                        userName = uiState.accountProfile.username.takeIf { it.isNotBlank() } ?: "Alex",
+                        userName = uiState.accountProfile.username.takeIf { it.isNotBlank() } ?: "Developer",
                       )
 
                     WorkspaceTab.FILES ->
@@ -565,7 +586,6 @@ fun MainScreen(
                         selectedPreview = uiState.selectedFilePreview,
                         recentFiles = uiState.recentIdeFiles,
                         workspaceNodes = uiState.fileNodes,
-                        onOpenDrawer = { scope.launch { drawerState.open() } },
                         onSelectFilePath = { path -> onEvent(MainUiEvent.OpenIdeFile(path)) },
                         onCloseFilePreview = { onEvent(MainUiEvent.CloseFilePreview) },
                         onOpenFilesExplorer = { onEvent(MainUiEvent.SelectTab(WorkspaceTab.FILES)) },
@@ -585,7 +605,6 @@ fun MainScreen(
                       BrowserPane(
                         browserState = uiState.browserState,
                         activePreviewUrl = uiState.livePreviewState.fullPreviewUrl.takeIf { it.isNotBlank() },
-                        onOpenDrawer = { scope.launch { drawerState.open() } },
                         onNavigate = { urlOrQuery, tabId ->
                           onEvent(MainUiEvent.BrowserNavigate(urlOrQuery, tabId))
                         },
@@ -626,7 +645,6 @@ fun MainScreen(
                       NotesPane(
                         notes = uiState.notes,
                         selectedNoteId = uiState.selectedNoteId,
-                        onOpenDrawer = { scope.launch { drawerState.open() } },
                         onSelectNote = { noteId -> onEvent(MainUiEvent.SelectNote(noteId)) },
                         onCreateNote = { title, topic ->
                           onEvent(MainUiEvent.CreateWorkspaceNote(title, topic))
@@ -663,15 +681,23 @@ fun MainScreen(
         }
 
         if (uiState.jarvisConfig.isEnabled && !isPagesSwitcherOpen && !uiState.isJarvisChatOpen) {
-          JarvisFloatingHud(
+          val hasJarvisBadge =
+            uiState.pendingApprovalCount > 0 ||
+              uiState.loopState is AgentLoopState.AwaitingConnectorApproval ||
+              uiState.appUpdateState.isUpdateAvailable
+          DraggableJarvisFloatingHud(
             jarvisState = uiState.jarvisState,
+            xFraction = uiState.jarvisConfig.hudXFraction,
+            yFraction = uiState.jarvisConfig.hudYFraction,
+            containerWidthPx = containerWidthPx,
+            containerHeightPx = containerHeightPx,
+            onPositionCommitted = { xFrac, yFrac ->
+              onEvent(MainUiEvent.UpdateJarvisHudPosition(xFrac, yFrac))
+            },
             onClick = { onEvent(MainUiEvent.SetJarvisChatOpen(true)) },
             backgroundListeningEnabled =
               uiState.jarvisConfig.backgroundListeningEnabled && uiState.jarvisConfig.wakeWordEnabled,
-            modifier =
-              Modifier.align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(top = 58.dp, end = 12.dp),
+            hasAlertBadge = hasJarvisBadge,
           )
         }
 
@@ -867,20 +893,9 @@ private fun ShellTopBar(
           modifier =
             Modifier.fillMaxWidth()
               .heightIn(min = 52.dp)
-              .padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+              .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          IconButton(
-            onClick = onOpenDrawer,
-            modifier =
-              Modifier.minimumInteractiveComponentSize().testTag("sidebar_menu_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.Menu,
-              contentDescription = stringResource(R.string.cd_open_drawer),
-              tint = MaterialTheme.colorScheme.onSurface,
-            )
-          }
           FilesBreadcrumbHeader(
             currentDirectory = uiState.currentDirectory,
             onNavigateUp = onNavigateFilesUp,
@@ -905,16 +920,18 @@ private fun ShellTopBar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.weight(1f),
           ) {
-            IconButton(
-              onClick = onOpenDrawer,
-              modifier =
-                Modifier.minimumInteractiveComponentSize().testTag("sidebar_menu_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Outlined.Menu,
-                contentDescription = stringResource(R.string.cd_open_drawer),
-                tint = MaterialTheme.colorScheme.onSurface,
-              )
+            if (uiState.activeTab == WorkspaceTab.AGENT) {
+              IconButton(
+                onClick = onOpenDrawer,
+                modifier =
+                  Modifier.minimumInteractiveComponentSize().testTag("sidebar_menu_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Menu,
+                  contentDescription = stringResource(R.string.cd_open_drawer),
+                  tint = MaterialTheme.colorScheme.onSurface,
+                )
+              }
             }
 
             Surface(
@@ -978,16 +995,35 @@ private fun ShellTopBar(
                 modifier = Modifier.padding(horizontal = 4.dp),
               )
 
+              val hasUnresponsiveModels =
+                uiState.modelHealthSnapshots.values.any {
+                  it.isInCooldown || it.isKeyDisabled || it.consecutiveFailures > 0
+                } ||
+                  uiState.providerConfigs.any { provider ->
+                    provider.fetchedModels.any { it.testStatus == ModelTestStatus.FAILED }
+                  }
               IconButton(
                 onClick = onOpenAgentDashboard,
                 modifier =
                   Modifier.minimumInteractiveComponentSize().testTag("open_agent_dashboard_button"),
               ) {
-                Icon(
-                  imageVector = Icons.Outlined.Star,
-                  contentDescription = "Agent SDK & Latency Dashboard",
-                  tint = activeTheme.textPrimary,
-                )
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = Icons.Outlined.Analytics,
+                    contentDescription = stringResource(R.string.cd_ai_analytics_dashboard),
+                    tint = activeTheme.textPrimary,
+                  )
+                  if (hasUnresponsiveModels) {
+                    Box(
+                      modifier =
+                        Modifier.align(Alignment.TopEnd)
+                          .size(7.dp)
+                          .clip(CircleShape)
+                          .background(activeTheme.danger)
+                          .testTag("ai_dashboard_alert_dot"),
+                    )
+                  }
+                }
               }
 
               IconButton(

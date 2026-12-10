@@ -1,6 +1,7 @@
 package com.shellpilot.app.presentation.shell
 
 import com.shellpilot.app.data.backend.BackendCapabilities
+import com.shellpilot.app.data.llm.ModelHealthSnapshot
 import com.shellpilot.app.data.llm.ProviderUsageSnapshot
 import com.shellpilot.app.domain.agent.AgentCheckpointSummary
 import com.shellpilot.app.domain.agent.HitlDecision
@@ -203,10 +204,12 @@ data class MainUiState(
   val isTestingBackend: Boolean = false,
   val backendHealthPing: com.shellpilot.app.data.backend.BackendHealthPingResult? = null,
   val providerUsageSnapshots: Map<String, ProviderUsageSnapshot> = emptyMap(),
+  val modelHealthSnapshots: Map<String, ModelHealthSnapshot> = emptyMap(),
   val pendingVercelOAuthUrl: String? = null,
   val cliProviderStates: Map<String, CliProviderRuntimeState> = emptyMap(),
   val cliAuthSession: CliAuthSessionState? = null,
   val isRefreshingCliProviders: Boolean = false,
+  val isAgentBackgroundServiceActive: Boolean = false,
 ) {
   val isAgentRunning: Boolean
     get() =
@@ -565,6 +568,11 @@ sealed interface MainUiEvent {
   data class ReplayJarvisMessageAudio(val messageId: String) : MainUiEvent
   data class ResolveJarvisApproval(val messageId: String, val approve: Boolean) : MainUiEvent
   data class SetJarvisVoiceError(val message: String?) : MainUiEvent
+  data class UpdateJarvisHudPosition(val xFraction: Float, val yFraction: Float) : MainUiEvent
+  data class HandleBackgroundLaunchAction(
+    val action: com.shellpilot.app.data.background.PendingAppLaunchAction,
+    val triggerUpdateDownload: Boolean = false,
+  ) : MainUiEvent
   data object RefreshCliProviders : MainUiEvent
   data class RefreshCliProvider(val cliId: String) : MainUiEvent
   data class RefreshCliProviderModels(val cliId: String) : MainUiEvent
@@ -576,4 +584,5 @@ sealed interface MainUiEvent {
   data class TestCliProviderPrompt(val cliId: String) : MainUiEvent
   data class SaveCliProviderConfig(val config: CliProviderConfig) : MainUiEvent
   data class SetAgentMetricsDashboardOpen(val open: Boolean) : MainUiEvent
+  data object RetestUnresponsiveModels : MainUiEvent
 }

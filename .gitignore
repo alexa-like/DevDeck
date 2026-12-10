@@ -20,3 +20,7 @@ debug.keystore
 *.keystore
 key.properties
 **/google-services.json
+/.build-outputs
+/skills
+/.agents
+

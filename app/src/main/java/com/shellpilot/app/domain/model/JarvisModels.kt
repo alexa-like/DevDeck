@@ -75,6 +75,10 @@ data class JarvisConfig(
   val speechRate: Float = 1.0f,
   val modelSelectionSerialized: String = "global_auto",
   val backgroundListeningEnabled: Boolean = false,
+  val systemOverlayEnabled: Boolean = true,
+  val backgroundAgentExecutionEnabled: Boolean = true,
+  val hudXFraction: Float = 0.94f,
+  val hudYFraction: Float = 0.16f,
 ) {
   fun resolveModelSelection(providers: List<SavedProviderConfig>): ChatModelSelection =
     ChatModelSelection.deserialize(modelSelectionSerialized, providers)

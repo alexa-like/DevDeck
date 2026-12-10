@@ -119,4 +119,17 @@
     <string name="cli_action_save_config">Save Config</string>
     <string name="cli_action_open_sandbox_setup">Open Sandbox Setup</string>
     <string name="cli_tools_disabled_note">Text-only turns · CLI built-in tools disabled so edits never bypass DiffApprovalSheet or PermissionGateManager.</string>
+    <string name="cd_ai_analytics_dashboard">AI Provider Graph &amp; Usage Dashboard</string>
+    <string name="ai_dashboard_title">AI Provider &amp; Usage Graph</string>
+    <string name="ai_dashboard_subtitle">Live provider rankings, token usage, and non-responding models</string>
+    <string name="action_retest_unresponsive">Re-test Unresponsive</string>
+    <string name="agent_bg_status_channel_name">ShellPilot Background Execution</string>
+    <string name="agent_bg_status_channel_desc">Keeps autonomous coding agent tasks and floating JARVIS status running smoothly when minimized</string>
+    <string name="agent_bg_alerts_channel_name">Agent Approvals &amp; Alerts</string>
+    <string name="agent_bg_alerts_channel_desc">High-priority prompts for tool permissions, completed tasks, and app updates</string>
+    <string name="agent_bg_notif_title">ShellPilot Running in Background</string>
+    <string name="action_stop_background">Stop</string>
+    <string name="action_session_short">Session</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="cd_jarvis_floating_overlay">JARVIS floating assistant orb</string>
 </resources>

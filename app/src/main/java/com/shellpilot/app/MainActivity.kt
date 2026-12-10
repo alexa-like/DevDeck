@@ -15,10 +15,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.shellpilot.app.domain.model.ThemeMode
-import com.shellpilot.app.presentation.shell.MainUiEvent
+import com.shellpilot.app.data.background.AgentBackgroundBridge
+import com.shellpilot.app.data.background.PendingAppLaunchAction
 import com.shellpilot.app.data.browser.WebViewSanitizer
+import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.presentation.shell.MainScreen
+import com.shellpilot.app.presentation.shell.MainUiEvent
 import com.shellpilot.app.presentation.shell.MainViewModel
 import com.shellpilot.app.ui.theme.ShellPilotTheme
 import com.shellpilot.app.ui.theme.resolveThemeForMode
@@ -63,13 +65,60 @@ class MainActivity : FragmentActivity() {
         }
       }
     }
-    dispatchOAuthCallback(intent)
+    dispatchIncomingIntent(intent)
   }
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    dispatchIncomingIntent(intent)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    AgentBackgroundBridge.consumePendingLaunchAction()?.let { action ->
+      mainViewModel.onEvent(MainUiEvent.HandleBackgroundLaunchAction(action))
+    }
+  }
+
+  private fun dispatchIncomingIntent(intent: Intent?) {
     dispatchOAuthCallback(intent)
+    dispatchBackgroundAndAssistLaunch(intent)
+  }
+
+  private fun dispatchBackgroundAndAssistLaunch(intent: Intent?) {
+    if (intent == null) return
+    val isAssistAction =
+      intent.action == Intent.ACTION_ASSIST || intent.action == Intent.ACTION_VOICE_COMMAND
+    val openJarvis =
+      isAssistAction || intent.getBooleanExtra(AgentBackgroundBridge.EXTRA_OPEN_JARVIS, false)
+    val startVoice =
+      isAssistAction || intent.getBooleanExtra(AgentBackgroundBridge.EXTRA_START_JARVIS_VOICE, false)
+    val openApprovals = intent.getBooleanExtra(AgentBackgroundBridge.EXTRA_OPEN_APPROVALS, false)
+    val openUpdates = intent.getBooleanExtra(AgentBackgroundBridge.EXTRA_OPEN_UPDATES, false)
+    val triggerUpdateDownload =
+      intent.getBooleanExtra(AgentBackgroundBridge.EXTRA_TRIGGER_UPDATE_DOWNLOAD, false)
+
+    if (openJarvis || openApprovals || openUpdates) {
+      intent.removeExtra(AgentBackgroundBridge.EXTRA_OPEN_JARVIS)
+      intent.removeExtra(AgentBackgroundBridge.EXTRA_START_JARVIS_VOICE)
+      intent.removeExtra(AgentBackgroundBridge.EXTRA_OPEN_APPROVALS)
+      intent.removeExtra(AgentBackgroundBridge.EXTRA_OPEN_UPDATES)
+      intent.removeExtra(AgentBackgroundBridge.EXTRA_TRIGGER_UPDATE_DOWNLOAD)
+      AgentBackgroundBridge.consumePendingLaunchAction()
+      mainViewModel.onEvent(
+        MainUiEvent.HandleBackgroundLaunchAction(
+          action =
+            PendingAppLaunchAction(
+              openJarvis = openJarvis,
+              startJarvisVoice = startVoice,
+              openApprovals = openApprovals,
+              openUpdates = openUpdates,
+            ),
+          triggerUpdateDownload = triggerUpdateDownload,
+        )
+      )
+    }
   }
 
   private fun dispatchOAuthCallback(intent: Intent?) {

@@ -485,4 +485,116 @@ class NavigationAndSettingsTest {
     assertEquals(SandboxConnectionState.DISCONNECTED, vm.uiState.value.sandboxConnectionState)
     assertEquals("docker_local", vm.uiState.value.activeSandboxProviderId)
   }
+
+  @Test
+  fun `sidebar trigger is shown only on Agent tab and hidden on all other workspace tabs`() {
+    var uiState by
+      mutableStateOf(
+        MainUiState(
+          activeProject = sampleProject,
+          projects = listOf(sampleProject),
+          activeTab = com.shellpilot.app.domain.model.WorkspaceTab.AGENT,
+        )
+      )
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = true) {
+        MainScreen(
+          uiState = uiState,
+          onEvent = { ev ->
+            if (ev is MainUiEvent.SelectTab) {
+              uiState = uiState.copy(activeTab = ev.tab)
+            }
+          },
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("sidebar_menu_button").assertIsDisplayed()
+
+    listOf(
+      com.shellpilot.app.domain.model.WorkspaceTab.FILES,
+      com.shellpilot.app.domain.model.WorkspaceTab.TERMINAL,
+      com.shellpilot.app.domain.model.WorkspaceTab.IDE,
+      com.shellpilot.app.domain.model.WorkspaceTab.BROWSER,
+      com.shellpilot.app.domain.model.WorkspaceTab.NOTES,
+    ).forEach { tab ->
+      uiState = uiState.copy(activeTab = tab)
+      composeRule.waitForIdle()
+      composeRule.onNodeWithTag("sidebar_menu_button").assertDoesNotExist()
+      composeRule.onNodeWithTag("ide_drawer_button").assertDoesNotExist()
+      composeRule.onNodeWithTag("browser_drawer_button").assertDoesNotExist()
+      composeRule.onNodeWithTag("notes_drawer_button").assertDoesNotExist()
+    }
+  }
+
+  @Test
+  fun `browser top bar uses Chrome single-row layout without tab strip row`() {
+    var browserState by
+      mutableStateOf(
+        com.shellpilot.app.domain.model.BrowserState(
+          tabs =
+            listOf(
+              com.shellpilot.app.domain.model.BrowserTabState(
+                id = "tab-1",
+                currentUrl = com.shellpilot.app.domain.model.BrowserState.NEW_TAB_URL,
+                pendingUrlInput = "",
+                title = "New Tab",
+                isNewTabPage = true,
+                canGoBack = false,
+                canGoForward = false,
+              )
+            ),
+          activeTabId = "tab-1",
+        )
+      )
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = true) {
+        com.shellpilot.app.presentation.shell.components.BrowserPane(
+          browserState = browserState,
+          activePreviewUrl = null,
+          onNavigate = { _, _ -> },
+          onReload = {},
+          onToggleDesktopMode = { _, _ -> },
+          onNewTab = { _, _ -> },
+          onSelectTab = {},
+          onCloseTab = {},
+          onCloseAllTabs = {},
+          onSetTabSwitcherOpen = {},
+          onNavigationMetaChanged = { _, _, _, _, _, _, _, _ -> },
+          onSecurityWarning = { _, _ -> },
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("browser_drawer_button").assertDoesNotExist()
+    composeRule.onNodeWithTag("browser_tab_strip").assertDoesNotExist()
+    composeRule.onNodeWithTag("browser_back_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("browser_url_input").assertIsDisplayed()
+    composeRule.onNodeWithTag("browser_reload_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("browser_new_tab_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("browser_tab_switcher_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("browser_more_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("browser_forward_button").assertDoesNotExist()
+
+    // Forward button appears next to Back when forward history exists on an active page
+    browserState =
+      browserState.copy(
+        isTabSwitcherOpen = true,
+        tabs =
+          listOf(
+            browserState.tabs.first().copy(
+              currentUrl = "https://example.com",
+              pendingUrlInput = "https://example.com",
+              title = "Example",
+              isNewTabPage = false,
+              canGoBack = true,
+              canGoForward = true,
+            )
+          ),
+      )
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("browser_forward_button").assertIsDisplayed()
+  }
 }

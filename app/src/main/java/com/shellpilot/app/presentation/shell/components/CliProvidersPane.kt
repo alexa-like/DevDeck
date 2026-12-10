@@ -93,7 +93,7 @@ fun CliProvidersPane(
 ) {
   val runtimeStates =
     remember(uiState.cliProviderStates) {
-      CliProviderCatalog.PHASE_2A_DEFINITIONS.associate { definition ->
+      CliProviderCatalog.DEFAULT_DEFINITIONS.associate { definition ->
         definition.cliId to
           (uiState.cliProviderStates[definition.cliId] ?: CliProviderRuntimeState(definition = definition))
       }
@@ -124,7 +124,7 @@ fun CliProvidersPane(
         }
       }
 
-      items(CliProviderCatalog.PHASE_2A_DEFINITIONS, key = { it.cliId }) { definition ->
+      items(CliProviderCatalog.DEFAULT_DEFINITIONS, key = { it.cliId }) { definition ->
         val runtimeState = runtimeStates[definition.cliId] ?: CliProviderRuntimeState(definition = definition)
         CliProviderCard(
           state = runtimeState,

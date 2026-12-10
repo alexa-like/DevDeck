@@ -2,7 +2,7 @@
 
 **ShellPilot** is an Android workspace for working on software projects from your phone. It brings an AI-assisted agent, project files, a terminal, GitHub access, and live previews together in one app.
 
-> **Version 1.0 · Built by Alex**
+> **Version 1.0 · Android Developer Workspace**
 
 ## Download
 
@@ -60,4 +60,4 @@ The app shows a one-time code and opens GitHub's device authorization page. Afte
 
 ## License
 
-ShellPilot is distributed under the [MIT License](LICENSE).
+Proprietary - All Rights Reserved. See [LICENSE](LICENSE) for details.
