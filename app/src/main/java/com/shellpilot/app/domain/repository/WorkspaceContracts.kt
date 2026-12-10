@@ -127,6 +127,7 @@ interface KeyVaultRepository {
   suspend fun deleteCustomSandboxProvider(providerId: String): Result<Unit>
   suspend fun setActiveSandboxProvider(providerId: String): Result<Unit>
   suspend fun applyKeylessCatalogOverrides(entries: List<ProviderCatalogEntry>) = Unit
+  suspend fun syncCliBackedProviders(configs: List<SavedProviderConfig>) = Unit
   suspend fun setBiometricLockEnabled(enabled: Boolean)
   fun setVaultUnlocked(unlocked: Boolean)
 }

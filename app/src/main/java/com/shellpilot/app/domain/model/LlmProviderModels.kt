@@ -604,9 +604,15 @@ data class SavedProviderConfig(
   val keyRoutingMode: ProviderKeyRoutingMode = ProviderKeyRoutingMode.FAILOVER,
   val requiresApiKey: Boolean = true,
   val apiKeyPortalUrl: String? = null,
+  val isCliReady: Boolean = false,
 ) {
   val keyCount: Int
     get() = apiKeys.size
+
+  val isReadyForSelection: Boolean
+    get() =
+      if (protocol == LlmProviderType.CLI_BACKED) isCliReady
+      else !requiresApiKey || isKeyConfigured
 
   val effectiveKeyAliases: List<String>
     get() =
@@ -621,6 +627,12 @@ data class SavedProviderConfig(
     get() = "$slug/auto"
 
   fun isAlwaysFreeModel(modelId: String): Boolean {
+    if (protocol == LlmProviderType.CLI_BACKED) {
+      // Explicit readiness gate: missing, unauthenticated, or PRoot-unready CLIs never enter ALWAYS_FREE.
+      if (!isCliReady) return false
+      val info = fetchedModels.firstOrNull { it.id == modelId } ?: return false
+      return info.isAlwaysFree || info.tier == ModelTier.FREE
+    }
     if (!requiresApiKey) return true
     val info = fetchedModels.firstOrNull { it.id == modelId }
     if (info != null && (info.isAlwaysFree || info.tier == ModelTier.FREE)) return true
@@ -687,7 +699,7 @@ sealed interface ChatModelSelection {
         val provider = providers.firstOrNull { it.providerId == id }
         return if (
           provider != null &&
-            (!provider.requiresApiKey || provider.isKeyConfigured) &&
+            provider.isReadyForSelection &&
             provider.supportsProviderAuto
         ) {
           ProviderAuto(provider.providerId, provider.slug, provider.displayName)
@@ -703,6 +715,9 @@ sealed interface ChatModelSelection {
           val modelId = rest.substring(sep + 1)
           val provider = providers.firstOrNull { it.providerId == id }
           if (provider != null) {
+            if (provider.protocol == LlmProviderType.CLI_BACKED && !provider.isCliReady) {
+              return GlobalAuto
+            }
             return SpecificModel(provider.providerId, provider.displayName, modelId)
           }
         }

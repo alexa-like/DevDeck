@@ -12,6 +12,10 @@ import com.shellpilot.app.data.auth.VercelOAuthPkce
 import com.shellpilot.app.data.backend.BackendCapabilities
 import com.shellpilot.app.data.backend.ManagedAiProxyClient
 import com.shellpilot.app.data.backend.ShellPilotBackendClient
+import com.shellpilot.app.data.cli.CliProcessExecutor
+import com.shellpilot.app.data.cli.CliProviderRegistry
+import com.shellpilot.app.data.cli.ProotCliProcessExecutor
+import com.shellpilot.app.data.cli.UnavailableCliProcessExecutor
 import com.shellpilot.app.data.connector.ConnectorRepository
 import com.shellpilot.app.data.git.ExternalConnectorClient
 import com.shellpilot.app.data.git.VercelDeploymentOutcome
@@ -148,6 +152,7 @@ class MainViewModel(
       healthTracker = healthTracker,
       backendUrlProvider = { BuildConfig.SHELLPILOT_BACKEND_URL.trim().trimEnd('/') },
     ),
+  private val cliProviderRegistry: CliProviderRegistry? = null,
   private val enableStartupAutoProbe: Boolean = false,
 ) : AndroidViewModel(application) {
 
@@ -284,6 +289,16 @@ class MainViewModel(
             ),
         connectorRepository = connectorRepository,
       )
+    val cliExecutor: CliProcessExecutor =
+      (sandboxTransport as? SandboxTerminalClient)?.prootProcessRunnerOrNull()?.let { runner ->
+        ProotCliProcessExecutor(runner)
+      } ?: UnavailableCliProcessExecutor("Ubuntu PRoot runtime is unavailable.")
+    val cliProviderRegistry =
+      CliProviderRegistry(
+        executor = cliExecutor,
+        keyVault = keyVault,
+        onPersistConfigs = { json -> userPreferencesRepository.setCliProviderConfigsJson(json) },
+      )
     val llmClient: AgentLlmClient =
       LiveAgentLlmClient(
         keyVault = keyVault,
@@ -293,6 +308,7 @@ class MainViewModel(
         sandboxTransport = sandboxTransport,
         connectorRepository = connectorRepository,
         managedAiProxyClient = managedAiProxyClient,
+        cliProviderRegistry = cliProviderRegistry,
       )
     val keylessWebSearchClient = KeylessWebSearchClient()
     val workspaceRepository = PersistentWorkspaceRepository(workspaceDao, fileRepository)
@@ -365,6 +381,7 @@ class MainViewModel(
     healthTracker = deps.healthTracker,
     backendClient = deps.backendClient,
     managedAiProxyClient = deps.managedAiProxyClient,
+    cliProviderRegistry = deps.cliProviderRegistry,
     enableStartupAutoProbe = true,
   ) {
     deps.backendUrlRef.set { effectiveBackendUrl() }
@@ -634,11 +651,17 @@ class MainViewModel(
             syncSharedBackendInternal(configuredBackend, silent = true)
           }
         }
+        if (prefs.cliProviderConfigsJson.isNotBlank()) {
+          cliProviderRegistry?.loadSerializedConfigs(prefs.cliProviderConfigsJson)
+        }
         refreshSandboxUsageInternal(fetchRemote = false)
       } finally {
         startupReady.complete(Unit)
         if (enableStartupAutoProbe) {
           triggerAutoModelProbeSweep(notify = false)
+          if (cliProviderRegistry != null) {
+            viewModelScope.launch { refreshCliProvidersInternal() }
+          }
         }
       }
     }
@@ -933,6 +956,15 @@ class MainViewModel(
         }
       }
       .launchIn(viewModelScope)
+
+    cliProviderRegistry?.let { registry ->
+      registry.runtimeStates
+        .onEach { states -> _uiState.update { it.copy(cliProviderStates = states) } }
+        .launchIn(viewModelScope)
+      registry.authSession
+        .onEach { session -> _uiState.update { it.copy(cliAuthSession = session) } }
+        .launchIn(viewModelScope)
+    }
   }
 
   fun onEvent(event: MainUiEvent) {
@@ -1074,6 +1106,7 @@ class MainViewModel(
       }
 
       is MainUiEvent.AbortAgent -> {
+        cliProviderRegistry?.cancelActiveExecutions()
         orchestrator.abort()
         _uiState.update { it.copy(selectedToolForApproval = null) }
       }
@@ -2869,6 +2902,9 @@ class MainViewModel(
         if (event.section == SettingsSection.SANDBOX || event.section == null) {
           viewModelScope.launch { refreshSandboxUsageInternal(fetchRemote = false) }
         }
+        if (event.section == SettingsSection.CLI_PROVIDERS) {
+          viewModelScope.launch { refreshCliProvidersInternal() }
+        }
       }
 
       is MainUiEvent.CloseSettings -> {
@@ -2895,6 +2931,9 @@ class MainViewModel(
         }
         if (event.section == SettingsSection.SANDBOX) {
           viewModelScope.launch { refreshSandboxUsageInternal(fetchRemote = false) }
+        }
+        if (event.section == SettingsSection.CLI_PROVIDERS) {
+          viewModelScope.launch { refreshCliProvidersInternal() }
         }
       }
 
@@ -3422,6 +3461,9 @@ class MainViewModel(
       is MainUiEvent.RefreshProotEnvironment -> {
         val snapshot = sandboxTransport.refreshProotEnvironment()
         _uiState.update { it.copy(prootEnvironment = snapshot) }
+        if (cliProviderRegistry != null) {
+          viewModelScope.launch { refreshCliProvidersInternal() }
+        }
       }
 
       is MainUiEvent.CheckProotPackageUpdates -> {
@@ -3510,6 +3552,9 @@ class MainViewModel(
                         ProotPackageUpdateState(checkedAtMs = System.currentTimeMillis()),
                     )
                   }
+                  if (cliProviderRegistry != null) {
+                    refreshCliProvidersInternal()
+                  }
                 },
                 onFailure = { error ->
                   _uiState.update {
@@ -3534,6 +3579,9 @@ class MainViewModel(
           sandboxTransport.setupProotEnvironment(forceReinstall = event.forceReinstall)
           val snapshot = sandboxTransport.refreshProotEnvironment()
           _uiState.update { it.copy(prootEnvironment = snapshot) }
+          if (cliProviderRegistry != null) {
+            refreshCliProvidersInternal()
+          }
         }
       }
 
@@ -4497,6 +4545,132 @@ class MainViewModel(
       is MainUiEvent.SetJarvisVoiceError -> {
         _uiState.update { it.copy(jarvisVoiceError = event.message) }
       }
+
+      is MainUiEvent.RefreshCliProviders -> {
+        viewModelScope.launch { refreshCliProvidersInternal() }
+      }
+
+      is MainUiEvent.RefreshCliProvider -> {
+        val registry = cliProviderRegistry ?: return
+        viewModelScope.launch {
+          registry.refreshProvider(event.cliId)
+        }
+      }
+
+      is MainUiEvent.RefreshCliProviderModels -> {
+        val registry = cliProviderRegistry ?: return
+        viewModelScope.launch {
+          registry.refreshModels(event.cliId)
+            .onSuccess { models ->
+              val msg = "Refreshed ${models.size} model(s) from ${event.cliId}."
+              _uiState.update {
+                it.copy(activeNotification = nextNotification(msg, NotificationTone.SUCCESS))
+              }
+            }
+            .onFailure { err ->
+              val msg = err.message ?: "Failed to refresh models."
+              _uiState.update {
+                it.copy(activeNotification = nextNotification(msg, NotificationTone.ERROR))
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.StartCliSignIn -> {
+        val registry = cliProviderRegistry ?: return
+        viewModelScope.launch {
+          registry.startInteractiveLogin(event.cliId)
+            .onFailure { err ->
+              val msg = err.message ?: "Could not start CLI sign-in."
+              _uiState.update {
+                it.copy(activeNotification = nextNotification(msg, NotificationTone.ERROR))
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.SendCliSignInInput -> {
+        cliProviderRegistry?.sendLoginInput(event.text)
+      }
+
+      is MainUiEvent.CancelCliSignIn -> {
+        cliProviderRegistry?.cancelLogin()
+      }
+
+      is MainUiEvent.DismissCliAuthSession -> {
+        cliProviderRegistry?.dismissAuthSessionModal()
+      }
+
+      is MainUiEvent.SignOutCliProvider -> {
+        val registry = cliProviderRegistry ?: return
+        viewModelScope.launch {
+          registry.logout(event.cliId)
+            .onSuccess {
+              val msg = "Signed out of ${event.cliId}."
+              _uiState.update {
+                it.copy(activeNotification = nextNotification(msg, NotificationTone.INFO))
+              }
+            }
+            .onFailure { err ->
+              val msg = err.message ?: "Sign-out failed."
+              _uiState.update {
+                it.copy(activeNotification = nextNotification(msg, NotificationTone.ERROR))
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.TestCliProviderPrompt -> {
+        val registry = cliProviderRegistry ?: return
+        val activeProj = _uiState.value.activeProject
+        viewModelScope.launch {
+          registry.testPrompt(
+            cliId = event.cliId,
+            workingDir = activeProj.remotePath.ifBlank { "/root" },
+          )
+            .onSuccess { summary ->
+              _uiState.update {
+                it.copy(activeNotification = nextNotification(summary, NotificationTone.SUCCESS))
+              }
+            }
+            .onFailure { err ->
+              val msg = err.message ?: "CLI prompt test failed."
+              _uiState.update {
+                it.copy(activeNotification = nextNotification(msg, NotificationTone.ERROR))
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.SaveCliProviderConfig -> {
+        val registry = cliProviderRegistry ?: return
+        viewModelScope.launch {
+          registry.updateConfig(event.config)
+            .onSuccess { saved ->
+              val msg = "Saved ${saved.cliId} CLI configuration."
+              _uiState.update {
+                it.copy(activeNotification = nextNotification(msg, NotificationTone.SUCCESS))
+              }
+            }
+            .onFailure { err ->
+              val msg = err.message ?: "Invalid CLI configuration."
+              _uiState.update {
+                it.copy(activeNotification = nextNotification(msg, NotificationTone.ERROR))
+              }
+            }
+        }
+      }
+    }
+  }
+
+  private suspend fun refreshCliProvidersInternal() {
+    val registry = cliProviderRegistry ?: return
+    if (_uiState.value.isRefreshingCliProviders) return
+    _uiState.update { it.copy(isRefreshingCliProviders = true) }
+    try {
+      registry.refreshAll()
+    } finally {
+      _uiState.update { it.copy(isRefreshingCliProviders = false) }
     }
   }
 
@@ -5317,6 +5491,7 @@ class MainViewModel(
         JarvisRuntimeBridge.syncServiceState(getApplication(), _uiState.value.jarvisConfig)
       }
     }
+    cliProviderRegistry?.cancelActiveExecutions()
     managedAiProxyClient.close()
     (marketStreamSource as? MarketStreamEngine)?.close()
     (sandboxTransport as? SandboxTerminalClient)?.close()

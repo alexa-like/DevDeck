@@ -12,6 +12,9 @@ import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.ChatBubbleStyle
 import com.shellpilot.app.domain.model.ChatModelSelection
+import com.shellpilot.app.domain.model.CliAuthSessionState
+import com.shellpilot.app.domain.model.CliProviderConfig
+import com.shellpilot.app.domain.model.CliProviderRuntimeState
 import com.shellpilot.app.domain.model.ConnectorApprovalScope
 import com.shellpilot.app.domain.model.ConnectorItem
 import com.shellpilot.app.domain.model.ConnectorToolSchema
@@ -200,6 +203,9 @@ data class MainUiState(
   val backendHealthPing: com.shellpilot.app.data.backend.BackendHealthPingResult? = null,
   val providerUsageSnapshots: Map<String, ProviderUsageSnapshot> = emptyMap(),
   val pendingVercelOAuthUrl: String? = null,
+  val cliProviderStates: Map<String, CliProviderRuntimeState> = emptyMap(),
+  val cliAuthSession: CliAuthSessionState? = null,
+  val isRefreshingCliProviders: Boolean = false,
 ) {
   val isAgentRunning: Boolean
     get() =
@@ -225,11 +231,15 @@ data class MainUiState(
         is ChatModelSelection.GlobalAuto -> true
         is ChatModelSelection.ProviderAuto ->
           providerConfigs.firstOrNull { it.providerId == sel.providerId }
-            ?.let { !it.requiresApiKey || it.isKeyConfigured } == true
-        is ChatModelSelection.SpecificModel ->
-          providerConfigs.firstOrNull { it.providerId == sel.providerId }
-            ?.let { !it.requiresApiKey || it.isKeyConfigured } == true ||
+            ?.isReadyForSelection == true
+        is ChatModelSelection.SpecificModel -> {
+          val matched = providerConfigs.firstOrNull { it.providerId == sel.providerId }
+          if (matched != null) {
+            matched.isReadyForSelection
+          } else {
             keySlots.firstOrNull { it.alias == llmConfig.activeProvider.slotAlias }?.isConfigured == true
+          }
+        }
       }
 
   val hasBoundSandboxToken: Boolean
@@ -554,4 +564,14 @@ sealed interface MainUiEvent {
   data class ReplayJarvisMessageAudio(val messageId: String) : MainUiEvent
   data class ResolveJarvisApproval(val messageId: String, val approve: Boolean) : MainUiEvent
   data class SetJarvisVoiceError(val message: String?) : MainUiEvent
+  data object RefreshCliProviders : MainUiEvent
+  data class RefreshCliProvider(val cliId: String) : MainUiEvent
+  data class RefreshCliProviderModels(val cliId: String) : MainUiEvent
+  data class StartCliSignIn(val cliId: String) : MainUiEvent
+  data class SendCliSignInInput(val text: String) : MainUiEvent
+  data object CancelCliSignIn : MainUiEvent
+  data object DismissCliAuthSession : MainUiEvent
+  data class SignOutCliProvider(val cliId: String) : MainUiEvent
+  data class TestCliProviderPrompt(val cliId: String) : MainUiEvent
+  data class SaveCliProviderConfig(val config: CliProviderConfig) : MainUiEvent
 }

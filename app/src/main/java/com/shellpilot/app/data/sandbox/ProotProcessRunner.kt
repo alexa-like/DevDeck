@@ -69,6 +69,8 @@ class ProotProcessRunner(
     projectId: String? = null,
     cols: Int = 80,
     rows: Int = 28,
+    commandArgs: List<String>? = null,
+    extraEnv: Map<String, String> = emptyMap(),
     onOutputChunk: (String) -> Unit,
     onExit: (Int) -> Unit,
   ): Result<ProotInteractiveSession> =
@@ -77,6 +79,8 @@ class ProotProcessRunner(
       projectId = projectId,
       cols = cols,
       rows = rows,
+      commandArgs = commandArgs,
+      extraEnv = extraEnv,
       onOutputChunk = onOutputChunk,
       onExit = onExit,
     )
@@ -86,6 +90,7 @@ class ProotProcessRunner(
     workingDir: String,
     projectId: String? = null,
     extraEnv: Map<String, String> = emptyMap(),
+    stdinText: String? = null,
     onOutputLine: (isStderr: Boolean, line: String) -> Unit,
     onExit: (Int) -> Unit,
   ): Result<ProotBackgroundProcess> =
@@ -94,6 +99,7 @@ class ProotProcessRunner(
       workingDir = workingDir,
       projectId = projectId,
       extraEnv = extraEnv,
+      stdinText = stdinText,
       onOutputLine = onOutputLine,
       onExit = onExit,
     )

@@ -133,7 +133,7 @@ fun LlmProvidersAndUsagePane(
   val quickSwitchEntries =
     remember(providerConfigs, routingPreference) {
       providerConfigs
-        .filter { !it.requiresApiKey || it.isKeyConfigured || it.apiKeys.isNotEmpty() }
+        .filter { it.isReadyForSelection }
         .flatMap { provider ->
           val candidateIds =
             provider.enabledModelIds
@@ -740,7 +740,10 @@ fun LlmProvidersAndUsagePane(
       }
     }
 
-    items(providerConfigs, key = { it.providerId }) { provider ->
+    items(
+      providerConfigs.filter { it.protocol != LlmProviderType.CLI_BACKED },
+      key = { it.providerId },
+    ) { provider ->
       val currentInput = inputValues[provider.providerId] ?: ""
       val isConfigured = !provider.requiresApiKey || provider.isKeyConfigured || provider.apiKeys.isNotEmpty()
       val primaryAlias = provider.keystoreAlias

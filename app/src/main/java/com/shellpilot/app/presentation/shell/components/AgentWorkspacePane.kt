@@ -134,6 +134,7 @@ import com.shellpilot.app.domain.model.ExecutionPlanStepStatus
 import com.shellpilot.app.domain.model.LivePreviewState
 import com.shellpilot.app.domain.model.LivePreviewStatus
 import com.shellpilot.app.domain.model.LlmConfig
+import com.shellpilot.app.domain.model.LlmProviderType
 import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.QuickSetupConnectorPrompt
 import com.shellpilot.app.domain.model.RiskLevel
@@ -1213,7 +1214,7 @@ private fun ChatInputModelSelector(
     remember(providerConfigs, routingPreference) {
       providerConfigs
         .filter {
-          (!it.requiresApiKey || it.isKeyConfigured) &&
+          it.isReadyForSelection &&
             it.enabledModelIds.isNotEmpty()
         }
         .filter { provider ->
@@ -1526,7 +1527,12 @@ private fun ChatInputModelSelector(
           groupedProviders.forEach { provider ->
             HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
             Text(
-              text = provider.displayName.uppercase(),
+              text =
+                if (provider.protocol == LlmProviderType.CLI_BACKED) {
+                  "${provider.displayName.uppercase()} · CLI TEXT-ONLY"
+                } else {
+                  provider.displayName.uppercase()
+                },
               style = ShellCodeTextStyles.toolBadge,
               color = ShellTheme.colors.secondaryText,
               modifier =

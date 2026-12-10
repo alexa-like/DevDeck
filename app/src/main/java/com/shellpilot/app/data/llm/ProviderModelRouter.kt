@@ -238,39 +238,82 @@ internal object ProviderModelRouter {
           val provider =
             providers.firstOrNull { it.providerId == effectiveSelection.providerId }
               ?: synthesizeLegacyProvider(legacyConfig)
-          val keys = resolveCandidateKeys(provider, keyVault)
-          if (keys.isEmpty()) {
-            emptyList()
+          if (provider.protocol == LlmProviderType.CLI_BACKED) {
+            if (!provider.isCliReady) {
+              emptyList()
+            } else {
+              val modelId = effectiveSelection.modelId.ifBlank { provider.defaultModel }
+              listOf(
+                RoutedCandidate(
+                  provider = provider,
+                  modelId = modelId,
+                  apiKey = "",
+                  baseUrl = provider.baseUrl,
+                  keyAlias = provider.keystoreAlias,
+                )
+              )
+            }
           } else {
-            val isLegacyDirectProvider =
-              !provider.isCustom &&
-                provider.requiresApiKey &&
-                provider.providerId == legacyProviderId(legacyConfig.activeProvider)
-            val effectiveBaseUrl =
-              resolveCandidateBaseUrl(
-                providerBaseUrl =
-                  if (isLegacyDirectProvider && legacyConfig.customBaseUrl.isNotBlank()) {
-                    legacyConfig.customBaseUrl
-                  } else {
-                    provider.baseUrl
-                  },
-                baseUrlOverride = baseUrlOverride,
-              )
-            val modelId = effectiveSelection.modelId.ifBlank { provider.defaultModel }
-            keys.map { (alias, secret) ->
-              RoutedCandidate(
-                provider = provider,
-                modelId = modelId,
-                apiKey = secret,
-                baseUrl = effectiveBaseUrl,
-                keyAlias = alias,
-              )
+            val keys = resolveCandidateKeys(provider, keyVault)
+            if (keys.isEmpty()) {
+              emptyList()
+            } else {
+              val isLegacyDirectProvider =
+                !provider.isCustom &&
+                  provider.requiresApiKey &&
+                  provider.providerId == legacyProviderId(legacyConfig.activeProvider)
+              val effectiveBaseUrl =
+                resolveCandidateBaseUrl(
+                  providerBaseUrl =
+                    if (isLegacyDirectProvider && legacyConfig.customBaseUrl.isNotBlank()) {
+                      legacyConfig.customBaseUrl
+                    } else {
+                      provider.baseUrl
+                    },
+                  baseUrlOverride = baseUrlOverride,
+                )
+              val modelId = effectiveSelection.modelId.ifBlank { provider.defaultModel }
+              keys.map { (alias, secret) ->
+                RoutedCandidate(
+                  provider = provider,
+                  modelId = modelId,
+                  apiKey = secret,
+                  baseUrl = effectiveBaseUrl,
+                  keyAlias = alias,
+                )
+              }
             }
           }
         }
 
         is ChatModelSelection.ProviderAuto -> {
           val provider = providers.firstOrNull { it.providerId == effectiveSelection.providerId } ?: return emptyList()
+          if (provider.protocol == LlmProviderType.CLI_BACKED) {
+            if (!provider.isCliReady) return emptyList()
+            val cliTask = task.copy(requiresTools = false, requiresVision = false)
+            val rankedModels =
+              rankModelsForProvider(provider, cliTask, routingPreference, healthTracker)
+                .ifEmpty {
+                  val fallbackPool =
+                    (provider.enabledModelIds + listOf(provider.defaultModel))
+                      .filter { it.isNotBlank() }
+                      .distinct()
+                  if (routingPreference == RoutingPreference.ALWAYS_FREE) {
+                    fallbackPool.filter { provider.isAlwaysFreeModel(it) }
+                  } else {
+                    fallbackPool
+                  }
+                }
+            return rankedModels.map { modelId ->
+              RoutedCandidate(
+                provider = provider,
+                modelId = modelId,
+                apiKey = "",
+                baseUrl = provider.baseUrl,
+                keyAlias = provider.keystoreAlias,
+              )
+            }
+          }
           if (disallowNonToolModels && provider.providerId == "ai-horde") return emptyList()
           val keys = resolveCandidateKeys(provider, keyVault)
           if (keys.isEmpty()) return emptyList()
@@ -308,7 +351,7 @@ internal object ProviderModelRouter {
 
         is ChatModelSelection.GlobalAuto -> {
           val byokQueues = mutableListOf<List<RoutedCandidate>>()
-          for (provider in providers.filter { it.requiresApiKey }) {
+          for (provider in providers.filter { it.requiresApiKey && it.protocol != LlmProviderType.CLI_BACKED }) {
             val keys = resolveOrderedKeys(provider, keyVault)
             if (keys.isEmpty()) continue
             val baseUrl = resolveCandidateBaseUrl(provider.baseUrl, baseUrlOverride)
@@ -364,7 +407,11 @@ internal object ProviderModelRouter {
                 providers.firstOrNull { it.providerId == id }?.let(::add)
               }
               providers
-                .filter { !it.requiresApiKey && it.providerId !in orderedKeylessIds }
+                .filter {
+                  !it.requiresApiKey &&
+                    it.protocol != LlmProviderType.CLI_BACKED &&
+                    it.providerId !in orderedKeylessIds
+                }
                 .forEach(::add)
               if (!disallowNonToolModels) {
                 providers.firstOrNull { it.providerId == "ai-horde" }?.let(::add)
@@ -399,9 +446,48 @@ internal object ProviderModelRouter {
                 .takeIf { it.isNotEmpty() }
             }
 
+          // Explicit readiness gate: only authenticated, installed PRoot CLI providers can join GlobalAuto,
+          // and never when tools/vision are required (Phase 2A is text-only).
+          val readyCliQueues =
+            if (!disallowNonToolModels && !task.requiresVision) {
+              providers
+                .filter { it.protocol == LlmProviderType.CLI_BACKED && it.isCliReady }
+                .mapNotNull { provider ->
+                  val rankedModels =
+                    rankModelsForProvider(provider, task, routingPreference, healthTracker)
+                  val fallbackModels =
+                    if (rankedModels.isNotEmpty()) {
+                      emptyList()
+                    } else {
+                      (provider.enabledModelIds + listOf(provider.defaultModel))
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                        .filter {
+                          routingPreference != RoutingPreference.ALWAYS_FREE ||
+                            provider.isAlwaysFreeModel(it)
+                        }
+                    }
+                  val orderedModels = (rankedModels + fallbackModels).distinct()
+                  orderedModels
+                    .map { modelId ->
+                      RoutedCandidate(
+                        provider = provider,
+                        modelId = modelId,
+                        apiKey = "",
+                        baseUrl = provider.baseUrl,
+                        keyAlias = provider.keystoreAlias,
+                      )
+                    }
+                    .takeIf { it.isNotEmpty() }
+                }
+            } else {
+              emptyList()
+            }
+
           val interleavedByok = interleaveQueues(byokQueues)
           val interleavedKeyless = interleaveQueues(keylessQueues)
-          interleavedByok + interleavedKeyless
+          val interleavedCli = interleaveQueues(readyCliQueues)
+          interleavedByok + interleavedKeyless + interleavedCli
         }
       }
 
@@ -419,6 +505,9 @@ internal object ProviderModelRouter {
 
     val healthy =
       nonExcluded.filter { candidate ->
+        if (candidate.provider.protocol == LlmProviderType.CLI_BACKED && !candidate.provider.isCliReady) {
+          return@filter false
+        }
         healthTracker?.isAvailable(candidate) != false &&
           (!disallowNonToolModels ||
             (candidate.provider.providerId != "ai-horde" &&
@@ -431,11 +520,16 @@ internal object ProviderModelRouter {
         isEligible(candidate.provider, candidate.modelId, task, routingPreference)
       }
     val eligibleIds = healthyEligible.mapTo(HashSet()) { candidateIdentityKey(it) }
-    val healthyByokEligible = healthyEligible.filter { it.provider.requiresApiKey }
-    val healthyKeylessEligible = healthyEligible.filterNot { it.provider.requiresApiKey }
+    val healthyByokEligible =
+      healthyEligible.filter { it.provider.requiresApiKey && it.provider.protocol != LlmProviderType.CLI_BACKED }
+    val healthyKeylessEligible =
+      healthyEligible.filter { !it.provider.requiresApiKey && it.provider.protocol != LlmProviderType.CLI_BACKED }
+    val healthyCliEligible =
+      healthyEligible.filter { it.provider.protocol == LlmProviderType.CLI_BACKED }
     val healthyKeylessFallback =
       healthy.filter { candidate ->
         !candidate.provider.requiresApiKey &&
+          candidate.provider.protocol != LlmProviderType.CLI_BACKED &&
           candidateIdentityKey(candidate) !in eligibleIds &&
           (!disallowNonToolModels ||
             (candidate.provider.providerId != "ai-horde" &&
@@ -468,22 +562,32 @@ internal object ProviderModelRouter {
         sortedKeylessRaw.filterNot { it.provider.providerId == "ai-horde" } +
           sortedKeylessRaw.filter { it.provider.providerId == "ai-horde" }
       }
+    val sortedCli =
+      healthyCliEligible
+        .withIndex()
+        .sortedWith(
+          compareBy<IndexedValue<RoutedCandidate>> {
+            candidatePriority(it.value, task, routingPreference, healthTracker)
+          }.thenBy { it.index }
+        )
+        .map { it.value }
 
     val merged =
       when {
         effectiveSelection is ChatModelSelection.GlobalAuto &&
           routingPreference == RoutingPreference.ALWAYS_FREE ->
-          (sortedByok + sortedKeyless + healthyKeylessFallback).distinctBy(::candidateIdentityKey)
+          (sortedByok + sortedKeyless + sortedCli + healthyKeylessFallback).distinctBy(::candidateIdentityKey)
         effectiveSelection is ChatModelSelection.GlobalAuto &&
           routingPreference == RoutingPreference.LOW_COST -> {
           val freeByok =
             sortedByok.filter { it.provider.isAlwaysFreeModel(it.modelId) }
           val otherByok =
             sortedByok.filterNot { it.provider.isAlwaysFreeModel(it.modelId) }
-          (freeByok + sortedKeyless + otherByok + healthyKeylessFallback).distinctBy(::candidateIdentityKey)
+          (freeByok + sortedKeyless + sortedCli + otherByok + healthyKeylessFallback)
+            .distinctBy(::candidateIdentityKey)
         }
         else ->
-          (sortedByok + sortedKeyless + healthyKeylessFallback).distinctBy(::candidateIdentityKey)
+          (sortedByok + sortedKeyless + sortedCli + healthyKeylessFallback).distinctBy(::candidateIdentityKey)
       }
 
     val diversified =
@@ -685,6 +789,7 @@ internal object ProviderModelRouter {
   }
 
   internal fun supportsToolCalling(provider: SavedProviderConfig, modelId: String): Boolean {
+    if (provider.protocol == LlmProviderType.CLI_BACKED) return false
     modelInfo(provider, modelId)?.supportsToolCalling?.let { return it }
     val lower = modelId.lowercase(Locale.US)
     if (listOf("embedding", "embed-", "whisper", "moderation", "rerank", "tts", "image-").any(lower::contains)) {
@@ -697,6 +802,7 @@ internal object ProviderModelRouter {
   }
 
   internal fun supportsVision(provider: SavedProviderConfig, modelId: String): Boolean {
+    if (provider.protocol == LlmProviderType.CLI_BACKED) return false
     modelInfo(provider, modelId)?.supportsVision?.let { return it }
     val lower = modelId.lowercase(Locale.US)
     if (provider.providerId == "pollinations" && lower in setOf("openai", "openai-large", "openai-fast", "gemini-fast", "claude-hybridspace")) {
@@ -780,7 +886,7 @@ internal object ProviderModelRouter {
           clean.endsWith("/v1") -> "$clean/models"
           else -> "$clean/v1/models"
         }
-      LlmProviderType.OPENAI_COMPATIBLE -> {
+      LlmProviderType.OPENAI_COMPATIBLE, LlmProviderType.CLI_BACKED -> {
         val base = clean.removeSuffix("/chat/completions").trimEnd('/')
         if (base.endsWith("/models")) base else "$base/models"
       }
@@ -837,7 +943,7 @@ internal object ProviderModelRouter {
       when (protocol) {
         LlmProviderType.GEMINI -> parseGeminiModels(trimmed, providerId.ifBlank { "google" })
         LlmProviderType.ANTHROPIC -> parseAnthropicModels(trimmed, providerId.ifBlank { "anthropic" })
-        LlmProviderType.OPENAI_COMPATIBLE -> parseOpenAiModels(trimmed, providerId)
+        LlmProviderType.OPENAI_COMPATIBLE, LlmProviderType.CLI_BACKED -> parseOpenAiModels(trimmed, providerId)
       }
     return parsed.distinctBy { it.id }
   }
@@ -993,6 +1099,7 @@ internal object ProviderModelRouter {
       LlmProviderType.GEMINI -> "google"
       LlmProviderType.ANTHROPIC -> "anthropic"
       LlmProviderType.OPENAI_COMPATIBLE -> "openai"
+      LlmProviderType.CLI_BACKED -> "cli-opencode"
     }
 
   private fun synthesizeLegacyProvider(config: LlmConfig): SavedProviderConfig =

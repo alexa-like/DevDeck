@@ -62,6 +62,8 @@ class SecureKeyVault(
     preferencesOverride ?: createEncryptedPrefs(appContext)
   @Volatile
   private var remoteCatalogOverrides: Map<String, ProviderCatalogEntry> = emptyMap()
+  @Volatile
+  private var cliBackedProviders: List<SavedProviderConfig> = emptyList()
 
   override val clientInstanceId: String by lazy {
     synchronized(this) {
@@ -565,11 +567,12 @@ class SecureKeyVault(
           val catalogEntry =
             remoteCatalogOverrides[providerId]
               ?: PRECONFIGURED_PROVIDERS.firstOrNull { it.id == providerId }
+          val cliEntry = cliBackedProviders.firstOrNull { it.providerId == providerId }
           val baseList =
             if (existing.fetchedModels.isNotEmpty()) {
               existing.fetchedModels
             } else {
-              catalogEntry?.defaultModels.orEmpty()
+              catalogEntry?.defaultModels ?: cliEntry?.fetchedModels.orEmpty()
             }
           var matched = false
           val resolvedTestedAt =
@@ -852,6 +855,31 @@ class SecureKeyVault(
     }
   }
 
+  override suspend fun syncCliBackedProviders(configs: List<SavedProviderConfig>) {
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        cliBackedProviders = configs
+        refreshStateLocked()
+        val currentSel = _chatModelSelection.value
+        val selectedProviderId =
+          when (currentSel) {
+            is ChatModelSelection.ProviderAuto -> currentSel.providerId
+            is ChatModelSelection.SpecificModel -> currentSel.providerId
+            is ChatModelSelection.GlobalAuto -> null
+          }
+        if (selectedProviderId != null) {
+          val affected = _providerConfigs.value.firstOrNull { it.providerId == selectedProviderId }
+          if (affected != null &&
+            affected.protocol == LlmProviderType.CLI_BACKED &&
+            !affected.isCliReady
+          ) {
+            persistChatSelectionLocked(ChatModelSelection.GlobalAuto)
+          }
+        }
+      }
+    }
+  }
+
   override fun setVaultUnlocked(unlocked: Boolean) {
     _isVaultUnlocked.value = unlocked
     _slots.value = buildSlotSnapshots()
@@ -1005,7 +1033,33 @@ class SecureKeyVault(
         )
       }
 
-    return defaults + remoteDiscoveredKeyless + customs
+    val cliMerged =
+      cliBackedProviders.map { cliConfig ->
+        val meta = metadataMap[cliConfig.providerId]
+        val probedById = meta?.fetchedModels?.associateBy { it.id }.orEmpty()
+        val mergedModels =
+          cliConfig.fetchedModels.map { incoming ->
+            val prev = probedById[incoming.id]
+            if (prev != null) {
+              incoming.copy(
+                testStatus = prev.testStatus,
+                testMessage = prev.testMessage,
+                lastLatencyMs = prev.lastLatencyMs,
+                lastTestedAtMs = prev.lastTestedAtMs,
+              )
+            } else {
+              incoming
+            }
+          }
+        val effectiveEnabled =
+          meta?.enabledModelIds?.takeIf { it.isNotEmpty() } ?: cliConfig.enabledModelIds
+        cliConfig.copy(
+          fetchedModels = mergedModels,
+          enabledModelIds = effectiveEnabled,
+        )
+      }
+
+    return defaults + remoteDiscoveredKeyless + cliMerged + customs
   }
 
   private fun buildCatalogProviderConfigLocked(
@@ -1603,6 +1657,7 @@ class SecureKeyVault(
       LlmProviderType.GEMINI -> "google"
       LlmProviderType.ANTHROPIC -> "anthropic"
       LlmProviderType.OPENAI_COMPATIBLE -> "openai"
+      LlmProviderType.CLI_BACKED -> "cli-opencode"
     }
 
   private data class CustomProviderDef(

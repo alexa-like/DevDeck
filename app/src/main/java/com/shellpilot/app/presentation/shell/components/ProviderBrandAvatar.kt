@@ -70,6 +70,8 @@ fun ProviderBrandAvatar(
         "pollinations" -> Canvas(modifier = Modifier.fillMaxSize()) { drawPollinationsMark(style.glyphColor) }
         "kilo-gateway-free" -> Canvas(modifier = Modifier.fillMaxSize()) { drawKiloMark(style.glyphColor) }
         "ai-horde" -> Canvas(modifier = Modifier.fillMaxSize()) { drawAiHordeMark(style.glyphColor) }
+        "cli-opencode" -> Canvas(modifier = Modifier.fillMaxSize()) { drawCliTerminalMark(style.glyphColor) }
+        "cli-kilo" -> Canvas(modifier = Modifier.fillMaxSize()) { drawKiloMark(style.glyphColor) }
         else -> {
           val initials =
             displayName
@@ -179,6 +181,18 @@ private fun resolveBrandStyle(providerId: String): BrandVisualStyle =
         containerColor = Color(0xFF7C2D12),
         borderColor = Color(0xFFFB923C),
         glyphColor = Color(0xFFFFEDD5),
+      )
+    "cli-opencode" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF0F172A),
+        borderColor = Color(0xFF38BDF8),
+        glyphColor = Color(0xFF7DD3FC),
+      )
+    "cli-kilo" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF2E1065),
+        borderColor = Color(0xFFA855F7),
+        glyphColor = Color(0xFFF3E8FF),
       )
     else ->
       BrandVisualStyle(
@@ -423,4 +437,13 @@ private fun DrawScope.drawAiHordeMark(color: Color) {
   listOf(p1, p2, p3, p4, p5).forEach { pt ->
     drawCircle(color = color, radius = r, center = pt)
   }
+}
+
+private fun DrawScope.drawCliTerminalMark(color: Color) {
+  val w = size.width
+  val h = size.height
+  val stroke = size.minDimension * 0.14f
+  drawLine(color, Offset(w * 0.18f, h * 0.24f), Offset(w * 0.46f, h * 0.50f), stroke, StrokeCap.Round)
+  drawLine(color, Offset(w * 0.46f, h * 0.50f), Offset(w * 0.18f, h * 0.76f), stroke, StrokeCap.Round)
+  drawLine(color, Offset(w * 0.52f, h * 0.76f), Offset(w * 0.84f, h * 0.76f), stroke, StrokeCap.Round)
 }

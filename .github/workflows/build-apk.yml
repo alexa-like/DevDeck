@@ -92,6 +92,9 @@ jobs:
           --tests "com.shellpilot.app.GitHubOAuthDeviceFlowTest"
           --tests "com.shellpilot.app.ProviderRoutingAndModelsTest"
           --tests "com.shellpilot.app.VercelAndBackendIntegrationTest"
+          --tests "com.shellpilot.app.OpenCodeAndKiloAdapterTest"
+          --tests "com.shellpilot.app.CliProviderRegistryAndGatingTest"
+          --tests "com.shellpilot.app.CliProvidersUiTest"
 
       - name: Determine Android build code
         id: build_identity
@@ -212,6 +215,9 @@ jobs:
           --tests "com.shellpilot.app.GitHubOAuthDeviceFlowTest"
           --tests "com.shellpilot.app.ProviderRoutingAndModelsTest"
           --tests "com.shellpilot.app.VercelAndBackendIntegrationTest"
+          --tests "com.shellpilot.app.OpenCodeAndKiloAdapterTest"
+          --tests "com.shellpilot.app.CliProviderRegistryAndGatingTest"
+          --tests "com.shellpilot.app.CliProvidersUiTest"
 
       - name: Check direct GitHub OAuth client ID
         env:

@@ -110,12 +110,14 @@ fun ProviderConfigSection(
   onRequestBiometricUnlock: (() -> Unit) -> Unit = { it() },
   modifier: Modifier = Modifier,
 ) {
+  val httpProviders =
+    remember(providers) { providers.filter { it.protocol != LlmProviderType.CLI_BACKED } }
   val isCreatingCustom = selectedProviderId == CUSTOM_PROVIDER_SELECTION_ID
   val activeProvider =
     if (isCreatingCustom) null
     else {
-      providers.firstOrNull { it.providerId == selectedProviderId }
-        ?: providers.firstOrNull()
+      httpProviders.firstOrNull { it.providerId == selectedProviderId }
+        ?: httpProviders.firstOrNull()
     }
 
   Surface(
@@ -133,7 +135,7 @@ fun ProviderConfigSection(
     ) { detailVisible ->
       if (!detailVisible) {
         ProviderDirectoryView(
-          providers = providers,
+          providers = httpProviders,
           viewMode = viewMode,
           isKeyActionLocked = isKeyActionLocked,
           onRequestBiometricUnlock = onRequestBiometricUnlock,

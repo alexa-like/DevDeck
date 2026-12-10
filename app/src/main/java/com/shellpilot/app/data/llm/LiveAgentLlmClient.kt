@@ -2,6 +2,8 @@ package com.shellpilot.app.data.llm
 
 import com.shellpilot.app.data.backend.ExecutionEndpointTarget
 import com.shellpilot.app.data.backend.ManagedAiProxyClient
+import com.shellpilot.app.data.cli.CliInvocationException
+import com.shellpilot.app.data.cli.CliProviderRegistry
 import com.shellpilot.app.data.connector.ConnectorRepository
 import com.shellpilot.app.domain.diff.UnifiedDiffGenerator
 import com.shellpilot.app.domain.agent.AgentToolRegistry
@@ -84,6 +86,7 @@ class LiveAgentLlmClient(
   private val connectorRepository: ConnectorRepository? = null,
   private val onTelemetryEvent: ((providerId: String, modelId: String, ok: Boolean, httpStatus: Int?, latencyMs: Long) -> Unit)? = null,
   private val managedAiProxyClient: ManagedAiProxyClient? = null,
+  private val cliProviderRegistry: CliProviderRegistry? = null,
 ) : AgentLlmClient {
 
   private val callCounter = AtomicInteger(500)
@@ -121,11 +124,12 @@ class LiveAgentLlmClient(
       is ChatModelSelection.GlobalAuto -> true
       is ChatModelSelection.ProviderAuto ->
         providers.firstOrNull { it.providerId == selection.providerId }
-          ?.let { !it.requiresApiKey || it.isKeyConfigured } == true
+          ?.isReadyForSelection == true
       is ChatModelSelection.SpecificModel ->
         providers.firstOrNull { it.providerId == selection.providerId }
-          ?.let { !it.requiresApiKey || it.isKeyConfigured } == true ||
-          !keyVault.readSecret(legacyConfig.activeProvider.slotAlias).isNullOrBlank()
+          ?.isReadyForSelection == true ||
+          (legacyConfig.activeProvider != LlmProviderType.CLI_BACKED &&
+            !keyVault.readSecret(legacyConfig.activeProvider.slotAlias).isNullOrBlank())
     }
   }
 
@@ -229,6 +233,15 @@ class LiveAgentLlmClient(
   ): Result<List<ProviderModelInfo>> =
     withContext(ioDispatcher) {
       runCatching {
+        if (provider.protocol == LlmProviderType.CLI_BACKED) {
+          val registry =
+            cliProviderRegistry
+              ?: throw IllegalStateException("CLI provider registry is unavailable.")
+          val adapter =
+            registry.findAdapterByProviderId(provider.providerId)
+              ?: throw IllegalStateException("Unknown CLI provider ${provider.displayName}.")
+          return@runCatching registry.refreshModels(adapter.definition.cliId).getOrThrow()
+        }
         if (!provider.requiresApiKey) {
           managedAiProxyClient?.ensureSynced(force = false)
         }
@@ -328,6 +341,28 @@ class LiveAgentLlmClient(
       runCatching {
         val cleanModel = modelId.trim()
         require(cleanModel.isNotEmpty()) { "Model ID cannot be blank." }
+        if (provider.protocol == LlmProviderType.CLI_BACKED) {
+          val registry =
+            cliProviderRegistry
+              ?: throw IllegalStateException("CLI provider registry is unavailable.")
+          val adapter =
+            registry.findAdapterByProviderId(provider.providerId)
+              ?: throw IllegalStateException("Unknown CLI provider ${provider.displayName}.")
+          val startedAtNs = System.nanoTime()
+          val msg =
+            registry.testPrompt(
+              cliId = adapter.definition.cliId,
+              modelOverride = cleanModel,
+            ).getOrThrow()
+          val elapsedMs = ((System.nanoTime() - startedAtNs) / 1_000_000L).coerceAtLeast(1L)
+          return@runCatching ModelProbeResult(
+            providerId = provider.providerId,
+            modelId = cleanModel,
+            success = true,
+            latencyMs = elapsedMs,
+            message = msg,
+          )
+        }
         val keys = ProviderModelRouter.resolveCandidateKeys(provider, keyVault)
         if (keys.isEmpty()) {
           throw IllegalStateException("Save an API key for ${provider.displayName} first.")
@@ -558,11 +593,11 @@ class LiveAgentLlmClient(
               is ChatModelSelection.ProviderAuto ->
                 keyVault.observeProviderConfigs().value
                   .firstOrNull { it.providerId == initialSelection.providerId }
-                  ?.requiresApiKey == false
+                  ?.let { !it.requiresApiKey && it.protocol != LlmProviderType.CLI_BACKED } == true
               is ChatModelSelection.SpecificModel ->
                 keyVault.observeProviderConfigs().value
                   .firstOrNull { it.providerId == initialSelection.providerId }
-                  ?.requiresApiKey == false
+                  ?.let { !it.requiresApiKey && it.protocol != LlmProviderType.CLI_BACKED } == true
               is ChatModelSelection.GlobalAuto -> true
             }
         if (mayRouteKeyless) {
@@ -589,11 +624,11 @@ class LiveAgentLlmClient(
           when (selection) {
             is ChatModelSelection.ProviderAuto ->
               throw IllegalStateException(
-                "No eligible models or keys available for ${selection.providerName}."
+                "No eligible models or active auth available for ${selection.providerName}."
               )
             is ChatModelSelection.SpecificModel ->
               throw IllegalStateException(
-                "No BYOK key or available endpoint configured for ${selection.providerName}."
+                "No BYOK key, CLI sign-in, or available endpoint configured for ${selection.providerName}."
               )
             is ChatModelSelection.GlobalAuto ->
               throw IllegalStateException(
@@ -613,8 +648,12 @@ class LiveAgentLlmClient(
         for (candidate in candidates) {
           currentCoroutineContext().ensureActive()
           val targets =
-            managedAiProxyClient?.resolveExecutionTargets(candidate)
-              ?: listOf(ExecutionEndpointTarget(baseUrl = candidate.baseUrl, viaManagedProxy = false))
+            if (candidate.provider.protocol == LlmProviderType.CLI_BACKED) {
+              listOf(ExecutionEndpointTarget(baseUrl = candidate.baseUrl, viaManagedProxy = false))
+            } else {
+              managedAiProxyClient?.resolveExecutionTargets(candidate)
+                ?: listOf(ExecutionEndpointTarget(baseUrl = candidate.baseUrl, viaManagedProxy = false))
+            }
           var candidateSuccessRaw: RawLlmResult? = null
           var candidateFailureErr: Throwable? = null
 
@@ -632,6 +671,8 @@ class LiveAgentLlmClient(
                 val raw =
                   streamCandidateWithTtft(
                     candidate = candidate,
+                    project = project,
+                    effort = effort,
                     systemPrompt = systemPrompt,
                     turns = turns,
                     mode = mode,
@@ -690,6 +731,7 @@ class LiveAgentLlmClient(
                 latencyMs = elapsedMs,
               )
               if (managedAiProxyClient == null &&
+                candidate.provider.protocol != LlmProviderType.CLI_BACKED &&
                 !candidate.provider.requiresApiKey &&
                 candidate.apiKey.isBlank()
               ) {
@@ -715,6 +757,7 @@ class LiveAgentLlmClient(
                 ((System.nanoTime() - attemptStartNs) / 1_000_000L).coerceAtLeast(1L)
               healthTracker.recordFailure(candidate, err)
               if (managedAiProxyClient == null &&
+                candidate.provider.protocol != LlmProviderType.CLI_BACKED &&
                 !candidate.provider.requiresApiKey &&
                 candidate.apiKey.isBlank()
               ) {
@@ -779,6 +822,8 @@ class LiveAgentLlmClient(
 
   private suspend fun streamCandidateWithTtft(
     candidate: RoutedCandidate,
+    project: ProjectContext,
+    effort: AgentEffort,
     systemPrompt: String,
     turns: List<NormalizedTurn>,
     mode: AgentMode,
@@ -793,6 +838,7 @@ class LiveAgentLlmClient(
           val emit: (LlmStreamEvent) -> Unit = { event ->
             if (
               event is LlmStreamEvent.TextDelta ||
+                event is LlmStreamEvent.ReasoningDelta ||
                 event is LlmStreamEvent.ToolCallStarted ||
                 event is LlmStreamEvent.Finished
             ) {
@@ -807,6 +853,33 @@ class LiveAgentLlmClient(
           val relaxToolSchema = !candidate.provider.requiresApiKey
           val raw =
             when {
+              candidate.provider.protocol == LlmProviderType.CLI_BACKED -> {
+                val registry =
+                  cliProviderRegistry
+                    ?: throw CliInvocationException(
+                      kind = com.shellpilot.app.domain.model.CliErrorKind.MISSING_BINARY,
+                      message = "CLI provider registry is unavailable.",
+                    )
+                val cliPrompt = buildCliTextOnlyPrompt(systemPrompt, turns)
+                val workingDir =
+                  fileRepository.projectRootDir(project.id)?.absolutePath ?: project.remotePath
+                val cliTurn =
+                  registry.runStreamingTurnForProvider(
+                    providerId = candidate.provider.providerId,
+                    modelId = candidate.modelId,
+                    prompt = cliPrompt,
+                    workingDir = workingDir,
+                    projectId = project.id,
+                    effort = effort,
+                    thinkingEnabled = true,
+                    onEvent = emit,
+                  )
+                RawLlmResult(
+                  text = cliTurn.text,
+                  toolCalls = emptyList(),
+                  isComplete = cliTurn.isComplete,
+                )
+              }
               candidate.provider.providerId == AI_HORDE_PROVIDER_ID ->
                 callAiHorde(
                   baseUrl = baseUrlOverrideForTarget,
@@ -855,6 +928,15 @@ class LiveAgentLlmClient(
 
       val timeoutMs =
         when {
+          candidate.provider.protocol == LlmProviderType.CLI_BACKED -> {
+            val secs =
+              cliProviderRegistry
+                ?.findStateByProviderId(candidate.provider.providerId)
+                ?.config
+                ?.sanitizedTimeoutSeconds
+                ?: 120
+            secs * 1_000L + 2_000L
+          }
           candidate.provider.providerId == AI_HORDE_PROVIDER_ID -> AI_HORDE_TIMEOUT_MS
           !candidate.provider.requiresApiKey -> KEYLESS_PROVIDER_TIMEOUT_MS
           else -> firstTokenTimeoutMs
@@ -863,7 +945,12 @@ class LiveAgentLlmClient(
         withTimeout(timeoutMs) { firstMeaningfulEvent.await() }
       } catch (timeout: TimeoutCancellationException) {
         result.cancelAndJoin()
-        if (candidate.provider.requiresApiKey) {
+        if (candidate.provider.protocol == LlmProviderType.CLI_BACKED) {
+          throw ProviderTimeoutException(
+            "CLI provider ${candidate.provider.displayName} (${candidate.modelId}) timed out after ${timeoutMs / 1000L}s.",
+            timeout,
+          )
+        } else if (candidate.provider.requiresApiKey) {
           throw ProviderTransportException(
             "No first response event within ${firstTokenTimeoutMs}ms from ${candidate.provider.displayName} (${candidate.modelId}).",
             timeout,
@@ -877,6 +964,26 @@ class LiveAgentLlmClient(
       }
       result.await()
     }
+
+  private fun buildCliTextOnlyPrompt(
+    systemPrompt: String,
+    turns: List<NormalizedTurn>,
+  ): String = buildString {
+    appendLine("[SYSTEM CONTEXT]")
+    appendLine(systemPrompt)
+    appendLine()
+    appendLine(
+      "[CLI EXECUTION CONSTRAINT]\n" +
+        "You are running inside ShellPilot's text-only CLI provider adapter. Built-in CLI file/shell tools are disabled so edits never bypass ShellPilot's DiffApprovalSheet or PermissionGateManager. Answer directly with clear analysis and code blocks without attempting tool invocations."
+    )
+    appendLine()
+    appendLine("[CONVERSATION]")
+    turns.forEach { turn ->
+      val speaker = if (turn.isModel) "Assistant" else "User"
+      appendLine("$speaker: ${turn.text}")
+      appendLine()
+    }
+  }.trimEnd()
 
   private fun buildModelsListRequest(
     protocol: LlmProviderType,
@@ -910,6 +1017,8 @@ class LiveAgentLlmClient(
       LlmProviderType.OPENAI_COMPATIBLE ->
         if (cleanApiKey.isNotBlank()) builder.header("Authorization", "Bearer $cleanApiKey").build()
         else builder.build()
+      LlmProviderType.CLI_BACKED ->
+        throw UnsupportedOperationException("CLI-backed providers do not use HTTP /models requests.")
     }
   }
 
@@ -996,6 +1105,9 @@ class LiveAgentLlmClient(
         if (cleanApiKey.isNotBlank()) builder.header("Authorization", "Bearer $cleanApiKey")
         builder.build()
       }
+
+      LlmProviderType.CLI_BACKED ->
+        throw UnsupportedOperationException("CLI-backed providers do not use HTTP completion ping requests.")
     }
   }
 
@@ -1096,6 +1208,9 @@ class LiveAgentLlmClient(
           }
           textOut
         }
+
+        LlmProviderType.CLI_BACKED ->
+          throw UnsupportedOperationException("CLI-backed providers do not use HTTP JSON completion payloads.")
       }
 
     return extractedReply

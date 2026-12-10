@@ -38,6 +38,7 @@ data class UserPreferences(
   val floatingSwitcherYFraction: Float = 0.5f,
   val jarvisConfig: JarvisConfig = JarvisConfig(),
   val sharedBackendUrl: String = "",
+  val cliProviderConfigsJson: String = "",
 )
 
 /**
@@ -104,6 +105,7 @@ class UserPreferencesRepository(
             backgroundListeningEnabled = prefs[KEY_JARVIS_BACKGROUND_LISTENING] ?: false,
           ),
         sharedBackendUrl = prefs[KEY_SHARED_BACKEND_URL].orEmpty(),
+        cliProviderConfigsJson = prefs[KEY_CLI_PROVIDER_CONFIGS_JSON].orEmpty(),
       )
     }
 
@@ -185,6 +187,10 @@ class UserPreferencesRepository(
     dataStore.edit { it[KEY_SHARED_BACKEND_URL] = url.trim().trimEnd('/') }
   }
 
+  suspend fun setCliProviderConfigsJson(json: String) {
+    dataStore.edit { it[KEY_CLI_PROVIDER_CONFIGS_JSON] = json }
+  }
+
   companion object {
     private val storesByPath = java.util.concurrent.ConcurrentHashMap<String, DataStore<Preferences>>()
 
@@ -232,5 +238,6 @@ class UserPreferencesRepository(
     private val KEY_JARVIS_MODEL_SELECTION = stringPreferencesKey("jarvis_model_selection")
     private val KEY_JARVIS_BACKGROUND_LISTENING = booleanPreferencesKey("jarvis_background_listening")
     private val KEY_SHARED_BACKEND_URL = stringPreferencesKey("shared_backend_url")
+    private val KEY_CLI_PROVIDER_CONFIGS_JSON = stringPreferencesKey("cli_provider_configs_json")
   }
 }

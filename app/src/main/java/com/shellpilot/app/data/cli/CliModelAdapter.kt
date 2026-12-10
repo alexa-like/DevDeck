@@ -1,0 +1,781 @@
+package com.shellpilot.app.data.cli
+
+import com.shellpilot.app.domain.model.AgentEffort
+import com.shellpilot.app.domain.model.CliAuthStatus
+import com.shellpilot.app.domain.model.CliErrorKind
+import com.shellpilot.app.domain.model.CliInstallStatus
+import com.shellpilot.app.domain.model.CliProviderCatalog
+import com.shellpilot.app.domain.model.CliProviderConfig
+import com.shellpilot.app.domain.model.CliProviderDefinition
+import com.shellpilot.app.domain.model.ModelCategoryClassifier
+import com.shellpilot.app.domain.model.ModelTier
+import com.shellpilot.app.domain.model.ProviderModelInfo
+import com.shellpilot.app.domain.repository.LlmStreamEvent
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
+
+data class CliBinaryProbeResult(
+  val installStatus: CliInstallStatus,
+  val resolvedBinaryPath: String? = null,
+  val version: String? = null,
+  val errorKind: CliErrorKind = CliErrorKind.NONE,
+  val errorMessage: String? = null,
+)
+
+data class CliAuthCheckResult(
+  val authStatus: CliAuthStatus,
+  val accounts: List<String> = emptyList(),
+  val authDetail: String? = null,
+  val errorKind: CliErrorKind = CliErrorKind.NONE,
+  val errorMessage: String? = null,
+)
+
+data class CliPromptTurnResult(
+  val text: String,
+  val reasoning: String? = null,
+  val inputTokens: Int? = null,
+  val outputTokens: Int? = null,
+  val isComplete: Boolean,
+)
+
+interface CliModelAdapter {
+  val definition: CliProviderDefinition
+
+  suspend fun detectBinaryAndVersion(
+    executor: CliProcessExecutor,
+    config: CliProviderConfig,
+  ): CliBinaryProbeResult
+
+  suspend fun checkAuthStatus(
+    executor: CliProcessExecutor,
+    binaryPath: String,
+    config: CliProviderConfig,
+  ): CliAuthCheckResult
+
+  suspend fun listModels(
+    executor: CliProcessExecutor,
+    binaryPath: String,
+    config: CliProviderConfig,
+    refresh: Boolean = false,
+  ): Result<List<ProviderModelInfo>>
+
+  fun buildInteractiveLoginSpec(
+    binaryPath: String,
+    config: CliProviderConfig,
+  ): Pair<String, Map<String, String>>
+
+  suspend fun logout(
+    executor: CliProcessExecutor,
+    binaryPath: String,
+    knownAccounts: List<String>,
+  ): Result<Unit>
+
+  suspend fun runStreamingTurn(
+    executor: CliProcessExecutor,
+    binaryPath: String,
+    config: CliProviderConfig,
+    modelId: String?,
+    prompt: String,
+    workingDir: String,
+    projectId: String? = null,
+    effort: AgentEffort = AgentEffort.MEDIUM,
+    thinkingEnabled: Boolean = true,
+    onEvent: suspend (LlmStreamEvent) -> Unit,
+  ): Result<CliPromptTurnResult>
+}
+
+/**
+ * Adapter for OpenCode CLI (`opencode`) and Kilo Code CLI (`kilo`), using only flags directly
+ * verified against `--help` in OpenCode 1.19.6 and Kilo Code 7.8.40.
+ *
+ * Phase 2A executes text-only + reasoning turns with built-in CLI tools disabled via
+ * `OPENCODE_CONFIG_CONTENT` / `KILO_CONFIG_CONTENT` and `--agent shellpilot_chat`.
+ */
+class OpenCodeKiloCliAdapter(
+  override val definition: CliProviderDefinition,
+) : CliModelAdapter {
+
+  override suspend fun detectBinaryAndVersion(
+    executor: CliProcessExecutor,
+    config: CliProviderConfig,
+  ): CliBinaryProbeResult {
+    val envStatus = executor.checkEnvironment()
+    if (!envStatus.isReady) {
+      return CliBinaryProbeResult(
+        installStatus = CliInstallStatus.PROOT_NOT_READY,
+        errorKind = CliErrorKind.PROOT_NOT_READY,
+        errorMessage = envStatus.reason ?: "Ubuntu PRoot runtime is not ready.",
+      )
+    }
+
+    val safeOverride =
+      try {
+        CliCommandSafety.sanitizeBinaryPath(config.binaryPathOverride)
+      } catch (e: IllegalArgumentException) {
+        return CliBinaryProbeResult(
+          installStatus = CliInstallStatus.ERROR,
+          errorKind = CliErrorKind.MISSING_BINARY,
+          errorMessage = e.message,
+        )
+      }
+
+    val lookupCmd =
+      if (safeOverride != null) {
+        val quoted = CliCommandSafety.shellQuote(safeOverride)
+        "if [ -x $quoted ]; then echo $quoted; fi"
+      } else {
+        val bin = CliCommandSafety.shellQuote(definition.binaryName)
+        "export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:\$HOME/.opencode/bin:\$HOME/.kilo/bin:/usr/local/bin:\$PATH\"; command -v $bin 2>/dev/null || true"
+      }
+
+    val lookupResult =
+      try {
+        executor.runBuffered(
+          CliExecutionSpec(
+            command = lookupCmd,
+            timeoutMs = SHORT_PROBE_TIMEOUT_MS,
+          )
+        )
+      } catch (_: CliTimeoutException) {
+        return CliBinaryProbeResult(
+          installStatus = CliInstallStatus.ERROR,
+          errorKind = CliErrorKind.TIMED_OUT,
+          errorMessage = "Timed out checking for ${definition.binaryName}.",
+        )
+      } catch (e: CliInvocationException) {
+        return CliBinaryProbeResult(
+          installStatus =
+            if (e.kind == CliErrorKind.PROOT_NOT_READY) CliInstallStatus.PROOT_NOT_READY
+            else CliInstallStatus.ERROR,
+          errorKind = e.kind,
+          errorMessage = e.message,
+        )
+      }
+
+    val resolvedPath =
+      lookupResult.stdout
+        .lineSequence()
+        .map { it.trim() }
+        .firstOrNull { it.isNotEmpty() && !it.startsWith("sh:") }
+
+    if (resolvedPath.isNullOrBlank()) {
+      return CliBinaryProbeResult(
+        installStatus = CliInstallStatus.MISSING,
+        errorKind = CliErrorKind.MISSING_BINARY,
+        errorMessage =
+          if (safeOverride != null) {
+            "Binary not found or not executable at $safeOverride"
+          } else {
+            "${definition.binaryName} not found in PRoot PATH. Install with: ${definition.installHint}"
+          },
+      )
+    }
+
+    val versionCmd = "${CliCommandSafety.shellQuote(resolvedPath)} --version"
+    val versionResult =
+      try {
+        executor.runBuffered(
+          CliExecutionSpec(
+            command = versionCmd,
+            timeoutMs = SHORT_PROBE_TIMEOUT_MS,
+          )
+        )
+      } catch (_: CliTimeoutException) {
+        return CliBinaryProbeResult(
+          installStatus = CliInstallStatus.INSTALLED,
+          resolvedBinaryPath = resolvedPath,
+          errorKind = CliErrorKind.TIMED_OUT,
+          errorMessage = "${definition.binaryName} --version timed out.",
+        )
+      } catch (e: CliInvocationException) {
+        return CliBinaryProbeResult(
+          installStatus = CliInstallStatus.ERROR,
+          resolvedBinaryPath = resolvedPath,
+          errorKind = e.kind,
+          errorMessage = e.message,
+        )
+      }
+
+    val parsedVersion = parseVersionOutput(versionResult.stdout + "\n" + versionResult.stderr)
+    return if (versionResult.exitCode == 0 || parsedVersion != null) {
+      CliBinaryProbeResult(
+        installStatus = CliInstallStatus.INSTALLED,
+        resolvedBinaryPath = resolvedPath,
+        version = parsedVersion,
+      )
+    } else {
+      CliBinaryProbeResult(
+        installStatus = CliInstallStatus.ERROR,
+        resolvedBinaryPath = resolvedPath,
+        errorKind = CliErrorKind.PROCESS_FAILED,
+        errorMessage =
+          (versionResult.stderr.ifBlank { versionResult.stdout }).take(220)
+            .ifBlank { "${definition.binaryName} --version exited with code ${versionResult.exitCode}." },
+      )
+    }
+  }
+
+  override suspend fun checkAuthStatus(
+    executor: CliProcessExecutor,
+    binaryPath: String,
+    config: CliProviderConfig,
+  ): CliAuthCheckResult {
+    val cmd = "${CliCommandSafety.shellQuote(binaryPath)} --pure auth list </dev/null"
+    val res =
+      try {
+        executor.runBuffered(
+          CliExecutionSpec(
+            command = cmd,
+            timeoutMs = SHORT_PROBE_TIMEOUT_MS,
+          )
+        )
+      } catch (_: CliTimeoutException) {
+        return CliAuthCheckResult(
+          authStatus = CliAuthStatus.ERROR,
+          errorKind = CliErrorKind.TIMED_OUT,
+          errorMessage = "${definition.displayName} auth check timed out.",
+        )
+      } catch (e: CliInvocationException) {
+        return CliAuthCheckResult(
+          authStatus = CliAuthStatus.ERROR,
+          errorKind = e.kind,
+          errorMessage = e.message,
+        )
+      }
+
+    return parseAuthListOutput(res.exitCode, res.stdout, res.stderr)
+  }
+
+  override suspend fun listModels(
+    executor: CliProcessExecutor,
+    binaryPath: String,
+    config: CliProviderConfig,
+    refresh: Boolean,
+  ): Result<List<ProviderModelInfo>> =
+    runCatching {
+      val refreshFlag = if (refresh) " --refresh" else ""
+      val cmd = "${CliCommandSafety.shellQuote(binaryPath)} --pure models --verbose$refreshFlag </dev/null"
+      val res =
+        executor.runBuffered(
+          CliExecutionSpec(
+            command = cmd,
+            timeoutMs = if (refresh) 45_000L else SHORT_PROBE_TIMEOUT_MS,
+          )
+        )
+      if (res.exitCode != 0 && res.stdout.isBlank()) {
+        val msg = CliCommandSafety.stripAnsi(res.stderr).trim().ifBlank {
+          "${definition.displayName} models failed (exit ${res.exitCode})."
+        }
+        throw CliInvocationException(CliErrorKind.PROCESS_FAILED, msg, exitCode = res.exitCode)
+      }
+      parseModelsVerboseOutput(res.stdout, definition.providerId)
+    }
+
+  override fun buildInteractiveLoginSpec(
+    binaryPath: String,
+    config: CliProviderConfig,
+  ): Pair<String, Map<String, String>> {
+    val cmd = "${CliCommandSafety.shellQuote(binaryPath)} --pure auth login"
+    return cmd to emptyMap()
+  }
+
+  override suspend fun logout(
+    executor: CliProcessExecutor,
+    binaryPath: String,
+    knownAccounts: List<String>,
+  ): Result<Unit> =
+    runCatching {
+      val quotedBin = CliCommandSafety.shellQuote(binaryPath)
+      val targets =
+        knownAccounts
+          .mapNotNull { extractLogoutProviderTarget(it) }
+          .distinct()
+      val commands =
+        if (targets.isEmpty()) {
+          listOf("$quotedBin --pure auth logout </dev/null")
+        } else {
+          targets.map { target ->
+            "$quotedBin --pure auth logout ${CliCommandSafety.shellQuote(target)} </dev/null"
+          }
+        }
+      for (cmd in commands) {
+        val res =
+          executor.runBuffered(
+            CliExecutionSpec(
+              command = cmd,
+              timeoutMs = SHORT_PROBE_TIMEOUT_MS,
+            )
+          )
+        if (res.exitCode != 0) {
+          val detail = CliCommandSafety.stripAnsi(res.stderr.ifBlank { res.stdout }).trim()
+          throw CliInvocationException(
+            kind = CliErrorKind.PROCESS_FAILED,
+            message = detail.ifBlank { "Logout exited with code ${res.exitCode}." },
+            exitCode = res.exitCode,
+          )
+        }
+      }
+    }
+
+  override suspend fun runStreamingTurn(
+    executor: CliProcessExecutor,
+    binaryPath: String,
+    config: CliProviderConfig,
+    modelId: String?,
+    prompt: String,
+    workingDir: String,
+    projectId: String?,
+    effort: AgentEffort,
+    thinkingEnabled: Boolean,
+    onEvent: suspend (LlmStreamEvent) -> Unit,
+  ): Result<CliPromptTurnResult> =
+    try {
+      val safeExtraArgs = CliCommandSafety.parseExtraArgsSafely(config.extraArgs)
+      val resolvedModel = modelId?.trim()?.takeIf { it.isNotEmpty() }
+        ?: config.defaultModel.trim().takeIf { it.isNotEmpty() }
+
+      val commandParts = buildList {
+        add(CliCommandSafety.shellQuote(binaryPath))
+        add("--pure")
+        add("run")
+        add("--format")
+        add("json")
+        add("--agent")
+        add(TOOLS_DISABLED_AGENT_ID)
+        if (resolvedModel != null) {
+          add("-m")
+          add(CliCommandSafety.shellQuote(resolvedModel))
+        }
+        if (thinkingEnabled) {
+          add("--thinking")
+        }
+        val effortVariant = mapEffortToVariant(effort)
+        if (effortVariant != null && safeExtraArgs.none { it == "--variant" || it.startsWith("--variant=") }) {
+          add("--variant")
+          add(effortVariant)
+        }
+        safeExtraArgs.forEach { add(CliCommandSafety.shellQuote(it)) }
+      }
+      val fullCommand = commandParts.joinToString(" ")
+      val env = mapOf(definition.configEnvVar to TOOLS_DISABLED_CONFIG_JSON)
+
+      val textBuilder = StringBuilder()
+      val reasoningBuilder = StringBuilder()
+      var inputTokens: Int? = null
+      var outputTokens: Int? = null
+      var streamFinished = false
+      var streamError: CliInvocationException? = null
+      val stderrBuffer = StringBuilder()
+
+      val exitCode =
+        executor.runStreaming(
+          CliExecutionSpec(
+            command = fullCommand,
+            workingDir = workingDir,
+            projectId = projectId,
+            extraEnv = env,
+            stdinText = prompt,
+            timeoutMs = config.sanitizedTimeoutSeconds * 1000L,
+          )
+        ) { isStderr, rawLine ->
+          val cleanLine = CliCommandSafety.stripAnsi(rawLine).trim()
+          if (cleanLine.isEmpty()) return@runStreaming
+
+          if (isStderr) {
+            if (stderrBuffer.length < 2048) {
+              stderrBuffer.appendLine(cleanLine)
+            }
+            return@runStreaming
+          }
+
+          val eventJson = parseJsonObjectLine(cleanLine) ?: return@runStreaming
+          when (eventJson.optString("type")) {
+            "text" -> {
+              val text = eventJson.optJSONObject("part")?.optString("text").orEmpty()
+              if (text.isNotEmpty()) {
+                textBuilder.append(text)
+                onEvent(LlmStreamEvent.TextDelta(text))
+              }
+            }
+            "reasoning" -> {
+              val reasoning = eventJson.optJSONObject("part")?.optString("text").orEmpty()
+              if (reasoning.isNotEmpty()) {
+                reasoningBuilder.append(reasoning)
+                onEvent(LlmStreamEvent.ReasoningDelta(reasoning))
+              }
+            }
+            "step_finish" -> {
+              val tokensObj = eventJson.optJSONObject("part")?.optJSONObject("tokens")
+              if (tokensObj != null) {
+                val inTok = tokensObj.optInt("input", -1).takeIf { it >= 0 }
+                val outTok = tokensObj.optInt("output", -1).takeIf { it >= 0 }
+                if (inTok != null || outTok != null) {
+                  inputTokens = inTok
+                  outputTokens = outTok
+                  onEvent(LlmStreamEvent.Usage(inputTokens = inTok, outputTokens = outTok))
+                }
+              }
+              val reason = eventJson.optJSONObject("part")?.optString("reason").orEmpty()
+              if (reason != "tool-calls") {
+                streamFinished = true
+              }
+            }
+            "error" -> {
+              streamError = classifyJsonErrorEvent(eventJson)
+            }
+          }
+        }
+
+      streamError?.let { throw it }
+
+      if (exitCode != 0 && textBuilder.isEmpty()) {
+        throw classifyProcessFailure(
+          exitCode = exitCode,
+          stderrText = stderrBuffer.toString().trim(),
+        )
+      }
+
+      if (textBuilder.isEmpty() && reasoningBuilder.isEmpty()) {
+        throw CliInvocationException(
+          kind = CliErrorKind.PROCESS_FAILED,
+          message =
+            stderrBuffer.toString().trim().take(240)
+              .ifBlank { "${definition.displayName} exited without producing a response." },
+          exitCode = exitCode,
+        )
+      }
+
+      if (!streamFinished) {
+        onEvent(LlmStreamEvent.Finished)
+      } else {
+        onEvent(LlmStreamEvent.Finished)
+      }
+
+      Result.success(
+        CliPromptTurnResult(
+          text = textBuilder.toString(),
+          reasoning = reasoningBuilder.toString().takeIf { it.isNotBlank() },
+          inputTokens = inputTokens,
+          outputTokens = outputTokens,
+          isComplete = true,
+        )
+      )
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (t: Throwable) {
+      val mapped =
+        when (t) {
+          is CliInvocationException -> t
+          is CliTimeoutException ->
+            CliInvocationException(
+              kind = CliErrorKind.TIMED_OUT,
+              message = t.message ?: "${definition.displayName} timed out.",
+              cause = t,
+            )
+          else ->
+            CliInvocationException(
+              kind = CliErrorKind.PROCESS_FAILED,
+              message = t.message ?: "${definition.displayName} failed.",
+              cause = t,
+            )
+        }
+      Result.failure(mapped)
+    }
+
+  private fun mapEffortToVariant(effort: AgentEffort): String? =
+    when (effort) {
+      AgentEffort.LOW -> "low"
+      AgentEffort.MEDIUM -> null
+      AgentEffort.HIGH -> "high"
+      AgentEffort.EXTRA_HIGH -> "max"
+    }
+
+  companion object {
+    const val TOOLS_DISABLED_AGENT_ID = "shellpilot_chat"
+    const val TOOLS_DISABLED_CONFIG_JSON =
+      """{"agent":{"shellpilot_chat":{"mode":"primary","permission":{"*":"deny"},"tools":{"*":false}}}}"""
+
+    private const val SHORT_PROBE_TIMEOUT_MS = 20_000L
+    private val VERSION_REGEX = Regex("""\b(\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9._-]+)?)\b""")
+    private val CREDENTIALS_COUNT_REGEX = Regex("""\b(\d+)\s+credentials?\b""", RegexOption.IGNORE_CASE)
+    private val MODEL_ID_LINE_REGEX = Regex("""^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:/-]+$""")
+
+    internal fun parseVersionOutput(raw: String): String? {
+      val clean = CliCommandSafety.stripAnsi(raw)
+      return VERSION_REGEX.find(clean)?.groupValues?.getOrNull(1)
+    }
+
+    internal fun parseAuthListOutput(
+      exitCode: Int,
+      stdout: String,
+      stderr: String,
+    ): CliAuthCheckResult {
+      val cleanOut = CliCommandSafety.stripAnsi(stdout)
+      val cleanErr = CliCommandSafety.stripAnsi(stderr)
+      val combined = "$cleanOut\n$cleanErr"
+
+      val accounts = mutableListOf<String>()
+      for (rawLine in cleanOut.lineSequence()) {
+        val bulletIdx = rawLine.indexOf('●')
+        if (bulletIdx >= 0) {
+          val afterBullet =
+            rawLine.substring(bulletIdx + 1)
+              .trim()
+              .trimEnd('│', '┃', ' ')
+              .replace(Regex("\\s+"), " ")
+          if (afterBullet.isNotEmpty()) {
+            accounts.add(afterBullet)
+          }
+        }
+      }
+
+      val countMatch = CREDENTIALS_COUNT_REGEX.find(combined)
+      val credentialCount = countMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+      return when {
+        accounts.isNotEmpty() || (credentialCount != null && credentialCount > 0) -> {
+          val detail =
+            if (accounts.isNotEmpty()) accounts.joinToString(", ")
+            else "$credentialCount credential(s)"
+          CliAuthCheckResult(
+            authStatus = CliAuthStatus.SIGNED_IN,
+            accounts = accounts.distinct(),
+            authDetail = detail,
+          )
+        }
+        credentialCount == 0 || (exitCode == 0 && accounts.isEmpty()) ->
+          CliAuthCheckResult(
+            authStatus = CliAuthStatus.SIGNED_OUT,
+            accounts = emptyList(),
+            authDetail = "0 credentials",
+          )
+        else ->
+          CliAuthCheckResult(
+            authStatus = CliAuthStatus.ERROR,
+            errorKind = CliErrorKind.PROCESS_FAILED,
+            errorMessage =
+              cleanErr.trim().ifBlank { cleanOut.trim() }.take(220)
+                .ifBlank { "auth list exited with code $exitCode." },
+          )
+      }
+    }
+
+    internal fun extractLogoutProviderTarget(accountLabel: String): String? {
+      val clean = accountLabel.trim()
+      if (clean.isEmpty()) return null
+      val parts = clean.split(Regex("\\s+"))
+      return if (parts.size >= 2) {
+        parts.dropLast(1).joinToString(" ").trim()
+      } else {
+        clean
+      }
+    }
+
+    internal fun parseModelsVerboseOutput(
+      rawStdout: String,
+      providerId: String,
+    ): List<ProviderModelInfo> {
+      val clean = CliCommandSafety.stripAnsi(rawStdout)
+      val lines = clean.lines()
+      val results = mutableListOf<ProviderModelInfo>()
+      val seenIds = HashSet<String>()
+
+      var pendingIdLine: String? = null
+      var idx = 0
+      while (idx < lines.size) {
+        val trimmed = lines[idx].trim()
+        if (trimmed.isEmpty()) {
+          idx++
+          continue
+        }
+        if (trimmed.startsWith("{")) {
+          val jsonBuf = StringBuilder()
+          var depth = 0
+          var inString = false
+          var escaped = false
+          while (idx < lines.size) {
+            val partLine = lines[idx]
+            jsonBuf.appendLine(partLine)
+            for (ch in partLine) {
+              when {
+                escaped -> escaped = false
+                ch == '\\' && inString -> escaped = true
+                ch == '"' -> inString = !inString
+                !inString && ch == '{' -> depth++
+                !inString && ch == '}' -> depth--
+              }
+            }
+            idx++
+            if (depth <= 0) break
+          }
+          val obj = runCatching { JSONObject(jsonBuf.toString()) }.getOrNull()
+          if (obj != null) {
+            val rawModelId = obj.optString("id").trim()
+            val rawProvId = obj.optString("providerID").trim()
+            val fullId =
+              pendingIdLine?.takeIf { MODEL_ID_LINE_REGEX.matches(it) }
+                ?: when {
+                  rawModelId.isBlank() -> ""
+                  rawProvId.isNotBlank() && !rawModelId.startsWith("$rawProvId/") -> "$rawProvId/$rawModelId"
+                  else -> rawModelId
+                }
+            if (fullId.isNotBlank() && seenIds.add(fullId)) {
+              val display = obj.optString("name").trim().ifBlank { fullId }
+              val costObj = obj.optJSONObject("cost")
+              val hasCost = costObj != null && costObj.has("input") && costObj.has("output")
+              val inputCost = if (hasCost) costObj!!.optDouble("input").takeIf { !it.isNaN() } else null
+              val outputCost = if (hasCost) costObj!!.optDouble("output").takeIf { !it.isNaN() } else null
+              val isFree =
+                (inputCost != null && outputCost != null && inputCost == 0.0 && outputCost == 0.0) ||
+                  fullId.lowercase(Locale.US).contains(":free") ||
+                  fullId.lowercase(Locale.US).contains("/free")
+              val tier =
+                when {
+                  isFree -> ModelTier.FREE
+                  inputCost != null || outputCost != null -> ModelTier.PAID
+                  else -> ModelTier.UNKNOWN
+                }
+              val pricingLabel =
+                when (tier) {
+                  ModelTier.FREE -> "Always Free"
+                  ModelTier.PAID -> "CLI Account"
+                  ModelTier.UNKNOWN -> "CLI Account"
+                }
+              val contextLimit =
+                obj.optJSONObject("limit")?.optInt("context")?.takeIf { it > 0 }
+              results.add(
+                ProviderModelInfo(
+                  id = fullId,
+                  displayName = display,
+                  tier = tier,
+                  pricingLabel = pricingLabel,
+                  contextWindowTokens = contextLimit,
+                  inputPricePerMillion = inputCost,
+                  outputPricePerMillion = outputCost,
+                  // Phase 2A executes text-only + reasoning turns with built-in CLI tools disabled.
+                  supportsToolCalling = false,
+                  supportsVision = false,
+                  isAlwaysFree = isFree,
+                  categories =
+                    ModelCategoryClassifier.classify(
+                      modelId = fullId,
+                      displayName = display,
+                      tier = tier,
+                      supportsToolCalling = false,
+                      supportsVision = false,
+                    ),
+                )
+              )
+            }
+          }
+          pendingIdLine = null
+          continue
+        }
+
+        if (MODEL_ID_LINE_REGEX.matches(trimmed) && !trimmed.startsWith("//") && !trimmed.startsWith("http")) {
+          // If the previous line was also a plain model ID without a JSON body, flush it.
+          pendingIdLine?.let { prevId ->
+            if (seenIds.add(prevId)) {
+              results.add(synthesizePlainCliModel(prevId, providerId))
+            }
+          }
+          pendingIdLine = trimmed
+        } else {
+          pendingIdLine = null
+        }
+        idx++
+      }
+
+      pendingIdLine?.let { leftoverId ->
+        if (seenIds.add(leftoverId)) {
+          results.add(synthesizePlainCliModel(leftoverId, providerId))
+        }
+      }
+      return results
+    }
+
+    private fun synthesizePlainCliModel(modelId: String, @Suppress("UNUSED_PARAMETER") providerId: String): ProviderModelInfo {
+      val lower = modelId.lowercase(Locale.US)
+      val isFree = lower.contains(":free") || lower.contains("/free")
+      val tier = if (isFree) ModelTier.FREE else ModelTier.UNKNOWN
+      return ProviderModelInfo(
+        id = modelId,
+        displayName = modelId,
+        tier = tier,
+        pricingLabel = if (isFree) "Always Free" else "CLI Account",
+        supportsToolCalling = false,
+        supportsVision = false,
+        isAlwaysFree = isFree,
+        categories =
+          ModelCategoryClassifier.classify(
+            modelId = modelId,
+            displayName = modelId,
+            tier = tier,
+            supportsToolCalling = false,
+            supportsVision = false,
+          ),
+      )
+    }
+
+    internal fun parseJsonObjectLine(line: String): JSONObject? {
+      if (!line.startsWith("{") || !line.endsWith("}")) return null
+      return runCatching { JSONObject(line) }.getOrNull()
+    }
+
+    private fun classifyJsonErrorEvent(eventJson: JSONObject): CliInvocationException {
+      val errObj = eventJson.optJSONObject("error")
+      val dataObj = errObj?.optJSONObject("data")
+      val statusCode = dataObj?.optInt("statusCode", -1)?.takeIf { it > 0 }
+      val rawMessage =
+        dataObj?.optString("message")?.takeIf { it.isNotBlank() }
+          ?: errObj?.optString("message")?.takeIf { it.isNotBlank() }
+          ?: errObj?.optString("name")?.takeIf { it.isNotBlank() }
+          ?: "CLI provider returned an error."
+      val lower = rawMessage.lowercase(Locale.US)
+      val kind =
+        when {
+          statusCode == 401 || statusCode == 403 ||
+            lower.contains("unauthorized") || lower.contains("invalid api key") ||
+            lower.contains("not authenticated") || lower.contains("authentication") ->
+            CliErrorKind.NOT_AUTHENTICATED
+          statusCode == 429 || lower.contains("rate limit") || lower.contains("too many requests") ->
+            CliErrorKind.RATE_LIMITED
+          else -> CliErrorKind.PROCESS_FAILED
+        }
+      return CliInvocationException(
+        kind = kind,
+        message = rawMessage.take(260),
+        httpStatus = statusCode,
+      )
+    }
+
+    private fun classifyProcessFailure(
+      exitCode: Int,
+      stderrText: String,
+    ): CliInvocationException {
+      val lower = stderrText.lowercase(Locale.US)
+      val kind =
+        when {
+          lower.contains("401") || lower.contains("403") || lower.contains("unauthorized") ||
+            lower.contains("not logged in") || lower.contains("no credentials") ->
+            CliErrorKind.NOT_AUTHENTICATED
+          lower.contains("429") || lower.contains("rate limit") ->
+            CliErrorKind.RATE_LIMITED
+          else -> CliErrorKind.PROCESS_FAILED
+        }
+      return CliInvocationException(
+        kind = kind,
+        message = stderrText.take(240).ifBlank { "CLI exited with status $exitCode." },
+        exitCode = exitCode,
+      )
+    }
+  }
+}
+
+object CliAdapterCatalog {
+  fun createPhase2AAdapters(): Map<String, CliModelAdapter> =
+    CliProviderCatalog.PHASE_2A_DEFINITIONS.associate { def ->
+      def.cliId to OpenCodeKiloCliAdapter(def)
+    }
+}

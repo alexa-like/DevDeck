@@ -1,0 +1,125 @@
+package com.shellpilot.app.domain.model
+
+enum class CliInstallStatus(val label: String) {
+  UNKNOWN("Checking"),
+  PROOT_NOT_READY("PRoot Required"),
+  MISSING("Not Installed"),
+  INSTALLED("Installed"),
+  ERROR("Check Failed"),
+}
+
+enum class CliAuthStatus(val label: String) {
+  UNKNOWN("Unknown"),
+  SIGNED_OUT("Signed Out"),
+  SIGNED_IN("Signed In"),
+  ERROR("Auth Error"),
+}
+
+enum class CliErrorKind {
+  NONE,
+  PROOT_NOT_READY,
+  MISSING_BINARY,
+  NOT_AUTHENTICATED,
+  RATE_LIMITED,
+  TIMED_OUT,
+  PROCESS_FAILED,
+}
+
+data class CliProviderDefinition(
+  val cliId: String,
+  val providerId: String,
+  val slug: String,
+  val displayName: String,
+  val binaryName: String,
+  val configEnvVar: String,
+  val authStoreHint: String,
+  val installHint: String,
+  val defaultTimeoutSeconds: Int = 120,
+)
+
+object CliProviderCatalog {
+  val OPENCODE =
+    CliProviderDefinition(
+      cliId = "opencode",
+      providerId = "cli-opencode",
+      slug = "opencode-cli",
+      displayName = "OpenCode CLI",
+      binaryName = "opencode",
+      configEnvVar = "OPENCODE_CONFIG_CONTENT",
+      authStoreHint = "~/.local/share/opencode/auth.json",
+      installHint = "npm install -g opencode-ai",
+      defaultTimeoutSeconds = 120,
+    )
+
+  val KILO =
+    CliProviderDefinition(
+      cliId = "kilo",
+      providerId = "cli-kilo",
+      slug = "kilo-cli",
+      displayName = "Kilo Code CLI",
+      binaryName = "kilo",
+      configEnvVar = "KILO_CONFIG_CONTENT",
+      authStoreHint = "~/.local/share/kilo/auth.json",
+      installHint = "npm install -g @kilocode/cli",
+      defaultTimeoutSeconds = 120,
+    )
+
+  val PHASE_2A_DEFINITIONS: List<CliProviderDefinition> = listOf(OPENCODE, KILO)
+}
+
+data class CliProviderConfig(
+  val cliId: String,
+  val defaultModel: String = "",
+  val binaryPathOverride: String = "",
+  val extraArgs: String = "",
+  val timeoutSeconds: Int = 120,
+) {
+  val sanitizedTimeoutSeconds: Int
+    get() = timeoutSeconds.coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS)
+
+  companion object {
+    const val MIN_TIMEOUT_SECONDS = 15
+    const val MAX_TIMEOUT_SECONDS = 600
+  }
+}
+
+data class CliProviderRuntimeState(
+  val definition: CliProviderDefinition,
+  val config: CliProviderConfig =
+    CliProviderConfig(
+      cliId = definition.cliId,
+      timeoutSeconds = definition.defaultTimeoutSeconds,
+    ),
+  val installStatus: CliInstallStatus = CliInstallStatus.UNKNOWN,
+  val authStatus: CliAuthStatus = CliAuthStatus.UNKNOWN,
+  val resolvedBinaryPath: String? = null,
+  val version: String? = null,
+  val authAccounts: List<String> = emptyList(),
+  val authDetail: String? = null,
+  val discoveredModels: List<ProviderModelInfo> = emptyList(),
+  val isChecking: Boolean = false,
+  val isLoggingIn: Boolean = false,
+  val isTestingPrompt: Boolean = false,
+  val lastTestSummary: String? = null,
+  val lastTestSuccess: Boolean? = null,
+  val lastError: String? = null,
+  val lastErrorKind: CliErrorKind = CliErrorKind.NONE,
+  val lastCheckedAtMs: Long? = null,
+) {
+  val isReady: Boolean
+    get() =
+      installStatus == CliInstallStatus.INSTALLED &&
+        authStatus == CliAuthStatus.SIGNED_IN &&
+        !resolvedBinaryPath.isNullOrBlank()
+}
+
+data class CliAuthSessionState(
+  val cliId: String,
+  val displayName: String,
+  val isActive: Boolean = false,
+  val outputLines: List<String> = emptyList(),
+  val detectedUrl: String? = null,
+  val detectedCode: String? = null,
+  val needsTextInput: Boolean = false,
+  val statusMessage: String = "Starting interactive CLI sign-in...",
+)

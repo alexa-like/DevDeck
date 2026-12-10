@@ -17,6 +17,7 @@ enum class SettingsSection(
   APPEARANCE("Appearance", "Theme mode, accent color, font size & chat style"),
   PROVIDERS("AI Providers & Keys", "Connect providers, securely manage API keys & select models"),
   LLM_USAGE("LLM Providers & Usage", "Secure API keys, live token quotas & fallback routing"),
+  CLI_PROVIDERS("CLI Providers", "Local PRoot CLIs, auth status & model routing"),
   JARVIS("JARVIS Assistant", "Iron Man voice assistant, planning & permission tiers"),
   SANDBOX("Sandbox", "Execution sandboxes, disconnect & usage limits"),
   ENVIRONMENT_VARIABLES("Environmental Variables", "Workspace .env & secret injection"),
@@ -338,6 +339,12 @@ enum class LlmProviderType(
     slotAlias = "byok_openai_api_key",
     defaultModel = "gpt-4o-mini",
     defaultBaseUrl = "https://api.openai.com/v1",
+  ),
+  CLI_BACKED(
+    displayName = "Local CLI Provider",
+    slotAlias = "cli_backed_none",
+    defaultModel = "",
+    defaultBaseUrl = "local://proot-cli",
   ),
 }
 

@@ -322,6 +322,7 @@ class ManagedAiProxyClient(
   }
 
   internal fun shouldTrackCandidateTelemetry(candidate: RoutedCandidate): Boolean {
+    if (candidate.provider.protocol == LlmProviderType.CLI_BACKED) return false
     if (candidate.provider.requiresApiKey || candidate.apiKey.isNotBlank()) return false
     return !candidate.provider.requiresApiKey ||
       candidate.provider.providerId in _state.value.syncedKeylessProviderIds

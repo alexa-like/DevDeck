@@ -57,6 +57,8 @@ class SandboxTerminalClient(
   private val prootRunner =
     context?.let { ProotProcessRunner(it, ProotLinuxManager(it, eagerInit = false)) }
 
+  internal fun prootProcessRunnerOrNull(): ProotProcessRunner? = prootRunner
+
   private val scope =
     CoroutineScope(
       SupervisorJob() +

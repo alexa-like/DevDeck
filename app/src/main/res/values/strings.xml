@@ -109,4 +109,14 @@
     <string name="action_ping_ready_models">Ping All Ready</string>
     <string name="action_fastest_free">Fastest Free</string>
     <string name="label_always_free">ALWAYS FREE</string>
+    <string name="cli_providers_title">CLI Model Providers</string>
+    <string name="cli_providers_subtitle">Expose local OpenCode &amp; Kilo Code CLIs as text-only model providers with built-in CLI tools disabled for HITL safety.</string>
+    <string name="cli_action_recheck">Re-check</string>
+    <string name="cli_action_sign_in">Sign In</string>
+    <string name="cli_action_sign_out">Sign Out</string>
+    <string name="cli_action_refresh_models">Models</string>
+    <string name="cli_action_test_prompt">Test Prompt</string>
+    <string name="cli_action_save_config">Save Config</string>
+    <string name="cli_action_open_sandbox_setup">Open Sandbox Setup</string>
+    <string name="cli_tools_disabled_note">Text-only turns · CLI built-in tools disabled so edits never bypass DiffApprovalSheet or PermissionGateManager.</string>
 </resources>

@@ -56,7 +56,7 @@ class ModelAutoProbeCoordinator(
     val readyProviders =
       providers.filter { provider ->
         (providerFilterId == null || provider.providerId == providerFilterId) &&
-          (!provider.requiresApiKey || provider.isKeyConfigured)
+          provider.isReadyForSelection
       }
 
     for (provider in readyProviders) {
@@ -191,7 +191,7 @@ class ModelAutoProbeCoordinator(
   ): Pair<SavedProviderConfig, String>? {
     val candidates =
       providers
-        .filter { !it.requiresApiKey || it.isKeyConfigured }
+        .filter { it.isReadyForSelection }
         .flatMap { provider ->
           val ids =
             (provider.enabledModelIds + provider.fetchedModels.filter { it.effectiveIsAlwaysFree }.map { it.id } + listOf(provider.defaultModel))

@@ -551,6 +551,8 @@ class ProotLinuxManager(
     projectId: String? = null,
     cols: Int = 80,
     rows: Int = 28,
+    commandArgs: List<String>? = null,
+    extraEnv: Map<String, String> = emptyMap(),
   ): ProcessBuilder {
     ensureProotRuntimeLibs()
     rootfsDir?.let { ubuntuProvisioner.ensureRootfsBaselineConfig(it) }
@@ -574,8 +576,13 @@ class ProotLinuxManager(
           if (File(rootfs, "bin/bash").exists()) "/bin/bash" else "/bin/sh"
 
         val shellArgs =
-          if (shellBin == "/bin/bash") listOf(shellBin, "--noprofile", "--norc", "-i")
-          else listOf(shellBin, "-i")
+          if (!commandArgs.isNullOrEmpty()) {
+            commandArgs
+          } else if (shellBin == "/bin/bash") {
+            listOf(shellBin, "--noprofile", "--norc", "-i")
+          } else {
+            listOf(shellBin, "-i")
+          }
 
         val guestLaunchArgs =
           when {
@@ -619,6 +626,7 @@ class ProotLinuxManager(
             add("PS1=\u001B[1;36m\\W\u001B[0m> ")
             add("PATH=$guestPath")
             add("NODE_PATH=$guestNodePath")
+            extraEnv.forEach { (k, v) -> add("$k=$v") }
             addAll(guestLaunchArgs)
           }
         )
@@ -632,7 +640,7 @@ class ProotLinuxManager(
     applyProotHostEnv(
       pb,
       projectId = projectId,
-      extraEnv = mapOf("COLUMNS" to cols.toString(), "LINES" to rows.toString()),
+      extraEnv = mapOf("COLUMNS" to cols.toString(), "LINES" to rows.toString()) + extraEnv,
     )
     return pb
   }
@@ -642,6 +650,8 @@ class ProotLinuxManager(
     projectId: String? = null,
     cols: Int = 80,
     rows: Int = 28,
+    commandArgs: List<String>? = null,
+    extraEnv: Map<String, String> = emptyMap(),
     onOutputChunk: (String) -> Unit,
     onExit: (Int) -> Unit,
   ): Result<ProotInteractiveSession> = runCatching {
@@ -651,6 +661,8 @@ class ProotLinuxManager(
         projectId = projectId,
         cols = cols,
         rows = rows,
+        commandArgs = commandArgs,
+        extraEnv = extraEnv,
       )
     val process = pb.start()
     ProotInteractiveSession(
@@ -665,6 +677,7 @@ class ProotLinuxManager(
     workingDir: String,
     projectId: String? = null,
     extraEnv: Map<String, String> = emptyMap(),
+    stdinText: String? = null,
     onOutputLine: (isStderr: Boolean, line: String) -> Unit,
     onExit: (Int) -> Unit,
   ): Result<ProotBackgroundProcess> = runCatching {
@@ -678,7 +691,21 @@ class ProotLinuxManager(
         extraEnv = extraEnv,
       )
     val process = pb.start()
-    runCatching { process.outputStream.close() }
+    if (stdinText != null) {
+      Thread {
+        runCatching {
+          process.outputStream.write(stdinText.toByteArray(StandardCharsets.UTF_8))
+          process.outputStream.flush()
+          process.outputStream.close()
+        }
+      }.apply {
+        name = "ProotStdinWriter"
+        isDaemon = true
+        start()
+      }
+    } else {
+      runCatching { process.outputStream.close() }
+    }
     ProotBackgroundProcess(
       process = process,
       onOutputLine = onOutputLine,
@@ -929,34 +956,38 @@ class ProotBackgroundProcess(
     get() = !stopped.get() && process.isAlive
 
   init {
-    Thread {
-      try {
-        process.inputStream.bufferedReader().useLines { lines ->
-          lines.forEach { line ->
-            if (!stopped.get()) onOutputLine(false, line)
+    val stdoutThread =
+      Thread {
+        try {
+          process.inputStream.bufferedReader().useLines { lines ->
+            lines.forEach { line ->
+              if (!stopped.get()) onOutputLine(false, line)
+            }
           }
-        }
-      } catch (_: Exception) {}
-    }.apply {
-      isDaemon = true
-      start()
-    }
+        } catch (_: Exception) {}
+      }.apply {
+        isDaemon = true
+        start()
+      }
 
-    Thread {
-      try {
-        process.errorStream.bufferedReader().useLines { lines ->
-          lines.forEach { line ->
-            if (!stopped.get()) onOutputLine(true, line)
+    val stderrThread =
+      Thread {
+        try {
+          process.errorStream.bufferedReader().useLines { lines ->
+            lines.forEach { line ->
+              if (!stopped.get()) onOutputLine(true, line)
+            }
           }
-        }
-      } catch (_: Exception) {}
-    }.apply {
-      isDaemon = true
-      start()
-    }
+        } catch (_: Exception) {}
+      }.apply {
+        isDaemon = true
+        start()
+      }
 
     Thread {
       val code = runCatching { process.waitFor() }.getOrDefault(-1)
+      runCatching { stdoutThread.join(2000L) }
+      runCatching { stderrThread.join(2000L) }
       if (!stopped.get()) {
         onExit(code)
       }

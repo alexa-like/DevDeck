@@ -48,6 +48,7 @@ import androidx.core.content.ContextCompat
 import com.shellpilot.app.domain.model.ChatModelSelection
 import com.shellpilot.app.domain.model.JarvisConfig
 import com.shellpilot.app.domain.model.JarvisPermissionTier
+import com.shellpilot.app.domain.model.LlmProviderType
 import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
@@ -101,9 +102,14 @@ fun JarvisSettingsPane(
           )
         )
         providerConfigs
-          .filter { !it.requiresApiKey || it.isKeyConfigured }
+          .filter { it.isReadyForSelection }
           .forEach { provider ->
-            val badge = if (provider.requiresApiKey) "BYOK" else "Keyless Free"
+            val badge =
+              when {
+                provider.protocol == LlmProviderType.CLI_BACKED -> "CLI"
+                provider.requiresApiKey -> "BYOK"
+                else -> "Keyless Free"
+              }
             val effectiveModels =
               provider.enabledModelIds.ifEmpty {
                 provider.fetchedModels.map { it.id }.ifEmpty { listOf(provider.defaultModel) }

@@ -137,6 +137,11 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("SHELLPILOT_BACKEND_URL")
+  ignoreList.add("KV_REST_API_TOKEN")
+  ignoreList.add("KV_REST_API_URL")
+  ignoreList.add("VERCEL_OAUTH_CLIENT_ID")
+  ignoreList.add("VERCEL_OAUTH_CLIENT_SECRET")
+  ignoreList.add("VERCEL_OAUTH_SCOPES")
 }
 
 ksp {

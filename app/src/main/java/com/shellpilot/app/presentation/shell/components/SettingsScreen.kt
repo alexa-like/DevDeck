@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -84,7 +85,9 @@ import com.shellpilot.app.data.security.BiometricUnlockHelper
 import com.shellpilot.app.domain.model.AppUpdateState
 import com.shellpilot.app.domain.model.AccountProfile
 import com.shellpilot.app.domain.model.ChatBubbleStyle
+import com.shellpilot.app.domain.model.CliProviderCatalog
 import com.shellpilot.app.domain.model.GitHubAuthState
+import com.shellpilot.app.domain.model.LlmProviderType
 import com.shellpilot.app.domain.model.SettingsSection
 import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.domain.model.UiAccentPreset
@@ -403,9 +406,14 @@ private fun SettingsMenuList(
           SettingsSection.ACCOUNT -> uiState.accountProfile.username
           SettingsSection.APPEARANCE -> uiState.themeMode.name
           SettingsSection.PROVIDERS ->
-            "${uiState.providerConfigs.count { !it.requiresApiKey || it.isKeyConfigured }} READY"
+            "${uiState.providerConfigs.count { it.protocol != LlmProviderType.CLI_BACKED && (!it.requiresApiKey || it.isKeyConfigured) }} READY"
           SettingsSection.LLM_USAGE ->
-            "${uiState.providerConfigs.count { it.isKeyConfigured }} KEYS"
+            "${uiState.providerConfigs.count { it.protocol != LlmProviderType.CLI_BACKED && it.isKeyConfigured }} KEYS"
+          SettingsSection.CLI_PROVIDERS -> {
+            val ready = uiState.cliProviderStates.values.count { it.isReady }
+            val total = uiState.cliProviderStates.size.coerceAtLeast(CliProviderCatalog.PHASE_2A_DEFINITIONS.size)
+            "$ready/$total READY"
+          }
           SettingsSection.JARVIS ->
             if (uiState.jarvisConfig.isEnabled) "ACTIVE" else "OFF"
           SettingsSection.SANDBOX ->
@@ -508,6 +516,7 @@ private fun sectionIcon(section: SettingsSection): ImageVector =
     SettingsSection.APPEARANCE -> Icons.Outlined.Palette
     SettingsSection.PROVIDERS -> Icons.Outlined.Hub
     SettingsSection.LLM_USAGE -> Icons.Outlined.Tune
+    SettingsSection.CLI_PROVIDERS -> Icons.Outlined.Terminal
     SettingsSection.JARVIS -> Icons.Outlined.AutoAwesome
     SettingsSection.SANDBOX -> Icons.Outlined.Dns
     SettingsSection.ENVIRONMENT_VARIABLES -> Icons.Outlined.Tune
@@ -611,6 +620,12 @@ private fun SettingsSectionContent(
           onEvent(MainUiEvent.SetJarvisVoiceError(msg))
           onEvent(MainUiEvent.ShowNotification(msg, NotificationTone.ERROR))
         },
+      )
+
+    SettingsSection.CLI_PROVIDERS ->
+      CliProvidersPane(
+        uiState = uiState,
+        onEvent = onEvent,
       )
 
     SettingsSection.LLM_USAGE ->
