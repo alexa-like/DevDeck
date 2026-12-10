@@ -1,6 +1,7 @@
 package com.shellpilot.app.data.backend
 
 import com.shellpilot.app.domain.model.LlmProviderType
+import com.shellpilot.app.domain.model.ModelCategoryClassifier
 import com.shellpilot.app.domain.model.ModelTier
 import com.shellpilot.app.domain.model.ProviderCatalogEntry
 import com.shellpilot.app.domain.model.ProviderModelInfo
@@ -23,7 +24,13 @@ data class BackendCapabilities(
   val keylessRoutingMode: String = "direct_device",
   val requiresDeveloperAiKeys: Boolean = false,
   val supportsSharedTelemetry: Boolean = false,
-)
+  val managedProxyPath: String? = null,
+) {
+  val supportsManagedProxy: Boolean
+    get() =
+      !managedProxyPath.isNullOrBlank() ||
+        keylessRoutingMode in setOf("managed_proxy", "proxy_first")
+}
 
 data class RemoteModelHealth(
   val providerId: String,
@@ -48,7 +55,7 @@ data class BackendSyncResult(
 
 /**
  * Connects to ShellPilot's optional Vercel serverless backend for:
- * - capabilities discovery (is optional Vercel OAuth configured?)
+ * - capabilities discovery (OAuth availability, keyless routing mode, optional managed proxy path)
  * - live keyless provider catalog & endpoint updates
  * - anonymized shared health telemetry across keyless models
  *
@@ -90,12 +97,26 @@ class ShellPilotBackendClient(
                 }
               }
             }.ifEmpty { listOf("token") }
+          val routingMode = json.optString("keylessRoutingMode", "direct_device").trim()
+            .ifEmpty { "direct_device" }
+          val rawProxyPath =
+            json.optString("managedProxyPath")
+              .ifBlank { json.optString("proxyEndpoint") }
+              .trim()
+          val normalizedProxyPath =
+            rawProxyPath.takeIf { it.startsWith("/") }
+              ?: if (routingMode in setOf("managed_proxy", "proxy_first")) {
+                DEFAULT_MANAGED_PROXY_PATH
+              } else {
+                null
+              }
           BackendCapabilities(
             oauthEnabled = json.optBoolean("oauthEnabled", false),
             vercelConnectModes = modeList,
-            keylessRoutingMode = json.optString("keylessRoutingMode", "direct_device"),
+            keylessRoutingMode = routingMode,
             requiresDeveloperAiKeys = json.optBoolean("requiresDeveloperAiKeys", false),
             supportsSharedTelemetry = json.optBoolean("supportsSharedTelemetry", false),
+            managedProxyPath = normalizedProxyPath,
           )
         }
       }
@@ -255,27 +276,39 @@ class ShellPilotBackendClient(
           val tier =
             ModelTier.entries.firstOrNull { it.name.equals(tierName, ignoreCase = true) }
               ?: ModelTier.FREE
+          val modelDisplayName = m.optString("displayName", modelId).trim().ifEmpty { modelId }
+          val supportsTools =
+            if (m.has("supportsToolCalling")) m.optBoolean("supportsToolCalling") else null
+          val supportsVision =
+            if (m.has("supportsVision")) m.optBoolean("supportsVision") else null
           add(
             ProviderModelInfo(
               id = modelId,
-              displayName = m.optString("displayName", modelId).trim().ifEmpty { modelId },
+              displayName = modelDisplayName,
               tier = tier,
               pricingLabel = m.optString("pricingLabel").takeIf { it.isNotBlank() } ?: "Free",
               contextWindowTokens = m.optInt("contextWindowTokens", 0).takeIf { it > 0 },
-              supportsToolCalling =
-                if (m.has("supportsToolCalling")) m.optBoolean("supportsToolCalling") else null,
-              supportsVision =
-                if (m.has("supportsVision")) m.optBoolean("supportsVision") else null,
+              supportsToolCalling = supportsTools,
+              supportsVision = supportsVision,
+              categories =
+                ModelCategoryClassifier.classify(
+                  modelId = modelId,
+                  displayName = modelDisplayName,
+                  tier = tier,
+                  supportsToolCalling = supportsTools,
+                  supportsVision = supportsVision,
+                ),
             )
           )
         }
       }
+    val sanitizedId = id.lowercase(Locale.US).replace(Regex("[^a-z0-9_]"), "_")
     val keystoreAlias =
       when (id) {
         "pollinations" -> "byok_pollinations_keyless"
         "kilo-gateway-free" -> "byok_kilo_gateway_keyless"
         "ai-horde" -> "byok_ai_horde_keyless"
-        else -> "byok_${id.replace('-', '_')}"
+        else -> if (!requiresApiKey) "byok_${sanitizedId}_keyless" else "byok_$sanitizedId"
       }
     return ProviderCatalogEntry(
       id = id,
@@ -292,6 +325,7 @@ class ShellPilotBackendClient(
   }
 
   companion object {
+    const val DEFAULT_MANAGED_PROXY_PATH = "/api/ai/chat/completions"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
   }
 }

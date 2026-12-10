@@ -855,6 +855,7 @@ class SecureKeyVault(
     val unlocked = _isVaultUnlocked.value
     val metadataMap = loadProviderMetadataLocked()
     val customDefs = loadCustomProviderDefsLocked()
+    val preconfiguredIds = PRECONFIGURED_PROVIDERS.mapTo(HashSet()) { it.id }
 
     val defaults =
       PRECONFIGURED_PROVIDERS.map { baseEntry ->
@@ -869,66 +870,13 @@ class SecureKeyVault(
           } else {
             baseEntry
           }
-        val meta = metadataMap[entry.id] ?: ProviderModelMetadata()
-        val keyEntries = buildApiKeyEntriesLocked(entry.keystoreAlias, meta, unlocked)
-        val configured = keyEntries.isNotEmpty()
-        val baseModels =
-          meta.fetchedModels.ifEmpty { entry.defaultModels }
-        val resolvedModels =
-          baseModels.map { model ->
-            val resolvedTier: ModelTier
-            val resolvedLabel: String?
-            if (model.tier == ModelTier.UNKNOWN) {
-              val (tier, label) = ModelTierClassifier.classify(entry.id, model.id)
-              resolvedTier = tier
-              resolvedLabel = model.pricingLabel ?: label
-            } else {
-              resolvedTier = model.tier
-              resolvedLabel = model.pricingLabel
-            }
-            val resolvedCats =
-              model.categories.ifEmpty {
-                ModelCategoryClassifier.classify(
-                  modelId = model.id,
-                  displayName = model.displayName,
-                  tier = resolvedTier,
-                  supportsToolCalling = model.supportsToolCalling,
-                  supportsVision = model.supportsVision,
-                )
-              }
-            model.copy(
-              tier = resolvedTier,
-              pricingLabel = resolvedLabel,
-              categories = resolvedCats,
-            )
-          }
-        val effectiveEnabled =
-          if (meta.enabledModelIds.isNotEmpty()) {
-            meta.enabledModelIds
-          } else if (!entry.requiresApiKey && entry.defaultModel.isNotBlank()) {
-            listOf(entry.defaultModel)
-          } else {
-            emptyList()
-          }
-        SavedProviderConfig(
-          providerId = entry.id,
-          displayName = entry.displayName,
-          slug = entry.slug,
-          protocol = entry.protocol,
-          baseUrl = entry.defaultBaseUrl,
-          keystoreAlias = keyEntries.firstOrNull()?.alias ?: entry.keystoreAlias,
-          defaultModel = entry.defaultModel,
-          isCustom = false,
-          isKeyConfigured = configured,
-          maskedKeyPreview = keyEntries.firstOrNull()?.maskedPreview,
-          fetchedModels = resolvedModels,
-          enabledModelIds = effectiveEnabled,
-          apiKeys = keyEntries,
-          keyRoutingMode = meta.keyRoutingMode,
-          requiresApiKey = entry.requiresApiKey,
-          apiKeyPortalUrl = entry.apiKeyPortalUrl,
-        )
+        buildCatalogProviderConfigLocked(entry, metadataMap, unlocked)
       }
+
+    val remoteDiscoveredKeyless =
+      remoteCatalogOverrides.values
+        .filter { !it.requiresApiKey && it.id !in preconfiguredIds }
+        .map { entry -> buildCatalogProviderConfigLocked(entry, metadataMap, unlocked) }
 
     val customs =
       customDefs.map { def ->
@@ -953,7 +901,78 @@ class SecureKeyVault(
         )
       }
 
-    return defaults + customs
+    return defaults + remoteDiscoveredKeyless + customs
+  }
+
+  private fun buildCatalogProviderConfigLocked(
+    entry: ProviderCatalogEntry,
+    metadataMap: Map<String, ProviderModelMetadata>,
+    unlocked: Boolean,
+  ): SavedProviderConfig {
+    val meta = metadataMap[entry.id] ?: ProviderModelMetadata()
+    val keyEntries = buildApiKeyEntriesLocked(entry.keystoreAlias, meta, unlocked)
+    val configured = keyEntries.isNotEmpty()
+    val baseModels = meta.fetchedModels.ifEmpty { entry.defaultModels }
+    val resolvedModels =
+      baseModels.map { model ->
+        val resolvedTier: ModelTier
+        val resolvedLabel: String?
+        if (model.tier == ModelTier.UNKNOWN) {
+          val (tier, label) = ModelTierClassifier.classify(entry.id, model.id)
+          resolvedTier = tier
+          resolvedLabel = model.pricingLabel ?: label
+        } else {
+          resolvedTier = model.tier
+          resolvedLabel = model.pricingLabel
+        }
+        val resolvedCats =
+          model.categories.ifEmpty {
+            ModelCategoryClassifier.classify(
+              modelId = model.id,
+              displayName = model.displayName,
+              tier = resolvedTier,
+              supportsToolCalling = model.supportsToolCalling,
+              supportsVision = model.supportsVision,
+            )
+          }
+        model.copy(
+          tier = resolvedTier,
+          pricingLabel = resolvedLabel,
+          categories = resolvedCats,
+        )
+      }
+    val effectiveEnabled =
+      if (meta.enabledModelIds.isNotEmpty()) {
+        meta.enabledModelIds
+      } else if (!entry.requiresApiKey) {
+        if (entry.id == "kilo-gateway-free") {
+          listOf(entry.defaultModel.ifBlank { "kilo-auto/free" })
+        } else {
+          (entry.defaultModels.map { it.id } + entry.defaultModel)
+            .filter { it.isNotBlank() }
+            .distinct()
+        }
+      } else {
+        emptyList()
+      }
+    return SavedProviderConfig(
+      providerId = entry.id,
+      displayName = entry.displayName,
+      slug = entry.slug,
+      protocol = entry.protocol,
+      baseUrl = entry.defaultBaseUrl,
+      keystoreAlias = keyEntries.firstOrNull()?.alias ?: entry.keystoreAlias,
+      defaultModel = entry.defaultModel,
+      isCustom = false,
+      isKeyConfigured = configured,
+      maskedKeyPreview = keyEntries.firstOrNull()?.maskedPreview,
+      fetchedModels = resolvedModels,
+      enabledModelIds = effectiveEnabled,
+      apiKeys = keyEntries,
+      keyRoutingMode = meta.keyRoutingMode,
+      requiresApiKey = entry.requiresApiKey,
+      apiKeyPortalUrl = entry.apiKeyPortalUrl,
+    )
   }
 
   private fun buildApiKeyEntriesLocked(
@@ -1398,7 +1417,8 @@ class SecureKeyVault(
     return CUSTOM_ALIAS_REGEX.matches(alias) ||
       CUSTOM_SANDBOX_ALIAS_REGEX.matches(alias) ||
       PROVIDER_MULTI_KEY_ALIAS_REGEX.matches(alias) ||
-      CONNECTOR_ENV_ALIAS_REGEX.matches(alias)
+      CONNECTOR_ENV_ALIAS_REGEX.matches(alias) ||
+      KEYLESS_ALIAS_REGEX.matches(alias)
   }
 
   private fun generateUniqueMultiKeyAlias(providerId: String, existingAliases: Set<String>): String {
@@ -1502,6 +1522,7 @@ class SecureKeyVault(
     private val CUSTOM_SANDBOX_ALIAS_REGEX = Regex("^byok_custom_sbx_[a-z0-9_]{2,48}$")
     private val PROVIDER_MULTI_KEY_ALIAS_REGEX = Regex("^byok_pkey_[a-z0-9_]{2,64}$")
     private val CONNECTOR_ENV_ALIAS_REGEX = Regex("^byok_conn_[a-z0-9_]{2,110}$")
+    private val KEYLESS_ALIAS_REGEX = Regex("^byok_[a-z0-9_]{2,48}_keyless$")
 
     fun connectorEnvAlias(connectorId: String, envKey: String): String {
       val cleanConn =

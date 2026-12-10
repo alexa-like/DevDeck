@@ -1,5 +1,7 @@
 package com.shellpilot.app.data.llm
 
+import com.shellpilot.app.data.backend.ExecutionEndpointTarget
+import com.shellpilot.app.data.backend.ManagedAiProxyClient
 import com.shellpilot.app.data.connector.ConnectorRepository
 import com.shellpilot.app.domain.diff.UnifiedDiffGenerator
 import com.shellpilot.app.domain.agent.AgentToolRegistry
@@ -80,6 +82,7 @@ class LiveAgentLlmClient(
   private val projectRulesMaxChars: Int = DEFAULT_PROJECT_RULES_MAX_CHARS,
   private val connectorRepository: ConnectorRepository? = null,
   private val onTelemetryEvent: ((providerId: String, modelId: String, ok: Boolean, httpStatus: Int?, latencyMs: Long) -> Unit)? = null,
+  private val managedAiProxyClient: ManagedAiProxyClient? = null,
 ) : AgentLlmClient {
 
   private val callCounter = AtomicInteger(500)
@@ -214,13 +217,24 @@ class LiveAgentLlmClient(
   ): Result<List<ProviderModelInfo>> =
     withContext(ioDispatcher) {
       runCatching {
-        val keys = ProviderModelRouter.resolveCandidateKeys(provider, keyVault)
+        if (!provider.requiresApiKey) {
+          managedAiProxyClient?.ensureSynced(force = false)
+        }
+        val effectiveProvider =
+          if (!provider.requiresApiKey) {
+            keyVault.observeProviderConfigs().value
+              .firstOrNull { it.providerId == provider.providerId }
+              ?: provider
+          } else {
+            provider
+          }
+        val keys = ProviderModelRouter.resolveCandidateKeys(effectiveProvider, keyVault)
         if (keys.isEmpty()) {
-          throw IllegalStateException("Save an API key for ${provider.displayName} first.")
+          throw IllegalStateException("Save an API key for ${effectiveProvider.displayName} first.")
         }
         val effectiveBase =
           ProviderModelRouter.resolveValidatedUrl(
-            baseUrlOverride?.takeIf { it.isNotBlank() } ?: provider.baseUrl
+            baseUrlOverride?.takeIf { it.isNotBlank() } ?: effectiveProvider.baseUrl
           )
 
         var lastError: Throwable? = null
@@ -434,6 +448,25 @@ class LiveAgentLlmClient(
   ): Result<LlmTurnResponse> =
     withContext(ioDispatcher) {
       runCatching {
+        val initialSelection = selectionOverride ?: keyVault.observeChatModelSelection().value
+        val mayRouteKeyless =
+          initialSelection is ChatModelSelection.GlobalAuto ||
+            allowCrossProviderEscalation ||
+            when (initialSelection) {
+              is ChatModelSelection.ProviderAuto ->
+                keyVault.observeProviderConfigs().value
+                  .firstOrNull { it.providerId == initialSelection.providerId }
+                  ?.requiresApiKey == false
+              is ChatModelSelection.SpecificModel ->
+                keyVault.observeProviderConfigs().value
+                  .firstOrNull { it.providerId == initialSelection.providerId }
+                  ?.requiresApiKey == false
+              is ChatModelSelection.GlobalAuto -> true
+            }
+        if (mayRouteKeyless) {
+          managedAiProxyClient?.ensureSynced(force = false)
+        }
+
         val candidates =
           ProviderModelRouter.resolveCandidates(
             keyVault = keyVault,
@@ -477,40 +510,113 @@ class LiveAgentLlmClient(
 
         for (candidate in candidates) {
           currentCoroutineContext().ensureActive()
-          val streamedInAttempt = StringBuilder()
-          var toolCallStarted = false
-          val attemptStartNs = System.nanoTime()
+          val targets =
+            managedAiProxyClient?.resolveExecutionTargets(candidate)
+              ?: listOf(ExecutionEndpointTarget(baseUrl = candidate.baseUrl, viaManagedProxy = false))
+          var candidateSuccessRaw: RawLlmResult? = null
+          var candidateFailureErr: Throwable? = null
+
           onEvent(LlmStreamEvent.ProviderSelected(candidate.provider.providerId, candidate.modelId))
-          val attemptResult =
-            try {
-              val streamAttempt: suspend () -> RawLlmResult = {
-                streamCandidateWithTtft(candidate, systemPrompt, turns, mode) { event ->
-                  when (event) {
-                    is LlmStreamEvent.TextDelta -> streamedInAttempt.append(event.text)
-                    is LlmStreamEvent.ToolCallStarted -> toolCallStarted = true
-                    is LlmStreamEvent.Usage ->
-                      healthTracker.recordTokenUsage(
-                        providerId = candidate.provider.providerId,
-                        inputTokens = event.inputTokens,
-                        outputTokens = event.outputTokens,
-                      )
-                    else -> Unit
+
+          for (targetIdx in targets.indices) {
+            val target = targets[targetIdx]
+            val hasNextTarget = targetIdx < targets.lastIndex
+            val streamedInAttempt = StringBuilder()
+            var toolCallStarted = false
+            val attemptStartNs = System.nanoTime()
+
+            val targetResult =
+              try {
+                val raw =
+                  streamCandidateWithTtft(
+                    candidate = candidate,
+                    systemPrompt = systemPrompt,
+                    turns = turns,
+                    mode = mode,
+                    baseUrlOverrideForTarget = target.baseUrl,
+                    extraHeaders = target.extraHeaders,
+                  ) { event ->
+                    when (event) {
+                      is LlmStreamEvent.TextDelta -> streamedInAttempt.append(event.text)
+                      is LlmStreamEvent.ToolCallStarted -> toolCallStarted = true
+                      is LlmStreamEvent.Usage ->
+                        healthTracker.recordTokenUsage(
+                          providerId = candidate.provider.providerId,
+                          inputTokens = event.inputTokens,
+                          outputTokens = event.outputTokens,
+                        )
+                      else -> Unit
+                    }
+                    onEvent(event)
                   }
-                  onEvent(event)
+                Result.success(raw)
+              } catch (ce: CancellationException) {
+                throw ce
+              } catch (t: Throwable) {
+                if (!currentCoroutineContext().isActive) {
+                  throw CancellationException("LLM request cancelled by operator", t)
                 }
-              }
-              val raw = streamAttempt()
-              Result.success(raw)
-            } catch (ce: CancellationException) {
-              throw ce
-            } catch (t: Throwable) {
-              if (!currentCoroutineContext().isActive) {
-                throw CancellationException("LLM request cancelled by operator", t)
-              }
-              val failureLatencyMs = ((System.nanoTime() - attemptStartNs) / 1_000_000L).coerceAtLeast(1L)
-              healthTracker.recordFailure(candidate, t)
-              if (!candidate.provider.requiresApiKey && candidate.apiKey.isBlank()) {
+                val failureLatencyMs =
+                  ((System.nanoTime() - attemptStartNs) / 1_000_000L).coerceAtLeast(1L)
                 val httpStatus = (t as? ProviderHttpException)?.statusCode
+                managedAiProxyClient?.reportAttemptOutcome(
+                  candidate = candidate,
+                  viaManagedProxy = target.viaManagedProxy,
+                  ok = false,
+                  httpStatus = httpStatus,
+                  latencyMs = failureLatencyMs,
+                  error = t,
+                )
+                if (streamedInAttempt.isNotEmpty() || toolCallStarted) {
+                  throw LlmStreamInterruptedException(
+                    partialText = streamedInAttempt.toString(),
+                    toolCallStarted = toolCallStarted,
+                    cause = t,
+                  )
+                }
+                Result.failure(t)
+              }
+
+            if (targetResult.isSuccess) {
+              val elapsedMs = ((System.nanoTime() - attemptStartNs) / 1_000_000L).coerceAtLeast(1L)
+              healthTracker.recordSuccess(candidate, elapsedMs)
+              managedAiProxyClient?.reportAttemptOutcome(
+                candidate = candidate,
+                viaManagedProxy = target.viaManagedProxy,
+                ok = true,
+                httpStatus = 200,
+                latencyMs = elapsedMs,
+              )
+              if (managedAiProxyClient == null &&
+                !candidate.provider.requiresApiKey &&
+                candidate.apiKey.isBlank()
+              ) {
+                onTelemetryEvent?.invoke(
+                  candidate.provider.providerId,
+                  candidate.modelId,
+                  true,
+                  200,
+                  elapsedMs,
+                )
+              }
+              candidateSuccessRaw = targetResult.getOrThrow()
+              break
+            } else {
+              val err = targetResult.exceptionOrNull() ?: IllegalStateException("Provider request failed.")
+              candidateFailureErr = err
+              // If the managed proxy relay failed before fallback, transparently try direct target next
+              // without penalizing the underlying keyless model health yet.
+              if (target.viaManagedProxy && hasNextTarget) {
+                continue
+              }
+              val failureLatencyMs =
+                ((System.nanoTime() - attemptStartNs) / 1_000_000L).coerceAtLeast(1L)
+              healthTracker.recordFailure(candidate, err)
+              if (managedAiProxyClient == null &&
+                !candidate.provider.requiresApiKey &&
+                candidate.apiKey.isBlank()
+              ) {
+                val httpStatus = (err as? ProviderHttpException)?.statusCode
                 onTelemetryEvent?.invoke(
                   candidate.provider.providerId,
                   candidate.modelId,
@@ -519,35 +625,17 @@ class LiveAgentLlmClient(
                   failureLatencyMs,
                 )
               }
-              Result.failure(t)
             }
+          }
 
-          if (attemptResult.isSuccess) {
-            val elapsedMs = ((System.nanoTime() - attemptStartNs) / 1_000_000L).coerceAtLeast(1L)
-            healthTracker.recordSuccess(candidate, elapsedMs)
-            if (!candidate.provider.requiresApiKey && candidate.apiKey.isBlank()) {
-              onTelemetryEvent?.invoke(
-                candidate.provider.providerId,
-                candidate.modelId,
-                true,
-                200,
-                elapsedMs,
-              )
-            }
+          if (candidateSuccessRaw != null) {
             winningCandidate = candidate
-            winningRaw = attemptResult.getOrThrow()
+            winningRaw = candidateSuccessRaw
             break
           } else {
-            val err = attemptResult.exceptionOrNull() ?: IllegalStateException("Provider request failed.")
+            val err = candidateFailureErr ?: IllegalStateException("Provider request failed.")
             candidateFailures.add(candidate to err)
             lastError = err
-            if (streamedInAttempt.isNotEmpty() || toolCallStarted) {
-              throw LlmStreamInterruptedException(
-                partialText = streamedInAttempt.toString(),
-                toolCallStarted = toolCallStarted,
-                cause = lastError ?: IllegalStateException("Streaming failed mid-response."),
-              )
-            }
           }
         }
 
@@ -592,6 +680,8 @@ class LiveAgentLlmClient(
     systemPrompt: String,
     turns: List<NormalizedTurn>,
     mode: AgentMode,
+    baseUrlOverrideForTarget: String = candidate.baseUrl,
+    extraHeaders: Map<String, String> = emptyMap(),
     onEvent: (LlmStreamEvent) -> Unit,
   ): RawLlmResult =
     supervisorScope {
@@ -617,7 +707,7 @@ class LiveAgentLlmClient(
             when {
               candidate.provider.providerId == AI_HORDE_PROVIDER_ID ->
                 callAiHorde(
-                  baseUrl = candidate.baseUrl,
+                  baseUrl = baseUrlOverrideForTarget,
                   modelId = candidate.modelId,
                   apiKey = candidate.apiKey,
                   systemPrompt = systemPrompt,
@@ -626,15 +716,15 @@ class LiveAgentLlmClient(
                 )
               candidate.provider.protocol == LlmProviderType.GEMINI ->
                 callGeminiSse(
-                  candidate.baseUrl, candidate.modelId, candidate.apiKey, systemPrompt, turns, mode, emit,
+                  baseUrlOverrideForTarget, candidate.modelId, candidate.apiKey, systemPrompt, turns, mode, emit,
                 )
               candidate.provider.protocol == LlmProviderType.ANTHROPIC ->
                 callAnthropicSse(
-                  candidate.baseUrl, candidate.modelId, candidate.apiKey, systemPrompt, turns, mode, emit,
+                  baseUrlOverrideForTarget, candidate.modelId, candidate.apiKey, systemPrompt, turns, mode, emit,
                 )
               else ->
                 callOpenAiSse(
-                  baseUrl = candidate.baseUrl,
+                  baseUrl = baseUrlOverrideForTarget,
                   modelId = candidate.modelId,
                   apiKey = candidate.apiKey,
                   systemPrompt = systemPrompt,
@@ -643,6 +733,7 @@ class LiveAgentLlmClient(
                   supportsTools = supportsTools,
                   supportsVision = supportsVision,
                   relaxToolSchema = relaxToolSchema,
+                  extraHeaders = extraHeaders,
                   onEvent = emit,
                 )
             }
@@ -1282,6 +1373,7 @@ class LiveAgentLlmClient(
     supportsTools: Boolean,
     supportsVision: Boolean = true,
     relaxToolSchema: Boolean = false,
+    extraHeaders: Map<String, String> = emptyMap(),
     onEvent: (LlmStreamEvent) -> Unit,
   ): RawLlmResult {
     val cleanApiKey = apiKey.trim()
@@ -1337,6 +1429,11 @@ class LiveAgentLlmClient(
           .header("X-Client-ID", instanceId)
           .header("X-Session-ID", instanceId)
           .header("Accept", "text/event-stream")
+      extraHeaders.forEach { (headerName, headerValue) ->
+        if (headerName.isNotBlank() && headerValue.isNotBlank()) {
+          requestBuilder.header(headerName, headerValue)
+        }
+      }
       if (cleanApiKey.isNotBlank()) requestBuilder.header("Authorization", "Bearer $cleanApiKey")
       return requestBuilder.post(payload.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
     }

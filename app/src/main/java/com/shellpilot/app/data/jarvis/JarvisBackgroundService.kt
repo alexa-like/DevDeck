@@ -15,10 +15,14 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.shellpilot.app.BuildConfig
 import com.shellpilot.app.MainActivity
 import com.shellpilot.app.R
+import com.shellpilot.app.data.backend.ManagedAiProxyClient
+import com.shellpilot.app.data.backend.ShellPilotBackendClient
 import com.shellpilot.app.data.connector.ConnectorRepository
 import com.shellpilot.app.data.llm.LiveAgentLlmClient
+import com.shellpilot.app.data.llm.ProviderHealthTracker
 import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
 import com.shellpilot.app.data.local.prefs.UserPreferencesRepository
 import com.shellpilot.app.data.security.SecureKeyVault
@@ -107,6 +111,8 @@ class JarvisBackgroundService : Service() {
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var ownedFallbackEngine: JarvisEngine? = null
+  private var fallbackManagedProxyClient: ManagedAiProxyClient? = null
+  @Volatile private var configuredBackendUrl: String = BuildConfig.SHELLPILOT_BACKEND_URL.trim().trimEnd('/')
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -153,11 +159,19 @@ class JarvisBackgroundService : Service() {
     JarvisRuntimeBridge.markServiceRunning(true)
 
     serviceScope.launch {
+      val prefs =
+        runCatching { UserPreferencesRepository.create(applicationContext).preferencesFlow.first() }
+          .getOrNull()
+      if (prefs != null) {
+        configuredBackendUrl =
+          prefs.sharedBackendUrl.trim().trimEnd('/').ifBlank {
+            BuildConfig.SHELLPILOT_BACKEND_URL.trim().trimEnd('/')
+          }
+      }
       val resolvedConfig =
         JarvisRuntimeBridge.activeConfigProvider?.invoke()
-          ?: runCatching {
-            UserPreferencesRepository.create(applicationContext).preferencesFlow.first().jarvisConfig
-          }.getOrDefault(config)
+          ?: prefs?.jarvisConfig
+          ?: config
 
       val engine = JarvisRuntimeBridge.activeEngine ?: getOrCreateFallbackEngine()
       if (!resolvedConfig.isEnabled || !resolvedConfig.wakeWordEnabled || !resolvedConfig.backgroundListeningEnabled) {
@@ -212,11 +226,21 @@ class JarvisBackgroundService : Service() {
         legacyMigrationSourceDir = File(appCtx.filesDir, "workspaces"),
       )
     val connectorRepo = ConnectorRepository(appCtx, keyVault)
+    val healthTracker = ProviderHealthTracker()
+    val managedProxy =
+      ManagedAiProxyClient(
+        backendClient = ShellPilotBackendClient(),
+        keyVault = keyVault,
+        healthTracker = healthTracker,
+        backendUrlProvider = { configuredBackendUrl },
+      ).also { fallbackManagedProxyClient = it }
     val llmClient =
       LiveAgentLlmClient(
         keyVault = keyVault,
         fileRepository = fileRepo,
+        healthTracker = healthTracker,
         connectorRepository = connectorRepo,
+        managedAiProxyClient = managedProxy,
       )
     return JarvisEngine(context = appCtx, llmClient = llmClient).also { engine ->
       engine.updateProviderConfigs(keyVault.observeProviderConfigs().value)
@@ -283,6 +307,8 @@ class JarvisBackgroundService : Service() {
     JarvisRuntimeBridge.markServiceRunning(false)
     ownedFallbackEngine?.release()
     ownedFallbackEngine = null
+    fallbackManagedProxyClient?.close()
+    fallbackManagedProxyClient = null
     serviceScope.cancel()
     super.onDestroy()
   }

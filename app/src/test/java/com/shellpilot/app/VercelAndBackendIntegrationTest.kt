@@ -2,13 +2,17 @@ package com.shellpilot.app
 
 import android.net.Uri
 import android.util.Base64
+import androidx.test.core.app.ApplicationProvider
 import com.shellpilot.app.data.auth.VercelOAuthPkce
+import com.shellpilot.app.data.backend.ManagedAiProxyClient
 import com.shellpilot.app.data.backend.ShellPilotBackendClient
 import com.shellpilot.app.data.git.ExternalConnectorClient
+import com.shellpilot.app.data.llm.LiveAgentLlmClient
 import com.shellpilot.app.data.llm.ProviderHealthTracker
 import com.shellpilot.app.data.llm.ProviderHttpException
 import com.shellpilot.app.data.llm.RoutedCandidate
 import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
+import com.shellpilot.app.data.security.SecureKeyVault
 import com.shellpilot.app.domain.agent.AgentOrchestrator
 import com.shellpilot.app.domain.agent.AgentToolRegistry
 import com.shellpilot.app.domain.agent.FileToolExecutor
@@ -523,6 +527,450 @@ class VercelAndBackendIntegrationTest {
     assertTrue("Remote positive trust hint must improve score ($afterRemote < $beforeRemote)", afterRemote < beforeRemote)
     assertEquals(beforeRemote - 2, afterRemote)
   }
+
+  @Test
+  fun `managedAiProxyClient syncs dynamic keyless catalog into SecureKeyVault with TTL caching`() =
+    runBlocking {
+      val backendServer = MockWebServer()
+      var catalogCalls = 0
+      backendServer.dispatcher =
+        object : Dispatcher() {
+          override fun dispatch(request: RecordedRequest): MockResponse {
+            return when (request.path) {
+              "/api/capabilities" ->
+                MockResponse()
+                  .setResponseCode(200)
+                  .setBody(
+                    """
+                    {
+                      "oauthEnabled": false,
+                      "vercelConnectModes": ["token"],
+                      "keylessRoutingMode": "direct_device",
+                      "requiresDeveloperAiKeys": false,
+                      "supportsSharedTelemetry": true
+                    }
+                    """.trimIndent()
+                  )
+              "/api/catalog" -> {
+                catalogCalls++
+                MockResponse()
+                  .setResponseCode(200)
+                  .setBody(
+                    """
+                    {
+                      "version": "2026.12.2",
+                      "providers": [
+                        {
+                          "id": "pollinations",
+                          "slug": "pollinations",
+                          "displayName": "Pollinations AI",
+                          "protocol": "OPENAI_COMPATIBLE",
+                          "baseUrl": "https://gen.pollinations.ai/v1",
+                          "defaultModel": "openai",
+                          "requiresApiKey": false,
+                          "models": [
+                            { "id": "openai", "displayName": "OpenAI", "tier": "FREE", "supportsToolCalling": true, "supportsVision": true },
+                            { "id": "openai-fast", "displayName": "OpenAI Fast", "tier": "FREE", "supportsToolCalling": true, "supportsVision": true },
+                            { "id": "qwen-coder", "displayName": "Qwen Coder", "tier": "FREE", "supportsToolCalling": true, "supportsVision": false }
+                          ]
+                        },
+                        {
+                          "id": "open-free-mesh",
+                          "slug": "open-free-mesh",
+                          "displayName": "Open Free Mesh",
+                          "protocol": "OPENAI_COMPATIBLE",
+                          "baseUrl": "https://mesh.example.com/v1",
+                          "defaultModel": "mesh-coder-free",
+                          "requiresApiKey": false,
+                          "models": [
+                            { "id": "mesh-coder-free", "displayName": "Mesh Coder", "tier": "FREE", "supportsToolCalling": true, "supportsVision": false }
+                          ]
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                  )
+              }
+              "/api/health" ->
+                MockResponse()
+                  .setResponseCode(200)
+                  .setBody(
+                    """
+                    {
+                      "models": [
+                        {
+                          "providerId": "open-free-mesh",
+                          "modelId": "mesh-coder-free",
+                          "successCount": 25,
+                          "failureCount": 0,
+                          "rateLimitCount": 0,
+                          "successRate": 1.0,
+                          "medianLatencyMs": 400,
+                          "trustAdjustment": -6,
+                          "lastHttpStatus": 200
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                  )
+              else -> MockResponse().setResponseCode(404)
+            }
+          }
+        }
+      backendServer.start()
+      val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+      val prefs =
+        context.getSharedPreferences(
+          "vault_test_${System.nanoTime()}",
+          android.content.Context.MODE_PRIVATE,
+        )
+      val vault = SecureKeyVault(context, preferencesOverride = prefs)
+      val tracker = ProviderHealthTracker()
+      val backendUrl = backendServer.url("/").toString().trimEnd('/')
+      var clock = 1_000_000L
+      val proxyClient =
+        ManagedAiProxyClient(
+          backendClient = ShellPilotBackendClient(),
+          keyVault = vault,
+          healthTracker = tracker,
+          backendUrlProvider = { backendUrl },
+          nowMs = { clock },
+        )
+      try {
+        proxyClient.ensureSynced(force = false).getOrThrow()
+        assertEquals(1, catalogCalls)
+
+        val providers = vault.observeProviderConfigs().value
+        val pollinations = providers.first { it.providerId == "pollinations" }
+        assertTrue(pollinations.enabledModelIds.containsAll(listOf("openai", "openai-fast", "qwen-coder")))
+
+        val discovered = providers.firstOrNull { it.providerId == "open-free-mesh" }
+        assertNotNull("Remote-only keyless catalog provider must be registered automatically", discovered)
+        assertFalse(discovered!!.requiresApiKey)
+        assertEquals("https://mesh.example.com/v1", discovered.baseUrl)
+        assertTrue(discovered.enabledModelIds.contains("mesh-coder-free"))
+        assertEquals(-3, tracker.trustScoreAdjustment("open-free-mesh", "mesh-coder-free"))
+
+        // Second sync within TTL must hit cache without re-fetching /api/catalog
+        clock += 5_000L
+        proxyClient.ensureSynced(force = false).getOrThrow()
+        assertEquals(1, catalogCalls)
+      } finally {
+        proxyClient.close()
+        backendServer.shutdown()
+      }
+    }
+
+  @Test
+  fun `liveAgentLlmClient with managedAiProxyClient routes direct keyless providers, fails over, and reports anonymous telemetry`() =
+    runBlocking {
+      val backendServer = MockWebServer()
+      val providerServer = MockWebServer()
+      val telemetryEvents = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
+      val sseDoneChunk =
+        "data: {\"id\":\"cmpl_1\",\"choices\":[{\"delta\":{\"content\":\"Hello from Kilo\"}}]}\n\n" +
+          "data: {\"id\":\"cmpl_1\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+          "data: [DONE]\n\n"
+
+      backendServer.dispatcher =
+        object : Dispatcher() {
+          override fun dispatch(request: RecordedRequest): MockResponse {
+            return when (request.path) {
+              "/api/capabilities" ->
+                MockResponse()
+                  .setResponseCode(200)
+                  .setBody(
+                    """
+                    {
+                      "oauthEnabled": false,
+                      "vercelConnectModes": ["token"],
+                      "keylessRoutingMode": "direct_device",
+                      "requiresDeveloperAiKeys": false,
+                      "supportsSharedTelemetry": true
+                    }
+                    """.trimIndent()
+                  )
+              "/api/catalog" ->
+                MockResponse()
+                  .setResponseCode(200)
+                  .setBody(
+                    """
+                    {
+                      "version": "2026.12.2",
+                      "providers": [
+                        {
+                          "id": "pollinations",
+                          "slug": "pollinations",
+                          "displayName": "Pollinations AI",
+                          "protocol": "OPENAI_COMPATIBLE",
+                          "baseUrl": "${providerServer.url("/pollinations/v1")}",
+                          "defaultModel": "openai",
+                          "requiresApiKey": false,
+                          "models": [
+                            { "id": "openai", "displayName": "OpenAI", "tier": "FREE", "supportsToolCalling": true, "supportsVision": true }
+                          ]
+                        },
+                        {
+                          "id": "kilo-gateway-free",
+                          "slug": "kilo-free",
+                          "displayName": "Kilo Gateway",
+                          "protocol": "OPENAI_COMPATIBLE",
+                          "baseUrl": "${providerServer.url("/kilo/v1")}",
+                          "defaultModel": "kilo-auto/free",
+                          "requiresApiKey": false,
+                          "models": [
+                            { "id": "kilo-auto/free", "displayName": "Kilo Auto", "tier": "FREE", "supportsToolCalling": true, "supportsVision": false }
+                          ]
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                  )
+              "/api/health" ->
+                MockResponse().setResponseCode(200).setBody("""{"models":[]}""")
+              "/api/telemetry" -> {
+                telemetryEvents.add(JSONObject(request.body.readUtf8()))
+                MockResponse().setResponseCode(202).setBody("""{"ok":true}""")
+              }
+              else -> MockResponse().setResponseCode(404)
+            }
+          }
+        }
+
+      providerServer.dispatcher =
+        object : Dispatcher() {
+          override fun dispatch(request: RecordedRequest): MockResponse {
+            val path = request.path.orEmpty()
+            return when {
+              path.startsWith("/pollinations/") ->
+                MockResponse().setResponseCode(503).setBody("""{"error":"upstream busy"}""")
+              path.startsWith("/kilo/") ->
+                MockResponse()
+                  .setResponseCode(200)
+                  .setHeader("Content-Type", "text/event-stream")
+                  .setBody(sseDoneChunk)
+              else -> MockResponse().setResponseCode(404)
+            }
+          }
+        }
+
+      backendServer.start()
+      providerServer.start()
+      val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+      val prefs =
+        context.getSharedPreferences(
+          "vault_routing_${System.nanoTime()}",
+          android.content.Context.MODE_PRIVATE,
+        )
+      val vault = SecureKeyVault(context, preferencesOverride = prefs)
+      val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_keyless_route"))
+      repo.ensureProjectInitialized("demo")
+      val tracker = ProviderHealthTracker()
+      val backendUrl = backendServer.url("/").toString().trimEnd('/')
+      val proxyClient =
+        ManagedAiProxyClient(
+          backendClient = ShellPilotBackendClient(),
+          keyVault = vault,
+          healthTracker = tracker,
+          backendUrlProvider = { backendUrl },
+        )
+      val llmClient =
+        LiveAgentLlmClient(
+          keyVault = vault,
+          fileRepository = repo,
+          healthTracker = tracker,
+          managedAiProxyClient = proxyClient,
+        )
+
+      try {
+        val project = ProjectContext("demo", "Demo", "main", "ubuntu", "/root/demo")
+        val response =
+          llmClient.planNextTurn(
+            project = project,
+            conversation = listOf(AgentMessage("u1", false, "NOW", "Say hello and check files")),
+            workspaceFiles = listOf("README.md"),
+            mode = AgentMode.BUILD,
+            effort = AgentEffort.MEDIUM,
+          ) {}.getOrThrow()
+
+        assertEquals("Hello from Kilo", response.assistantMessage)
+        assertEquals("kilo-auto/free", response.modelUsed)
+
+        // Allow async anonymous telemetry coroutines to land on MockWebServer.
+        withTimeout(3_000L) {
+          while (telemetryEvents.size < 2) {
+            kotlinx.coroutines.delay(25L)
+          }
+        }
+        val polEvent = telemetryEvents.first { it.getString("providerId") == "pollinations" }
+        assertFalse(polEvent.getBoolean("ok"))
+        assertEquals(503, polEvent.getInt("httpStatus"))
+        assertFalse(polEvent.has("prompt"))
+        assertFalse(polEvent.has("apiKey"))
+
+        val kiloEvent = telemetryEvents.first { it.getString("providerId") == "kilo-gateway-free" }
+        assertTrue(kiloEvent.getBoolean("ok"))
+        assertEquals(200, kiloEvent.getInt("httpStatus"))
+      } finally {
+        proxyClient.close()
+        backendServer.shutdown()
+        providerServer.shutdown()
+      }
+    }
+
+  @Test
+  fun `managedAiProxyClient routes via managed_proxy when advertised, fails over to direct_device, and never proxies BYOK keys`() =
+    runBlocking {
+      val backendServer = MockWebServer()
+      val directServer = MockWebServer()
+      var proxyHeaderSeen: String? = null
+      var proxyCallCount = 0
+      var directCallCount = 0
+      val sseDirect =
+        "data: {\"id\":\"cmpl_d\",\"choices\":[{\"delta\":{\"content\":\"Direct fallback reply\"}}]}\n\n" +
+          "data: {\"id\":\"cmpl_d\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+          "data: [DONE]\n\n"
+
+      backendServer.dispatcher =
+        object : Dispatcher() {
+          override fun dispatch(request: RecordedRequest): MockResponse {
+            return when (request.path) {
+              "/api/capabilities" ->
+                MockResponse()
+                  .setResponseCode(200)
+                  .setBody(
+                    """
+                    {
+                      "oauthEnabled": false,
+                      "vercelConnectModes": ["token"],
+                      "keylessRoutingMode": "managed_proxy",
+                      "managedProxyPath": "/api/ai/chat/completions",
+                      "requiresDeveloperAiKeys": false,
+                      "supportsSharedTelemetry": true
+                    }
+                    """.trimIndent()
+                  )
+              "/api/catalog" ->
+                MockResponse()
+                  .setResponseCode(200)
+                  .setBody(
+                    """
+                    {
+                      "version": "2026.12.2",
+                      "providers": [
+                        {
+                          "id": "pollinations",
+                          "slug": "pollinations",
+                          "displayName": "Pollinations AI",
+                          "protocol": "OPENAI_COMPATIBLE",
+                          "baseUrl": "${directServer.url("/direct/v1")}",
+                          "defaultModel": "openai",
+                          "requiresApiKey": false,
+                          "models": [
+                            { "id": "openai", "displayName": "OpenAI", "tier": "FREE", "supportsToolCalling": true }
+                          ]
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                  )
+              "/api/health" -> MockResponse().setResponseCode(200).setBody("""{"models":[]}""")
+              "/api/ai/chat/completions" -> {
+                proxyCallCount++
+                proxyHeaderSeen = request.getHeader("X-ShellPilot-Provider")
+                MockResponse().setResponseCode(502).setBody("""{"error":"proxy cold timeout"}""")
+              }
+              "/api/telemetry" -> MockResponse().setResponseCode(202).setBody("""{"ok":true}""")
+              else -> MockResponse().setResponseCode(404)
+            }
+          }
+        }
+
+      directServer.dispatcher =
+        object : Dispatcher() {
+          override fun dispatch(request: RecordedRequest): MockResponse {
+            directCallCount++
+            return MockResponse()
+              .setResponseCode(200)
+              .setHeader("Content-Type", "text/event-stream")
+              .setBody(sseDirect)
+          }
+        }
+
+      backendServer.start()
+      directServer.start()
+      val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+      val prefs =
+        context.getSharedPreferences(
+          "vault_proxy_${System.nanoTime()}",
+          android.content.Context.MODE_PRIVATE,
+        )
+      val vault = SecureKeyVault(context, preferencesOverride = prefs)
+      val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_proxy_fallback"))
+      repo.ensureProjectInitialized("demo")
+      val tracker = ProviderHealthTracker()
+      val backendUrl = backendServer.url("/").toString().trimEnd('/')
+      val proxyClient =
+        ManagedAiProxyClient(
+          backendClient = ShellPilotBackendClient(),
+          keyVault = vault,
+          healthTracker = tracker,
+          backendUrlProvider = { backendUrl },
+        )
+      val llmClient =
+        LiveAgentLlmClient(
+          keyVault = vault,
+          fileRepository = repo,
+          healthTracker = tracker,
+          managedAiProxyClient = proxyClient,
+        )
+
+      try {
+        // Verify BYOK candidates NEVER get routed through the managed proxy
+        val byokProvider =
+          SavedProviderConfig(
+            providerId = "openai",
+            displayName = "OpenAI",
+            slug = "openai",
+            protocol = LlmProviderType.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.openai.com/v1",
+            keystoreAlias = "byok_openai_api_key",
+            requiresApiKey = true,
+          )
+        proxyClient.ensureSynced(force = true).getOrThrow()
+        val byokTargets =
+          proxyClient.resolveExecutionTargets(
+            RoutedCandidate(byokProvider, "gpt-4o", "sk-user-secret", byokProvider.baseUrl)
+          )
+        assertEquals(1, byokTargets.size)
+        assertFalse(byokTargets.first().viaManagedProxy)
+
+        // Verify keyless candidate attempts managed_proxy first, then transparently falls back direct_device
+        vault.setChatModelSelection(
+          ChatModelSelection.SpecificModel("pollinations", "Pollinations AI", "openai")
+        )
+        val project = ProjectContext("demo", "Demo", "main", "ubuntu", "/root/demo")
+        val response =
+          llmClient.planNextTurn(
+            project = project,
+            conversation = listOf(AgentMessage("u1", false, "NOW", "Reply directly")),
+            workspaceFiles = emptyList(),
+            mode = AgentMode.PLAN,
+            effort = AgentEffort.LOW,
+          ) {}.getOrThrow()
+
+        assertEquals(1, proxyCallCount)
+        assertEquals("pollinations", proxyHeaderSeen)
+        assertEquals(1, directCallCount)
+        assertEquals("Direct fallback reply", response.assistantMessage)
+        // After proxy 502, proxy circuit breaker must be in cooldown so next target goes direct
+        assertTrue(proxyClient.state.value.proxyCooldownUntilMs > System.currentTimeMillis())
+      } finally {
+        proxyClient.close()
+        backendServer.shutdown()
+        directServer.shutdown()
+      }
+    }
 
   private class FakeKeyVaultRepository(
     private val secrets: Map<String, String> = emptyMap(),

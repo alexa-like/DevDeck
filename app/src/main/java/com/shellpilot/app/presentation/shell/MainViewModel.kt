@@ -10,6 +10,7 @@ import com.shellpilot.app.data.auth.GitHubAuthManager
 import com.shellpilot.app.data.auth.OpenRouterOAuthPkce
 import com.shellpilot.app.data.auth.VercelOAuthPkce
 import com.shellpilot.app.data.backend.BackendCapabilities
+import com.shellpilot.app.data.backend.ManagedAiProxyClient
 import com.shellpilot.app.data.backend.ShellPilotBackendClient
 import com.shellpilot.app.data.connector.ConnectorRepository
 import com.shellpilot.app.data.git.ExternalConnectorClient
@@ -139,6 +140,13 @@ class MainViewModel(
     PermissionGateManager(connectorRepository),
   private val healthTracker: ProviderHealthTracker = ProviderHealthTracker(),
   private val backendClient: ShellPilotBackendClient = ShellPilotBackendClient(),
+  private val managedAiProxyClient: ManagedAiProxyClient =
+    ManagedAiProxyClient(
+      backendClient = backendClient,
+      keyVault = keyVaultRepository,
+      healthTracker = healthTracker,
+      backendUrlProvider = { BuildConfig.SHELLPILOT_BACKEND_URL.trim().trimEnd('/') },
+    ),
 ) : AndroidViewModel(application) {
 
   private val openRouterOAuthPkce = OpenRouterOAuthPkce()
@@ -249,10 +257,18 @@ class MainViewModel(
     val browserControllerService = BrowserControllerService(application)
     val healthTracker = ProviderHealthTracker()
     val backendClient = ShellPilotBackendClient()
+    val backendUrlRef = AtomicReference<(() -> String)?>(null)
+    val managedAiProxyClient =
+      ManagedAiProxyClient(
+        backendClient = backendClient,
+        keyVault = keyVault,
+        healthTracker = healthTracker,
+        backendUrlProvider = {
+          backendUrlRef.get()?.invoke() ?: BuildConfig.SHELLPILOT_BACKEND_URL.trim().trimEnd('/')
+        },
+      )
     val vercelConnectorStateRef = AtomicReference<(() -> ExternalConnectorState?)?>(null)
     val vercelDeployOutcomeRef = AtomicReference<((VercelDeploymentOutcome) -> Unit)?>(null)
-    val telemetryEventRef =
-      AtomicReference<((String, String, Boolean, Int?, Long) -> Unit)?>(null)
     val agentToolRegistry =
       AgentToolRegistry(
         plugins =
@@ -274,9 +290,7 @@ class MainViewModel(
         healthTracker = healthTracker,
         sandboxTransport = sandboxTransport,
         connectorRepository = connectorRepository,
-        onTelemetryEvent = { providerId, modelId, ok, httpStatus, latencyMs ->
-          telemetryEventRef.get()?.invoke(providerId, modelId, ok, httpStatus, latencyMs)
-        },
+        managedAiProxyClient = managedAiProxyClient,
       )
     val keylessWebSearchClient = KeylessWebSearchClient()
     val workspaceRepository = PersistentWorkspaceRepository(workspaceDao, fileRepository)
@@ -348,7 +362,9 @@ class MainViewModel(
     permissionGateManager = deps.permissionGateManager,
     healthTracker = deps.healthTracker,
     backendClient = deps.backendClient,
+    managedAiProxyClient = deps.managedAiProxyClient,
   ) {
+    deps.backendUrlRef.set { effectiveBackendUrl() }
     deps.vercelConnectorStateRef.set {
       _uiState.value.externalConnectors.firstOrNull { it.type == ExternalConnectorType.VERCEL }
     }
@@ -369,26 +385,6 @@ class MainViewModel(
               NotificationTone.SUCCESS,
             ),
         )
-      }
-    }
-    deps.telemetryEventRef.set { providerId, modelId, ok, httpStatus, latencyMs ->
-      val backendUrl = effectiveBackendUrl()
-      val isPublicCatalogProvider =
-        providerId in setOf("pollinations", "kilo-gateway-free", "ai-horde")
-      if (isPublicCatalogProvider &&
-        backendUrl.isNotBlank() &&
-        _uiState.value.backendCapabilities.supportsSharedTelemetry
-      ) {
-        viewModelScope.launch {
-          backendClient.submitAnonymousTelemetry(
-            rawBaseUrl = backendUrl,
-            providerId = providerId,
-            modelId = modelId,
-            ok = ok,
-            httpStatus = httpStatus,
-            latencyMs = latencyMs,
-          )
-        }
       }
     }
   }
@@ -915,6 +911,18 @@ class MainViewModel(
 
     healthTracker.usageSnapshots
       .onEach { snapshots -> _uiState.update { it.copy(providerUsageSnapshots = snapshots) } }
+      .launchIn(viewModelScope)
+
+    managedAiProxyClient.state
+      .onEach { backendState ->
+        _uiState.update { state ->
+          state.copy(
+            backendCapabilities = backendState.capabilities,
+            isSyncingBackend = backendState.isSyncing,
+            backendSyncStatus = backendState.lastSyncStatus ?: state.backendSyncStatus,
+          )
+        }
+      }
       .launchIn(viewModelScope)
   }
 
@@ -3155,11 +3163,11 @@ class MainViewModel(
           return
         }
         _uiState.update { it.copy(sharedBackendUrl = raw) }
+        val normalized = managedAiProxyClient.resetForUrlChange(effectiveBackendUrl(raw))
         viewModelScope.launch {
           userPreferencesRepository.setSharedBackendUrl(raw)
-          val effective = effectiveBackendUrl(raw)
-          if (effective.isNotBlank()) {
-            syncSharedBackendInternal(effective, silent = false)
+          if (normalized.isNotBlank()) {
+            syncSharedBackendInternal(normalized, silent = false)
           } else {
             _uiState.update {
               it.copy(
@@ -4892,42 +4900,8 @@ class MainViewModel(
     }
 
   private suspend fun syncSharedBackendInternal(baseUrl: String, silent: Boolean) {
-    _uiState.update {
-      it.copy(
-        isSyncingBackend = true,
-        backendSyncStatus = if (silent) it.backendSyncStatus else "Syncing catalog & telemetry...",
-      )
-    }
-    backendClient
-      .syncAll(baseUrl)
-      .onSuccess { res ->
-        if (res.keylessProviders.isNotEmpty()) {
-          keyVaultRepository.applyKeylessCatalogOverrides(res.keylessProviders)
-        }
-        if (res.healthModels.isNotEmpty()) {
-          healthTracker.applyRemoteHealthSnapshots(res.healthModels)
-        }
-        val summary =
-          "Synced ${res.keylessProviders.size} keyless provider(s), ${res.healthModels.size} health metric(s)" +
-            if (res.capabilities.oauthEnabled) " · Vercel OAuth ready" else " · Hobby/Team token mode"
-        _uiState.update {
-          it.copy(
-            isSyncingBackend = false,
-            backendCapabilities = res.capabilities,
-            backendSyncStatus = summary,
-          )
-        }
-      }
-      .onFailure { err ->
-        _uiState.update {
-          it.copy(
-            isSyncingBackend = false,
-            backendSyncStatus =
-              if (silent) null
-              else "Backend sync failed: ${err.message ?: "Network error"}",
-          )
-        }
-      }
+    if (baseUrl.isBlank()) return
+    managedAiProxyClient.ensureSynced(force = true, silent = silent)
   }
 
   private fun updateConnectorState(
@@ -5131,6 +5105,7 @@ class MainViewModel(
         JarvisRuntimeBridge.syncServiceState(getApplication(), _uiState.value.jarvisConfig)
       }
     }
+    managedAiProxyClient.close()
     (marketStreamSource as? MarketStreamEngine)?.close()
     (sandboxTransport as? SandboxTerminalClient)?.close()
   }
