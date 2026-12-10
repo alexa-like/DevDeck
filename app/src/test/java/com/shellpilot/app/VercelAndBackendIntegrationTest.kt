@@ -2,12 +2,22 @@ package com.shellpilot.app
 
 import android.net.Uri
 import android.util.Base64
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.shellpilot.app.data.auth.VercelOAuthPkce
+import com.shellpilot.app.data.backend.BackendCapabilities
+import com.shellpilot.app.data.backend.BackendHealthPingResult
 import com.shellpilot.app.data.backend.ManagedAiProxyClient
 import com.shellpilot.app.data.backend.ShellPilotBackendClient
 import com.shellpilot.app.data.git.ExternalConnectorClient
 import com.shellpilot.app.data.llm.LiveAgentLlmClient
+import com.shellpilot.app.presentation.shell.components.LlmProvidersAndUsagePane
+import com.shellpilot.app.ui.theme.ShellPilotTheme
 import com.shellpilot.app.data.llm.ProviderHealthTracker
 import com.shellpilot.app.data.llm.ProviderHttpException
 import com.shellpilot.app.data.llm.RoutedCandidate
@@ -71,6 +81,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class VercelAndBackendIntegrationTest {
   @get:Rule val tempFolder = TemporaryFolder()
+  @get:Rule val composeRule = createComposeRule()
 
   @Test
   fun `backend client validates HTTPS URLs, syncs capabilities catalog health, and sends anonymous telemetry`() =
@@ -971,6 +982,119 @@ class VercelAndBackendIntegrationTest {
         directServer.shutdown()
       }
     }
+
+  @Test
+  fun `pingHealth measures live latency, parses health status, and updates ManagedAiProxyClient reachability`() =
+    runBlocking {
+      val server = MockWebServer()
+      var failHealth = false
+      server.dispatcher =
+        object : Dispatcher() {
+          override fun dispatch(request: RecordedRequest): MockResponse {
+            return if (request.path == "/api/health") {
+              if (failHealth) {
+                MockResponse().setResponseCode(503).setBody("""{"ok":false}""")
+              } else {
+                MockResponse()
+                  .setResponseCode(200)
+                  .setBody("""{"ok":true,"modelCount":4,"models":[]}""")
+              }
+            } else {
+              MockResponse().setResponseCode(404)
+            }
+          }
+        }
+      server.start()
+      val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+      val prefs =
+        context.getSharedPreferences(
+          "vault_ping_${System.nanoTime()}",
+          android.content.Context.MODE_PRIVATE,
+        )
+      val vault = SecureKeyVault(context, preferencesOverride = prefs)
+      val tracker = ProviderHealthTracker()
+      val baseUrl = server.url("/").toString().trimEnd('/')
+      val backendClient = ShellPilotBackendClient()
+      val proxyClient =
+        ManagedAiProxyClient(
+          backendClient = backendClient,
+          keyVault = vault,
+          healthTracker = tracker,
+          backendUrlProvider = { baseUrl },
+        )
+      try {
+        val okPing = proxyClient.pingHealth(baseUrl).getOrThrow()
+        assertTrue(okPing.ok)
+        assertEquals(200, okPing.httpStatus)
+        assertEquals(4, okPing.trackedModels)
+        assertTrue(okPing.latencyMs >= 1L)
+        assertTrue(okPing.statusLabel.contains("200"))
+        assertTrue(proxyClient.state.value.isReachable)
+
+        failHealth = true
+        val errPing = proxyClient.pingHealth(baseUrl).getOrThrow()
+        assertFalse(errPing.ok)
+        assertEquals(503, errPing.httpStatus)
+        assertTrue(errPing.statusLabel.contains("503"))
+        assertFalse(proxyClient.state.value.isReachable)
+
+        val invalidUrlResult = backendClient.pingHealth("http://not-https.example.com")
+        assertTrue(invalidUrlResult.isFailure)
+      } finally {
+        proxyClient.close()
+        server.shutdown()
+      }
+    }
+
+  @Test
+  fun `llmProvidersAndUsagePane shows Test Connection button and displays health ping latency and status`() {
+    var testedUrl: String? = null
+    composeRule.setContent {
+      ShellPilotTheme {
+        LlmProvidersAndUsagePane(
+          providerConfigs = emptyList(),
+          isTestingKey = false,
+          keyValidationMessage = null,
+          keyValidationSuccess = null,
+          revealedKeySecretsByAlias = emptyMap(),
+          onTestProviderKey = { _, _, _, _, _ -> },
+          onSavePreconfiguredKey = { _, _ -> },
+          onRevokeApiKey = {},
+          onSetKeyRoutingMode = { _, _ -> },
+          onRequestSecretRevealAuth = {},
+          onRevealProviderKey = {},
+          onHideProviderKey = {},
+          onStatusMessage = {},
+          sharedBackendUrl = "",
+          effectiveBackendUrl = "https://shellpilot.vercel.app",
+          backendCapabilities = BackendCapabilities(),
+          backendHealthPing =
+            BackendHealthPingResult(
+              baseUrl = "https://shellpilot.vercel.app",
+              ok = true,
+              httpStatus = 200,
+              latencyMs = 84L,
+              trackedModels = 3,
+              statusLabel = "Online · HTTP 200",
+            ),
+          onTestSharedBackendConnection = { testedUrl = it },
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("shared_backend_url_input").assertIsDisplayed()
+    composeRule.onNodeWithTag("shared_backend_test_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("shared_backend_ping_status").assertIsDisplayed()
+    composeRule.onNodeWithText("Online · HTTP 200").assertIsDisplayed()
+    composeRule.onNodeWithText("84 ms · 3 models").assertIsDisplayed()
+
+    composeRule
+      .onNodeWithTag("shared_backend_url_input")
+      .performTextInput("https://custom-proxy.vercel.app")
+    composeRule.onNodeWithTag("shared_backend_test_button").performClick()
+
+    assertEquals("https://custom-proxy.vercel.app", testedUrl)
+  }
 
   private class FakeKeyVaultRepository(
     private val secrets: Map<String, String> = emptyMap(),

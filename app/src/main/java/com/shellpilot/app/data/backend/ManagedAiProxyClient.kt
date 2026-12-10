@@ -232,6 +232,29 @@ class ManagedAiProxyClient(
   }
 
   /**
+   * Pings the backend `/api/health` endpoint directly (bypassing TTL cache) and measures
+   * live HTTP status and round-trip latency for the Settings diagnostics UI.
+   */
+  suspend fun pingHealth(rawBaseUrl: String): Result<BackendHealthPingResult> {
+    val result = backendClient.pingHealth(rawBaseUrl)
+    result.onSuccess { ping ->
+      val normalizedActive =
+        _state.value.effectiveBaseUrl.ifBlank {
+          backendClient.normalizeValidBaseUrl(backendUrlProvider()).orEmpty()
+        }
+      if (normalizedActive == ping.baseUrl) {
+        _state.update {
+          it.copy(
+            isReachable = ping.ok,
+            healthModelsCount = if (ping.ok) ping.trackedModels else it.healthModelsCount,
+          )
+        }
+      }
+    }
+    return result
+  }
+
+  /**
    * Resolves ordered execution endpoints for [candidate].
    * - User BYOK keys ALWAYS go direct to the provider and NEVER pass through the backend.
    * - In `direct_device` mode (default), keyless routes execute directly from the device so each

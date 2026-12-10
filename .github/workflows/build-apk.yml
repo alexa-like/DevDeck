@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 40
     env:
       SHELLPILOT_GITHUB_OAUTH_CLIENT_ID: ${{ vars.SHELLPILOT_GITHUB_OAUTH_CLIENT_ID }}
+      SHELLPILOT_BACKEND_URL: ${{ vars.SHELLPILOT_BACKEND_URL }}
 
     steps:
       - name: Check out repository
@@ -89,6 +90,8 @@ jobs:
           --tests "com.shellpilot.app.ThemesAndChatRedesignTest"
           --tests "com.shellpilot.app.MainViewModelTest"
           --tests "com.shellpilot.app.GitHubOAuthDeviceFlowTest"
+          --tests "com.shellpilot.app.ProviderRoutingAndModelsTest"
+          --tests "com.shellpilot.app.VercelAndBackendIntegrationTest"
 
       - name: Determine Android build code
         id: build_identity
@@ -135,6 +138,7 @@ jobs:
     timeout-minutes: 40
     env:
       SHELLPILOT_GITHUB_OAUTH_CLIENT_ID: ${{ vars.SHELLPILOT_GITHUB_OAUTH_CLIENT_ID }}
+      SHELLPILOT_BACKEND_URL: ${{ vars.SHELLPILOT_BACKEND_URL }}
 
     steps:
       - name: Check out repository
@@ -206,6 +210,8 @@ jobs:
           --tests "com.shellpilot.app.ThemesAndChatRedesignTest"
           --tests "com.shellpilot.app.MainViewModelTest"
           --tests "com.shellpilot.app.GitHubOAuthDeviceFlowTest"
+          --tests "com.shellpilot.app.ProviderRoutingAndModelsTest"
+          --tests "com.shellpilot.app.VercelAndBackendIntegrationTest"
 
       - name: Check direct GitHub OAuth client ID
         env:

@@ -3157,12 +3157,13 @@ class MainViewModel(
           _uiState.update {
             it.copy(
               backendSyncStatus = msg,
+              backendHealthPing = null,
               activeNotification = nextNotification(msg, NotificationTone.ERROR),
             )
           }
           return
         }
-        _uiState.update { it.copy(sharedBackendUrl = raw) }
+        _uiState.update { it.copy(sharedBackendUrl = raw, backendHealthPing = null) }
         val normalized = managedAiProxyClient.resetForUrlChange(effectiveBackendUrl(raw))
         viewModelScope.launch {
           userPreferencesRepository.setSharedBackendUrl(raw)
@@ -3192,6 +3193,63 @@ class MainViewModel(
         }
         viewModelScope.launch {
           syncSharedBackendInternal(effective, silent = false)
+        }
+      }
+
+      is MainUiEvent.TestSharedBackendConnection -> {
+        val targetUrl = event.urlOverride.trim().trimEnd('/').ifBlank { effectiveBackendUrl() }
+        if (targetUrl.isBlank()) {
+          val msg = "Enter a Vercel backend URL or configure SHELLPILOT_BACKEND_URL first."
+          _uiState.update {
+            it.copy(
+              isTestingBackend = false,
+              backendHealthPing = null,
+              backendSyncStatus = msg,
+            )
+          }
+          return
+        }
+        if (backendClient.normalizeValidBaseUrl(targetUrl) == null) {
+          val msg = "Backend URL must start with https:// (or http://localhost for testing)."
+          _uiState.update {
+            it.copy(
+              isTestingBackend = false,
+              backendHealthPing =
+                com.shellpilot.app.data.backend.BackendHealthPingResult(
+                  baseUrl = targetUrl,
+                  ok = false,
+                  statusLabel = "Invalid URL · Must use HTTPS",
+                ),
+              backendSyncStatus = msg,
+              activeNotification = nextNotification(msg, NotificationTone.ERROR),
+            )
+          }
+          return
+        }
+        _uiState.update { it.copy(isTestingBackend = true) }
+        viewModelScope.launch {
+          managedAiProxyClient.pingHealth(targetUrl)
+            .onSuccess { ping ->
+              _uiState.update {
+                it.copy(
+                  isTestingBackend = false,
+                  backendHealthPing = ping,
+                )
+              }
+            }
+            .onFailure { err ->
+              _uiState.update {
+                it.copy(
+                  isTestingBackend = false,
+                  backendHealthPing =
+                    com.shellpilot.app.data.backend.BackendHealthPingResult(
+                      baseUrl = targetUrl,
+                      ok = false,
+                      statusLabel = "Error · ${err.message ?: "Connection check failed"}",
+                    ),
+                )
+              }
+            }
         }
       }
 

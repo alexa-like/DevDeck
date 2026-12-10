@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
@@ -49,9 +51,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shellpilot.app.R
 import com.shellpilot.app.data.backend.BackendCapabilities
+import com.shellpilot.app.data.backend.BackendHealthPingResult
 import com.shellpilot.app.data.llm.ProviderUsageSnapshot
 import com.shellpilot.app.domain.model.LlmProviderType
 import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
@@ -88,8 +92,11 @@ fun LlmProvidersAndUsagePane(
   backendCapabilities: BackendCapabilities = BackendCapabilities(),
   backendSyncStatus: String? = null,
   isSyncingBackend: Boolean = false,
+  isTestingBackend: Boolean = false,
+  backendHealthPing: BackendHealthPingResult? = null,
   onSetSharedBackendUrl: (String) -> Unit = {},
   onSyncSharedBackend: () -> Unit = {},
+  onTestSharedBackendConnection: (String) -> Unit = {},
 ) {
   var inputValues by remember { mutableStateOf(mapOf<String, String>()) }
   var backendUrlDraft by remember(sharedBackendUrl) { mutableStateOf(sharedBackendUrl) }
@@ -193,21 +200,124 @@ fun LlmProvidersAndUsagePane(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
 
-          OutlinedTextField(
-            value = backendUrlDraft,
-            onValueChange = { backendUrlDraft = it },
-            label = { Text("Vercel Backend URL (optional)") },
-            placeholder = {
-              Text(effectiveBackendUrl.ifBlank { "https://shellpilot-backend.vercel.app" })
-            },
-            singleLine = true,
-            textStyle = ShellCodeTextStyles.codeSnippet,
-            modifier = Modifier.fillMaxWidth().testTag("shared_backend_url_input"),
-            colors = OutlinedTextFieldDefaults.colors(
-              focusedBorderColor = MaterialTheme.colorScheme.primary,
-              unfocusedBorderColor = ShellTheme.colors.border,
-            ),
-          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            OutlinedTextField(
+              value = backendUrlDraft,
+              onValueChange = { backendUrlDraft = it },
+              label = { Text("Vercel Backend URL (optional)") },
+              placeholder = {
+                Text(effectiveBackendUrl.ifBlank { "https://shellpilot-backend.vercel.app" })
+              },
+              singleLine = true,
+              textStyle = ShellCodeTextStyles.codeSnippet,
+              modifier = Modifier.weight(1f).testTag("shared_backend_url_input"),
+              colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = ShellTheme.colors.border,
+              ),
+            )
+            OutlinedButton(
+              onClick = { onTestSharedBackendConnection(backendUrlDraft) },
+              enabled = !isTestingBackend && !isSyncingBackend,
+              shape = MaterialTheme.shapes.small,
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+              modifier =
+                Modifier.heightIn(min = 52.dp)
+                  .testTag("shared_backend_test_button"),
+              border = BorderStroke(1.dp, ShellTheme.colors.border),
+            ) {
+              if (isTestingBackend) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.size(6.dp))
+                Text("Pinging…")
+              } else {
+                Icon(
+                  imageVector = Icons.Outlined.Hub,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.size(6.dp))
+                Text(
+                  text = stringResource(R.string.action_test_connection),
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
+
+          if (backendHealthPing != null) {
+            val pingBorderColor =
+              if (backendHealthPing.ok) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+              } else {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+              }
+            val pingBgColor =
+              if (backendHealthPing.ok) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+              } else {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
+              }
+            val pingContentColor =
+              if (backendHealthPing.ok) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.error
+              }
+            Surface(
+              modifier = Modifier.fillMaxWidth().testTag("shared_backend_ping_status"),
+              shape = MaterialTheme.shapes.small,
+              color = pingBgColor,
+              border = BorderStroke(1.dp, pingBorderColor),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Row(
+                  modifier = Modifier.weight(1f),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(
+                    imageVector =
+                      if (backendHealthPing.ok) Icons.Outlined.CheckCircle
+                      else Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = pingContentColor,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    text = backendHealthPing.statusLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = pingContentColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                if (backendHealthPing.latencyMs > 0L) {
+                  Spacer(modifier = Modifier.size(8.dp))
+                  Text(
+                    text =
+                      buildString {
+                        append("${backendHealthPing.latencyMs} ms")
+                        if (backendHealthPing.ok && backendHealthPing.trackedModels > 0) {
+                          append(" · ${backendHealthPing.trackedModels} models")
+                        }
+                      },
+                    style = ShellCodeTextStyles.codeSnippet,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+              }
+            }
+          }
 
           if (!backendSyncStatus.isNullOrBlank()) {
             Text(
@@ -224,7 +334,7 @@ fun LlmProvidersAndUsagePane(
           ) {
             OutlinedButton(
               onClick = { onSetSharedBackendUrl(backendUrlDraft) },
-              enabled = !isSyncingBackend,
+              enabled = !isSyncingBackend && !isTestingBackend,
               shape = MaterialTheme.shapes.small,
               modifier =
                 Modifier.weight(1f)

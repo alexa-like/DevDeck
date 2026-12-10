@@ -651,8 +651,13 @@ private fun SettingsSectionContent(
         backendCapabilities = uiState.backendCapabilities,
         backendSyncStatus = uiState.backendSyncStatus,
         isSyncingBackend = uiState.isSyncingBackend,
+        isTestingBackend = uiState.isTestingBackend,
+        backendHealthPing = uiState.backendHealthPing,
         onSetSharedBackendUrl = { url -> onEvent(MainUiEvent.SetSharedBackendUrl(url)) },
         onSyncSharedBackend = { onEvent(MainUiEvent.SyncSharedBackend) },
+        onTestSharedBackendConnection = { urlOverride ->
+          onEvent(MainUiEvent.TestSharedBackendConnection(urlOverride))
+        },
       )
 
     SettingsSection.PROVIDERS ->

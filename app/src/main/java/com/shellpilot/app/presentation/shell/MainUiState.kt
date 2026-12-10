@@ -193,6 +193,8 @@ data class MainUiState(
   val backendCapabilities: BackendCapabilities = BackendCapabilities(),
   val backendSyncStatus: String? = null,
   val isSyncingBackend: Boolean = false,
+  val isTestingBackend: Boolean = false,
+  val backendHealthPing: com.shellpilot.app.data.backend.BackendHealthPingResult? = null,
   val providerUsageSnapshots: Map<String, ProviderUsageSnapshot> = emptyMap(),
   val pendingVercelOAuthUrl: String? = null,
 ) {
@@ -411,6 +413,7 @@ sealed interface MainUiEvent {
   data class SelectVercelTeam(val teamId: String?) : MainUiEvent
   data class SetSharedBackendUrl(val url: String) : MainUiEvent
   data object SyncSharedBackend : MainUiEvent
+  data class TestSharedBackendConnection(val urlOverride: String = "") : MainUiEvent
   data object OpenLivePreview : MainUiEvent
   data object CloseLivePreview : MainUiEvent
   data object StartOrResumeLivePreview : MainUiEvent

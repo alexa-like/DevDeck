@@ -54,6 +54,8 @@ val shellpilotBackendUrl =
     .orElse(providers.gradleProperty("shellpilotBackendUrl"))
     .orElse(envDotFileUrlProvider)
     .getOrElse("")
+    .trim()
+    .trimEnd('/')
 val escapedShellPilotBackendUrl =
   shellpilotBackendUrl.replace("\\", "\\\\").replace("\"", "\\\"")
 

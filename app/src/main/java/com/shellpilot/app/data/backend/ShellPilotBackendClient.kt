@@ -7,6 +7,7 @@ import com.shellpilot.app.domain.model.ProviderCatalogEntry
 import com.shellpilot.app.domain.model.ProviderModelInfo
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -51,6 +52,15 @@ data class BackendSyncResult(
   val keylessProviders: List<ProviderCatalogEntry>,
   val healthModels: List<RemoteModelHealth>,
   val syncedAtMs: Long = System.currentTimeMillis(),
+)
+
+data class BackendHealthPingResult(
+  val baseUrl: String,
+  val ok: Boolean,
+  val httpStatus: Int? = null,
+  val latencyMs: Long = 0L,
+  val trackedModels: Int = 0,
+  val statusLabel: String,
 )
 
 /**
@@ -195,6 +205,72 @@ class ShellPilotBackendClient(
           catalogVersion = catalogVersion,
           keylessProviders = catalogProviders,
           healthModels = healthModels,
+        )
+      }
+    }
+
+  suspend fun pingHealth(rawBaseUrl: String): Result<BackendHealthPingResult> =
+    withContext(ioDispatcher) {
+      val baseUrl =
+        normalizeValidBaseUrl(rawBaseUrl)
+          ?: return@withContext Result.failure(
+            IllegalArgumentException("Enter a valid HTTPS Vercel backend URL.")
+          )
+      val req =
+        Request.Builder()
+          .url("$baseUrl/api/health")
+          .header("Accept", "application/json")
+          .header("Cache-Control", "no-cache")
+          .header("Pragma", "no-cache")
+          .get()
+          .build()
+      val startedNs = System.nanoTime()
+      try {
+        okHttpClient.newCall(req).execute().use { resp ->
+          val body = resp.body?.string().orEmpty()
+          val latencyMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+          val json =
+            body.trim().takeIf { it.startsWith("{") }?.let { raw ->
+              runCatching { JSONObject(raw) }.getOrNull()
+            }
+          val jsonOk = if (json != null && json.has("ok")) json.optBoolean("ok", true) else true
+          val trackedModels =
+            json?.let {
+              if (it.has("modelCount")) it.optInt("modelCount", 0)
+              else it.optJSONArray("models")?.length() ?: 0
+            } ?: 0
+          val isOk = resp.isSuccessful && jsonOk
+          val httpReason = resp.message.trim().takeIf { it.isNotEmpty() }?.let { " $it" }.orEmpty()
+          val statusLabel =
+            when {
+              isOk -> "Online · HTTP ${resp.code}"
+              resp.isSuccessful -> "Degraded · HTTP ${resp.code}"
+              else -> "Error · HTTP ${resp.code}$httpReason"
+            }
+          Result.success(
+            BackendHealthPingResult(
+              baseUrl = baseUrl,
+              ok = isOk,
+              httpStatus = resp.code,
+              latencyMs = latencyMs,
+              trackedModels = trackedModels.coerceAtLeast(0),
+              statusLabel = statusLabel,
+            )
+          )
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        val latencyMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+        Result.success(
+          BackendHealthPingResult(
+            baseUrl = baseUrl,
+            ok = false,
+            httpStatus = null,
+            latencyMs = latencyMs,
+            trackedModels = 0,
+            statusLabel = "Unreachable · ${e.message ?: "Network error"}",
+          )
         )
       }
     }
