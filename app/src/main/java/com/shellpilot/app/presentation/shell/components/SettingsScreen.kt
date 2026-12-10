@@ -644,6 +644,15 @@ private fun SettingsSectionContent(
         onRevealProviderKey = { alias -> onEvent(MainUiEvent.RevealProviderKey(alias)) },
         onHideProviderKey = { alias -> onEvent(MainUiEvent.HideProviderKey(alias)) },
         onStatusMessage = { msg -> onEvent(MainUiEvent.SetVaultStatusMessage(msg)) },
+        providerUsageSnapshots = uiState.providerUsageSnapshots,
+        sharedBackendUrl = uiState.sharedBackendUrl,
+        effectiveBackendUrl =
+          uiState.sharedBackendUrl.ifBlank { com.shellpilot.app.BuildConfig.SHELLPILOT_BACKEND_URL },
+        backendCapabilities = uiState.backendCapabilities,
+        backendSyncStatus = uiState.backendSyncStatus,
+        isSyncingBackend = uiState.isSyncingBackend,
+        onSetSharedBackendUrl = { url -> onEvent(MainUiEvent.SetSharedBackendUrl(url)) },
+        onSyncSharedBackend = { onEvent(MainUiEvent.SyncSharedBackend) },
       )
 
     SettingsSection.PROVIDERS ->

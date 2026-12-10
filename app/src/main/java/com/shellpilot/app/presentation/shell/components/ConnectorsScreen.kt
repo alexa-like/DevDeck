@@ -340,6 +340,9 @@ fun ConnectorsScreen(
             onRequestBiometricUnlock = onRequestBiometricUnlock,
             onConnect = { token -> onEvent(MainUiEvent.ConnectExternalTool(ext.type, token)) },
             onDisconnect = { onEvent(MainUiEvent.DisconnectExternalTool(ext.type)) },
+            isVercelOAuthEnabled = uiState.backendCapabilities.oauthEnabled,
+            onStartVercelOAuth = { onEvent(MainUiEvent.StartVercelOAuthSignIn) },
+            onSelectVercelTeam = { teamId -> onEvent(MainUiEvent.SelectVercelTeam(teamId)) },
           )
         }
       }

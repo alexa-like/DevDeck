@@ -97,4 +97,12 @@
     <string name="jarvis_notif_title">JARVIS Always-On Listening</string>
     <string name="jarvis_notif_text">Listening in background for your wake phrase</string>
     <string name="jarvis_action_stop">Stop Listening</string>
+    <string name="vercel_get_token">Get Vercel Token</string>
+    <string name="vercel_continue_oauth">Continue with Vercel OAuth</string>
+    <string name="vercel_non_team_hint">Works with Personal (Hobby) non-team and Team accounts. Tokens stay encrypted on your device.</string>
+    <string name="vercel_scope_personal">Personal (Hobby)</string>
+    <string name="vercel_deploy_confirm_title">CONFIRM VERCEL DEPLOYMENT</string>
+    <string name="vercel_deploy_action_approve">Approve &amp; Deploy</string>
+    <string name="shared_backend_title">Shared Telemetry &amp; Live Keyless Catalog</string>
+    <string name="shared_backend_sync">Sync Now</string>
 </resources>

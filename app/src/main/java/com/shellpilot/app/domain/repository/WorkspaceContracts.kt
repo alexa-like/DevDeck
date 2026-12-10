@@ -18,6 +18,7 @@ import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
 import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.ProviderApiKeyEntry
+import com.shellpilot.app.domain.model.ProviderCatalogEntry
 import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.ProviderKeySlot
 import com.shellpilot.app.domain.model.ProviderModelInfo
@@ -116,6 +117,7 @@ interface KeyVaultRepository {
   ): Result<SavedSandboxProviderConfig>
   suspend fun deleteCustomSandboxProvider(providerId: String): Result<Unit>
   suspend fun setActiveSandboxProvider(providerId: String): Result<Unit>
+  suspend fun applyKeylessCatalogOverrides(entries: List<ProviderCatalogEntry>) = Unit
   suspend fun setBiometricLockEnabled(enabled: Boolean)
   fun setVaultUnlocked(unlocked: Boolean)
 }

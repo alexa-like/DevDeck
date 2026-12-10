@@ -37,6 +37,7 @@ data class UserPreferences(
   val floatingSwitcherXFraction: Float = 1.0f,
   val floatingSwitcherYFraction: Float = 0.5f,
   val jarvisConfig: JarvisConfig = JarvisConfig(),
+  val sharedBackendUrl: String = "",
 )
 
 /**
@@ -102,6 +103,7 @@ class UserPreferencesRepository(
             modelSelectionSerialized = prefs[KEY_JARVIS_MODEL_SELECTION] ?: "global_auto",
             backgroundListeningEnabled = prefs[KEY_JARVIS_BACKGROUND_LISTENING] ?: false,
           ),
+        sharedBackendUrl = prefs[KEY_SHARED_BACKEND_URL].orEmpty(),
       )
     }
 
@@ -179,6 +181,10 @@ class UserPreferencesRepository(
     }
   }
 
+  suspend fun setSharedBackendUrl(url: String) {
+    dataStore.edit { it[KEY_SHARED_BACKEND_URL] = url.trim().trimEnd('/') }
+  }
+
   companion object {
     private val storesByPath = java.util.concurrent.ConcurrentHashMap<String, DataStore<Preferences>>()
 
@@ -225,5 +231,6 @@ class UserPreferencesRepository(
     private val KEY_JARVIS_SPEECH_RATE = floatPreferencesKey("jarvis_speech_rate")
     private val KEY_JARVIS_MODEL_SELECTION = stringPreferencesKey("jarvis_model_selection")
     private val KEY_JARVIS_BACKGROUND_LISTENING = booleanPreferencesKey("jarvis_background_listening")
+    private val KEY_SHARED_BACKEND_URL = stringPreferencesKey("shared_backend_url")
   }
 }

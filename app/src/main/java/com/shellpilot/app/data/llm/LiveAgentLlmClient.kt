@@ -79,6 +79,7 @@ class LiveAgentLlmClient(
   private val sandboxTransport: SandboxTransport? = null,
   private val projectRulesMaxChars: Int = DEFAULT_PROJECT_RULES_MAX_CHARS,
   private val connectorRepository: ConnectorRepository? = null,
+  private val onTelemetryEvent: ((providerId: String, modelId: String, ok: Boolean, httpStatus: Int?, latencyMs: Long) -> Unit)? = null,
 ) : AgentLlmClient {
 
   private val callCounter = AtomicInteger(500)
@@ -487,6 +488,12 @@ class LiveAgentLlmClient(
                   when (event) {
                     is LlmStreamEvent.TextDelta -> streamedInAttempt.append(event.text)
                     is LlmStreamEvent.ToolCallStarted -> toolCallStarted = true
+                    is LlmStreamEvent.Usage ->
+                      healthTracker.recordTokenUsage(
+                        providerId = candidate.provider.providerId,
+                        inputTokens = event.inputTokens,
+                        outputTokens = event.outputTokens,
+                      )
                     else -> Unit
                   }
                   onEvent(event)
@@ -500,13 +507,33 @@ class LiveAgentLlmClient(
               if (!currentCoroutineContext().isActive) {
                 throw CancellationException("LLM request cancelled by operator", t)
               }
+              val failureLatencyMs = ((System.nanoTime() - attemptStartNs) / 1_000_000L).coerceAtLeast(1L)
               healthTracker.recordFailure(candidate, t)
+              if (!candidate.provider.requiresApiKey && candidate.apiKey.isBlank()) {
+                val httpStatus = (t as? ProviderHttpException)?.statusCode
+                onTelemetryEvent?.invoke(
+                  candidate.provider.providerId,
+                  candidate.modelId,
+                  false,
+                  httpStatus,
+                  failureLatencyMs,
+                )
+              }
               Result.failure(t)
             }
 
           if (attemptResult.isSuccess) {
             val elapsedMs = ((System.nanoTime() - attemptStartNs) / 1_000_000L).coerceAtLeast(1L)
             healthTracker.recordSuccess(candidate, elapsedMs)
+            if (!candidate.provider.requiresApiKey && candidate.apiKey.isBlank()) {
+              onTelemetryEvent?.invoke(
+                candidate.provider.providerId,
+                candidate.modelId,
+                true,
+                200,
+                elapsedMs,
+              )
+            }
             winningCandidate = candidate
             winningRaw = attemptResult.getOrThrow()
             break

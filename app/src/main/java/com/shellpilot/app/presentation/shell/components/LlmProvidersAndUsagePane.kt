@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
@@ -24,6 +26,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,14 +46,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.shellpilot.app.R
+import com.shellpilot.app.data.backend.BackendCapabilities
+import com.shellpilot.app.data.llm.ProviderUsageSnapshot
 import com.shellpilot.app.domain.model.LlmProviderType
 import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
+import java.util.Locale
 
 @Composable
 fun LlmProvidersAndUsagePane(
@@ -74,8 +82,17 @@ fun LlmProvidersAndUsagePane(
   onHideProviderKey: (alias: String) -> Unit,
   onStatusMessage: (String) -> Unit,
   modifier: Modifier = Modifier,
+  providerUsageSnapshots: Map<String, ProviderUsageSnapshot> = emptyMap(),
+  sharedBackendUrl: String = "",
+  effectiveBackendUrl: String = "",
+  backendCapabilities: BackendCapabilities = BackendCapabilities(),
+  backendSyncStatus: String? = null,
+  isSyncingBackend: Boolean = false,
+  onSetSharedBackendUrl: (String) -> Unit = {},
+  onSyncSharedBackend: () -> Unit = {},
 ) {
   var inputValues by remember { mutableStateOf(mapOf<String, String>()) }
+  var backendUrlDraft by remember(sharedBackendUrl) { mutableStateOf(sharedBackendUrl) }
 
   LazyColumn(
     modifier = modifier.fillMaxSize().testTag("llm_providers_usage_pane"),
@@ -122,7 +139,7 @@ fun LlmProvidersAndUsagePane(
             }
           }
           Text(
-            text = "Each device and operator session maintains independent rate-limit tracking, encrypted key storage via EncryptedSharedPreferences, and automatic fallback rotation across Gemini, OpenRouter, Anthropic, and Ollama.",
+            text = "Keyless providers run directly from your device with each provider's own per-user limit. Your BYOK keys stay encrypted locally and never leave your device.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -130,12 +147,122 @@ fun LlmProvidersAndUsagePane(
       }
     }
 
+    item {
+      Card(
+        modifier = Modifier.fillMaxWidth().testTag("shared_backend_card"),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, ShellTheme.colors.border),
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+              Icon(
+                imageVector = Icons.Outlined.Cloud,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+              )
+              Text(
+                text = stringResource(R.string.shared_backend_title),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+            Surface(
+              shape = MaterialTheme.shapes.small,
+              color = ShellTheme.colors.surfaceSubtle,
+              border = BorderStroke(1.dp, ShellTheme.colors.border),
+            ) {
+              Text(
+                text = if (backendCapabilities.oauthEnabled) "OAuth Ready" else "Token + Catalog",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              )
+            }
+          }
+
+          Text(
+            text = "Syncs live keyless provider catalogs and anonymous model health scores without storing AI keys or prompts.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+
+          OutlinedTextField(
+            value = backendUrlDraft,
+            onValueChange = { backendUrlDraft = it },
+            label = { Text("Vercel Backend URL (optional)") },
+            placeholder = {
+              Text(effectiveBackendUrl.ifBlank { "https://shellpilot-backend.vercel.app" })
+            },
+            singleLine = true,
+            textStyle = ShellCodeTextStyles.codeSnippet,
+            modifier = Modifier.fillMaxWidth().testTag("shared_backend_url_input"),
+            colors = OutlinedTextFieldDefaults.colors(
+              focusedBorderColor = MaterialTheme.colorScheme.primary,
+              unfocusedBorderColor = ShellTheme.colors.border,
+            ),
+          )
+
+          if (!backendSyncStatus.isNullOrBlank()) {
+            Text(
+              text = backendSyncStatus,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.testTag("shared_backend_status_text"),
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedButton(
+              onClick = { onSetSharedBackendUrl(backendUrlDraft) },
+              enabled = !isSyncingBackend,
+              shape = MaterialTheme.shapes.small,
+              modifier =
+                Modifier.weight(1f)
+                  .heightIn(min = 48.dp)
+                  .testTag("shared_backend_save_button"),
+              border = BorderStroke(1.dp, ShellTheme.colors.border),
+            ) {
+              Text("Save URL")
+            }
+            Button(
+              onClick = onSyncSharedBackend,
+              enabled = !isSyncingBackend,
+              shape = MaterialTheme.shapes.small,
+              modifier =
+                Modifier.weight(1f)
+                  .heightIn(min = 48.dp)
+                  .testTag("shared_backend_sync_button"),
+            ) {
+              if (isSyncingBackend) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+              } else {
+                Icon(imageVector = Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.size(6.dp))
+                Text(stringResource(R.string.shared_backend_sync))
+              }
+            }
+          }
+        }
+      }
+    }
+
     items(providerConfigs, key = { it.providerId }) { provider ->
       val currentInput = inputValues[provider.providerId] ?: ""
-      val isConfigured = provider.isKeyConfigured || provider.apiKeys.isNotEmpty()
+      val isConfigured = !provider.requiresApiKey || provider.isKeyConfigured || provider.apiKeys.isNotEmpty()
       val primaryAlias = provider.keystoreAlias
       val isRevealed = revealedKeySecretsByAlias.containsKey(primaryAlias)
       val revealedSecret = revealedKeySecretsByAlias[primaryAlias]
+      val usage = providerUsageSnapshots[provider.providerId]
 
       Card(
         modifier = Modifier.fillMaxWidth(),
@@ -191,24 +318,28 @@ fun LlmProvidersAndUsagePane(
 
           HorizontalDivider(color = ShellTheme.colors.border)
 
-          // Usage & Quota estimates
+          // Real per-device session usage & provider-limit telemetry
           Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-              text = "Token Quota & Usage Status",
+              text =
+                if (provider.requiresApiKey) "Device Usage Status"
+                else "Free · Provider-End Limit (Direct On-Device)",
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            val totalTokens = (usage?.estimatedInputTokens ?: 0) + (usage?.estimatedOutputTokens ?: 0)
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,
             ) {
               Text(
-                text = "Requests: 14 successful · 0 rate-limited",
+                text =
+                  "Requests: ${usage?.requestsSucceeded ?: 0} ok · ${usage?.requestsRateLimited ?: 0} 429",
                 style = ShellCodeTextStyles.codeSnippet,
                 color = MaterialTheme.colorScheme.onSurface,
               )
               Text(
-                text = "Tokens: ~42.5k used",
+                text = "Tokens: ${formatCompactTokens(totalTokens)} used",
                 style = ShellCodeTextStyles.codeSnippet,
                 color = MaterialTheme.colorScheme.primary,
               )
@@ -330,3 +461,10 @@ fun LlmProvidersAndUsagePane(
     }
   }
 }
+
+private fun formatCompactTokens(tokens: Int): String =
+  when {
+    tokens >= 1_000_000 -> String.format(Locale.US, "%.1fM", tokens / 1_000_000.0)
+    tokens >= 1_000 -> String.format(Locale.US, "%.1fk", tokens / 1_000.0)
+    else -> tokens.toString()
+  }

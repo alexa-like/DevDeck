@@ -1313,7 +1313,13 @@ class AgentOrchestrator(
       return awaitAndRunConnectorTool(projectId, initialToolCall, msgId)
     }
 
-    if (_alwaysAllowGlobal.value || _autoAllowSession.value) {
+    // Security invariant: vercel_deploy_workspace ALWAYS requires explicit per-deployment
+    // target account confirmation and NEVER auto-approves via global/session auto-allow.
+    val neverAutoApprove =
+      initialToolCall is AgentToolCall.Extension &&
+        initialToolCall.toolName == VercelToolPlugins.TOOL_VERCEL_DEPLOY_WORKSPACE
+
+    if (!neverAutoApprove && (_alwaysAllowGlobal.value || _autoAllowSession.value)) {
       val autoReason = if (_alwaysAllowGlobal.value) "Always allow" else "Session auto-allow"
       val approvedCall = initialToolCall.withApprovalStatus(ApprovalStatus.APPROVED)
       appendMessage(

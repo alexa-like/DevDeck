@@ -83,7 +83,7 @@ enum class ExternalConnectorType(
   ),
   VERCEL(
     displayName = "Vercel",
-    subtitle = "Vercel Deployment & Project Access Token",
+    subtitle = "Personal (Hobby) & Team Vercel account deployments",
     keystoreAlias = "byok_vercel_token",
     defaultBaseUrl = "https://api.vercel.com",
   ),
@@ -95,6 +95,12 @@ enum class ExternalConnectorType(
   ),
 }
 
+data class VercelTeamScope(
+  val id: String,
+  val slug: String,
+  val name: String,
+)
+
 data class ExternalConnectorState(
   val type: ExternalConnectorType,
   val isConfigured: Boolean = false,
@@ -104,6 +110,11 @@ data class ExternalConnectorState(
   val isVerifying: Boolean = false,
   val statusMessage: String? = null,
   val verificationSuccess: Boolean? = null,
+  val selectedTeamId: String? = null,
+  val selectedTeamSlug: String? = null,
+  val availableTeams: List<VercelTeamScope> = emptyList(),
+  val authMode: String = "token",
+  val lastDeployUrl: String? = null,
 )
 
 enum class ThemeMode {

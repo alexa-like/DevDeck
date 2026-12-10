@@ -1,7 +1,23 @@
 package com.shellpilot.app.data.llm
 
+import com.shellpilot.app.data.backend.RemoteModelHealth
 import java.io.IOException
 import java.security.MessageDigest
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class ProviderUsageSnapshot(
+  val providerId: String,
+  val requestsSucceeded: Int = 0,
+  val requestsFailed: Int = 0,
+  val requestsRateLimited: Int = 0,
+  val estimatedInputTokens: Int = 0,
+  val estimatedOutputTokens: Int = 0,
+  val lastHttpStatus: Int? = null,
+  val lastLatencyMs: Long = 0L,
+  val lastUpdatedMs: Long = 0L,
+)
 
 class ProviderHealthTracker(
   private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000L },
@@ -35,6 +51,19 @@ class ProviderHealthTracker(
   private val cooldowns = mutableMapOf<CandidateIdentity, Long>()
   private val modelTrustStats = mutableMapOf<TrustKey, ModelTrustStats>()
   private val providerTrustStats = mutableMapOf<String, ModelTrustStats>()
+  private val remoteTrustByModel = mutableMapOf<TrustKey, Int>()
+  private val providerUsageMap = mutableMapOf<String, ProviderUsageSnapshot>()
+  private val _usageSnapshots = MutableStateFlow<Map<String, ProviderUsageSnapshot>>(emptyMap())
+  val usageSnapshots: StateFlow<Map<String, ProviderUsageSnapshot>> = _usageSnapshots.asStateFlow()
+
+  @Synchronized
+  fun applyRemoteHealthSnapshots(snapshots: List<RemoteModelHealth>) {
+    remoteTrustByModel.clear()
+    snapshots.forEach { snap ->
+      remoteTrustByModel[TrustKey(snap.providerId, snap.modelId)] =
+        snap.trustAdjustment.coerceIn(-12, 24)
+    }
+  }
 
   @Synchronized
   internal fun isAvailable(candidate: RoutedCandidate): Boolean {
@@ -73,6 +102,32 @@ class ProviderHealthTracker(
       providerTrustStats.getOrPut(candidate.provider.providerId) { ModelTrustStats() },
       latencyMs,
     )
+    val prev = providerUsageMap[candidate.provider.providerId]
+      ?: ProviderUsageSnapshot(providerId = candidate.provider.providerId)
+    providerUsageMap[candidate.provider.providerId] =
+      prev.copy(
+        requestsSucceeded = prev.requestsSucceeded + 1,
+        lastHttpStatus = 200,
+        lastLatencyMs = latencyMs.coerceAtLeast(prev.lastLatencyMs.takeIf { latencyMs <= 0L } ?: 0L),
+        lastUpdatedMs = System.currentTimeMillis(),
+      )
+    _usageSnapshots.value = providerUsageMap.toMap()
+  }
+
+  @Synchronized
+  fun recordTokenUsage(providerId: String, inputTokens: Int?, outputTokens: Int?) {
+    if (providerId.isBlank()) return
+    val inDelta = (inputTokens ?: 0).coerceAtLeast(0)
+    val outDelta = (outputTokens ?: 0).coerceAtLeast(0)
+    if (inDelta == 0 && outDelta == 0) return
+    val prev = providerUsageMap[providerId] ?: ProviderUsageSnapshot(providerId = providerId)
+    providerUsageMap[providerId] =
+      prev.copy(
+        estimatedInputTokens = prev.estimatedInputTokens + inDelta,
+        estimatedOutputTokens = prev.estimatedOutputTokens + outDelta,
+        lastUpdatedMs = System.currentTimeMillis(),
+      )
+    _usageSnapshots.value = providerUsageMap.toMap()
   }
 
   private fun updateTrustSuccess(stats: ModelTrustStats, latencyMs: Long) {
@@ -130,18 +185,32 @@ class ProviderHealthTracker(
     updateTrustFailure(
       providerTrustStats.getOrPut(candidate.provider.providerId) { ModelTrustStats() }
     )
+    val prev = providerUsageMap[candidate.provider.providerId]
+      ?: ProviderUsageSnapshot(providerId = candidate.provider.providerId)
+    providerUsageMap[candidate.provider.providerId] =
+      prev.copy(
+        requestsFailed = prev.requestsFailed + 1,
+        requestsRateLimited = prev.requestsRateLimited + if (statusCode == 429) 1 else 0,
+        lastHttpStatus = statusCode ?: prev.lastHttpStatus,
+        lastUpdatedMs = System.currentTimeMillis(),
+      )
+    _usageSnapshots.value = providerUsageMap.toMap()
   }
 
   /**
    * Returns a priority delta where negative values reward consistently reliable, fast
-   * candidates and positive values demote flaky or slow ones. Returns 0 when untested so
-   * initial catalog order stays deterministic.
+   * candidates and positive values demote flaky or slow ones. Returns 0 when untested and
+   * no remote health hints are synced so initial catalog order stays deterministic.
    */
   @Synchronized
   internal fun trustScoreAdjustment(providerId: String, modelId: String): Int {
-    val stats = modelTrustStats[TrustKey(providerId, modelId)] ?: providerTrustStats[providerId] ?: return 0
+    val remoteAdj = remoteTrustByModel[TrustKey(providerId, modelId)] ?: 0
+    val stats = modelTrustStats[TrustKey(providerId, modelId)] ?: providerTrustStats[providerId]
+    if (stats == null) {
+      return remoteAdj / 2
+    }
     val total = stats.successCount + stats.failureCount
-    if (total == 0) return 0
+    if (total == 0) return remoteAdj / 2
 
     var score = 0
     if (stats.consecutiveFailures > 0) {
@@ -161,7 +230,7 @@ class ProviderHealthTracker(
     } else if (latency > 10_000L) {
       score += 8
     }
-    return score
+    return score + (remoteAdj / 3)
   }
 
   private fun cooldownDeadline(durationMillis: Long): Long {

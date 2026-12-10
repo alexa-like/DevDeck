@@ -17,6 +17,7 @@ import com.shellpilot.app.domain.model.ModelTierClassifier
 import com.shellpilot.app.domain.model.PRECONFIGURED_PROVIDERS
 import com.shellpilot.app.domain.model.PRECONFIGURED_SANDBOX_PROVIDERS
 import com.shellpilot.app.domain.model.ProviderApiKeyEntry
+import com.shellpilot.app.domain.model.ProviderCatalogEntry
 import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.ProviderKeySlot
 import com.shellpilot.app.domain.model.ProviderModelInfo
@@ -59,6 +60,8 @@ class SecureKeyVault(
   private var hardwareBacked = true
   private val prefs: SharedPreferences =
     preferencesOverride ?: createEncryptedPrefs(appContext)
+  @Volatile
+  private var remoteCatalogOverrides: Map<String, ProviderCatalogEntry> = emptyMap()
 
   override val clientInstanceId: String by lazy {
     synchronized(this) {
@@ -734,6 +737,17 @@ class SecureKeyVault(
     }
   }
 
+  override suspend fun applyKeylessCatalogOverrides(entries: List<ProviderCatalogEntry>) {
+    val filtered = entries.filter { !it.requiresApiKey }.associateBy { it.id }
+    if (filtered.isEmpty()) return
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        remoteCatalogOverrides = filtered
+        refreshStateLocked()
+      }
+    }
+  }
+
   override fun setVaultUnlocked(unlocked: Boolean) {
     _isVaultUnlocked.value = unlocked
     _slots.value = buildSlotSnapshots()
@@ -843,7 +857,18 @@ class SecureKeyVault(
     val customDefs = loadCustomProviderDefsLocked()
 
     val defaults =
-      PRECONFIGURED_PROVIDERS.map { entry ->
+      PRECONFIGURED_PROVIDERS.map { baseEntry ->
+        val remote = if (!baseEntry.requiresApiKey) remoteCatalogOverrides[baseEntry.id] else null
+        val entry =
+          if (remote != null) {
+            baseEntry.copy(
+              defaultBaseUrl = remote.defaultBaseUrl.ifBlank { baseEntry.defaultBaseUrl },
+              defaultModel = remote.defaultModel.ifBlank { baseEntry.defaultModel },
+              defaultModels = remote.defaultModels.ifEmpty { baseEntry.defaultModels },
+            )
+          } else {
+            baseEntry
+          }
         val meta = metadataMap[entry.id] ?: ProviderModelMetadata()
         val keyEntries = buildApiKeyEntriesLocked(entry.keystoreAlias, meta, unlocked)
         val configured = keyEntries.isNotEmpty()

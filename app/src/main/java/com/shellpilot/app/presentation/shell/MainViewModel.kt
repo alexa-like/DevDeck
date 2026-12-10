@@ -5,20 +5,27 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.shellpilot.app.BuildConfig
 import com.shellpilot.app.data.auth.GitHubAuthManager
 import com.shellpilot.app.data.auth.OpenRouterOAuthPkce
+import com.shellpilot.app.data.auth.VercelOAuthPkce
+import com.shellpilot.app.data.backend.BackendCapabilities
+import com.shellpilot.app.data.backend.ShellPilotBackendClient
 import com.shellpilot.app.data.connector.ConnectorRepository
 import com.shellpilot.app.data.git.ExternalConnectorClient
+import com.shellpilot.app.data.git.VercelDeploymentOutcome
 import com.shellpilot.app.data.web.BraveWebSearchClient
 import com.shellpilot.app.data.web.KeylessWebSearchClient
 import com.shellpilot.app.domain.agent.AgentToolRegistry
 import com.shellpilot.app.domain.agent.ConnectorToolPlugins
 import com.shellpilot.app.domain.agent.PermissionGateManager
+import com.shellpilot.app.domain.agent.VercelToolPlugins
 import com.shellpilot.app.data.git.GitHubRepositoryClient
 import com.shellpilot.app.data.jarvis.JarvisBackgroundService
 import com.shellpilot.app.data.jarvis.JarvisEngine
 import com.shellpilot.app.data.jarvis.JarvisRuntimeBridge
 import com.shellpilot.app.data.llm.LiveAgentLlmClient
+import com.shellpilot.app.data.llm.ProviderHealthTracker
 import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
 import com.shellpilot.app.data.local.PersistentWorkspaceRepository
 import com.shellpilot.app.data.local.db.ShellPilotDatabase
@@ -130,9 +137,12 @@ class MainViewModel(
     ConnectorRepository(application, keyVaultRepository),
   private val permissionGateManager: PermissionGateManager =
     PermissionGateManager(connectorRepository),
+  private val healthTracker: ProviderHealthTracker = ProviderHealthTracker(),
+  private val backendClient: ShellPilotBackendClient = ShellPilotBackendClient(),
 ) : AndroidViewModel(application) {
 
   private val openRouterOAuthPkce = OpenRouterOAuthPkce()
+  private val vercelOAuthPkce = VercelOAuthPkce()
   private var jarvisEngineInstance: JarvisEngine? = null
 
   private fun getOrCreateJarvisEngine(): JarvisEngine {
@@ -237,11 +247,23 @@ class MainViewModel(
       )
     val marketStreamSource: MarketStreamSource = MarketStreamEngine()
     val browserControllerService = BrowserControllerService(application)
+    val healthTracker = ProviderHealthTracker()
+    val backendClient = ShellPilotBackendClient()
+    val vercelConnectorStateRef = AtomicReference<(() -> ExternalConnectorState?)?>(null)
+    val vercelDeployOutcomeRef = AtomicReference<((VercelDeploymentOutcome) -> Unit)?>(null)
+    val telemetryEventRef =
+      AtomicReference<((String, String, Boolean, Int?, Long) -> Unit)?>(null)
     val agentToolRegistry =
       AgentToolRegistry(
         plugins =
           BrowserToolPlugins.createAll(browserControllerService) +
-            ConnectorToolPlugins.createAll(connectorRepository),
+            ConnectorToolPlugins.createAll(connectorRepository) +
+            VercelToolPlugins.createAll(
+              externalConnectorClient = externalConnectorClient,
+              fileRepository = fileRepository,
+              connectorStateProvider = { vercelConnectorStateRef.get()?.invoke() },
+              onDeployCompleted = { outcome -> vercelDeployOutcomeRef.get()?.invoke(outcome) },
+            ),
         connectorRepository = connectorRepository,
       )
     val llmClient: AgentLlmClient =
@@ -249,8 +271,12 @@ class MainViewModel(
         keyVault = keyVault,
         fileRepository = fileRepository,
         toolRegistry = agentToolRegistry,
+        healthTracker = healthTracker,
         sandboxTransport = sandboxTransport,
         connectorRepository = connectorRepository,
+        onTelemetryEvent = { providerId, modelId, ok, httpStatus, latencyMs ->
+          telemetryEventRef.get()?.invoke(providerId, modelId, ok, httpStatus, latencyMs)
+        },
       )
     val keylessWebSearchClient = KeylessWebSearchClient()
     val workspaceRepository = PersistentWorkspaceRepository(workspaceDao, fileRepository)
@@ -320,7 +346,52 @@ class MainViewModel(
     browserControllerService = deps.browserControllerService,
     connectorRepository = deps.connectorRepository,
     permissionGateManager = deps.permissionGateManager,
-  )
+    healthTracker = deps.healthTracker,
+    backendClient = deps.backendClient,
+  ) {
+    deps.vercelConnectorStateRef.set {
+      _uiState.value.externalConnectors.firstOrNull { it.type == ExternalConnectorType.VERCEL }
+    }
+    deps.vercelDeployOutcomeRef.set { outcome ->
+      updateConnectorState(ExternalConnectorType.VERCEL) { existing ->
+        existing.copy(
+          lastDeployUrl = outcome.url,
+          statusMessage = "Deployed ${outcome.projectName} (${outcome.readyState}): ${outcome.url}",
+          verificationSuccess = true,
+        )
+      }
+      _uiState.update {
+        it.copy(
+          pendingExternalPreviewUrl = outcome.url,
+          activeNotification =
+            nextNotification(
+              "Vercel deploy ready: ${outcome.url}",
+              NotificationTone.SUCCESS,
+            ),
+        )
+      }
+    }
+    deps.telemetryEventRef.set { providerId, modelId, ok, httpStatus, latencyMs ->
+      val backendUrl = effectiveBackendUrl()
+      val isPublicCatalogProvider =
+        providerId in setOf("pollinations", "kilo-gateway-free", "ai-horde")
+      if (isPublicCatalogProvider &&
+        backendUrl.isNotBlank() &&
+        _uiState.value.backendCapabilities.supportsSharedTelemetry
+      ) {
+        viewModelScope.launch {
+          backendClient.submitAnonymousTelemetry(
+            rawBaseUrl = backendUrl,
+            providerId = providerId,
+            modelId = modelId,
+            ok = ok,
+            httpStatus = httpStatus,
+            latencyMs = latencyMs,
+          )
+        }
+      }
+    }
+  }
 
   private val initialProjects = workspaceRepository.getAvailableProjects()
   private val activeProjectIdFlow = MutableStateFlow(initialProjects.first().id)
@@ -553,6 +624,13 @@ class MainViewModel(
         val effectiveJarvisConfig = _uiState.value.jarvisConfig
         if (effectiveJarvisConfig.isEnabled && effectiveJarvisConfig.wakeWordEnabled && effectiveJarvisConfig.backgroundListeningEnabled) {
           syncJarvisBackgroundService(effectiveJarvisConfig)
+        }
+        _uiState.update { it.copy(sharedBackendUrl = prefs.sharedBackendUrl) }
+        val configuredBackend = effectiveBackendUrl(prefs.sharedBackendUrl)
+        if (configuredBackend.isNotBlank()) {
+          viewModelScope.launch {
+            syncSharedBackendInternal(configuredBackend, silent = true)
+          }
         }
         refreshSandboxUsageInternal(fetchRemote = false)
       } finally {
@@ -833,6 +911,10 @@ class MainViewModel(
 
     marketStreamSource.telemetry
       .onEach { snapshot -> _uiState.update { it.copy(marketTelemetry = snapshot) } }
+      .launchIn(viewModelScope)
+
+    healthTracker.usageSnapshots
+      .onEach { snapshots -> _uiState.update { it.copy(providerUsageSnapshots = snapshots) } }
       .launchIn(viewModelScope)
   }
 
@@ -2869,14 +2951,28 @@ class MainViewModel(
           }
 
           externalConnectorClient
-            .connectAndVerify(connectorType, cleanInput)
+            .connectAndVerify(
+              type = connectorType,
+              tokenInput = cleanInput,
+              preferredTeamId =
+                if (connectorType == ExternalConnectorType.VERCEL) {
+                  _uiState.value.externalConnectors
+                    .firstOrNull { it.type == ExternalConnectorType.VERCEL }
+                    ?.selectedTeamId
+                } else {
+                  null
+                },
+            )
             .onSuccess { verified ->
               val latestMasked =
                 _uiState.value.keySlots
                   .firstOrNull { it.alias == connectorType.keystoreAlias }
                   ?.maskedPreview
-              updateConnectorState(connectorType) {
-                verified.copy(maskedTokenPreview = latestMasked ?: verified.maskedTokenPreview)
+              updateConnectorState(connectorType) { existing ->
+                verified.copy(
+                  maskedTokenPreview = latestMasked ?: verified.maskedTokenPreview,
+                  lastDeployUrl = existing.lastDeployUrl,
+                )
               }
               _uiState.update { it.copy(vaultStatusMessage = verified.statusMessage) }
             }
@@ -2908,6 +3004,186 @@ class MainViewModel(
           _uiState.update {
             it.copy(vaultStatusMessage = "Disconnected ${connectorType.displayName}.")
           }
+        }
+      }
+
+      is MainUiEvent.StartVercelOAuthSignIn -> {
+        if (rejectLockedKeyAction()) return
+        val backendUrl = effectiveBackendUrl()
+        if (backendUrl.isBlank() || !_uiState.value.backendCapabilities.oauthEnabled) {
+          val msg =
+            "Vercel OAuth is not configured on this backend. Create a personal token on vercel.com/account/tokens and connect it directly."
+          updateConnectorState(ExternalConnectorType.VERCEL) {
+            it.copy(statusMessage = msg, verificationSuccess = false)
+          }
+          _uiState.update {
+            it.copy(
+              vaultStatusMessage = msg,
+              activeNotification = nextNotification(msg, NotificationTone.INFO),
+            )
+          }
+          return
+        }
+        try {
+          val authUrl = vercelOAuthPkce.beginAuthorization(backendUrl)
+          _uiState.update { it.copy(pendingVercelOAuthUrl = authUrl) }
+        } catch (error: Exception) {
+          val msg = "Could not start Vercel OAuth: ${error.message ?: "Unexpected error"}"
+          updateConnectorState(ExternalConnectorType.VERCEL) {
+            it.copy(statusMessage = msg, verificationSuccess = false)
+          }
+        }
+      }
+
+      is MainUiEvent.ClearVercelOAuthUrl -> {
+        _uiState.update { it.copy(pendingVercelOAuthUrl = null) }
+      }
+
+      is MainUiEvent.VercelOAuthCallback -> {
+        if (rejectLockedKeyAction()) return
+        updateConnectorState(ExternalConnectorType.VERCEL) {
+          it.copy(
+            isVerifying = true,
+            statusMessage = "Completing Vercel OAuth sign-in...",
+            verificationSuccess = null,
+          )
+        }
+        viewModelScope.launch {
+          try {
+            val tokenResp = vercelOAuthPkce.exchangeCallback(Uri.parse(event.callbackUri))
+            keyVaultRepository
+              .storeKey(
+                ExternalConnectorType.VERCEL.keystoreAlias,
+                tokenResp.accessToken.toCharArray(),
+              )
+              .getOrThrow()
+            val verified =
+              externalConnectorClient
+                .connectAndVerify(
+                  type = ExternalConnectorType.VERCEL,
+                  tokenInput = tokenResp.accessToken,
+                  preferredTeamId = tokenResp.teamId,
+                  authMode = "oauth",
+                )
+                .getOrThrow()
+            val latestMasked =
+              _uiState.value.keySlots
+                .firstOrNull { it.alias == ExternalConnectorType.VERCEL.keystoreAlias }
+                ?.maskedPreview
+            updateConnectorState(ExternalConnectorType.VERCEL) { existing ->
+              verified.copy(
+                maskedTokenPreview = latestMasked ?: verified.maskedTokenPreview,
+                lastDeployUrl = existing.lastDeployUrl,
+              )
+            }
+            _uiState.update {
+              it.copy(
+                vaultStatusMessage = verified.statusMessage,
+                activeNotification = nextNotification(verified.statusMessage, NotificationTone.SUCCESS),
+              )
+            }
+          } catch (error: CancellationException) {
+            throw error
+          } catch (error: Exception) {
+            val msg = "Vercel OAuth failed: ${error.message ?: "Unexpected error"}"
+            updateConnectorState(ExternalConnectorType.VERCEL) {
+              it.copy(isVerifying = false, statusMessage = msg, verificationSuccess = false)
+            }
+            _uiState.update {
+              it.copy(
+                vaultStatusMessage = msg,
+                activeNotification = nextNotification(msg, NotificationTone.ERROR),
+              )
+            }
+          }
+        }
+      }
+
+      is MainUiEvent.SelectVercelTeam -> {
+        val currentVercel =
+          _uiState.value.externalConnectors.firstOrNull { it.type == ExternalConnectorType.VERCEL }
+        if (currentVercel == null || !currentVercel.isConfigured) return
+        updateConnectorState(ExternalConnectorType.VERCEL) {
+          it.copy(
+            isVerifying = true,
+            selectedTeamId = event.teamId,
+            statusMessage = "Switching Vercel account scope...",
+            verificationSuccess = null,
+          )
+        }
+        viewModelScope.launch {
+          externalConnectorClient
+            .connectAndVerify(
+              type = ExternalConnectorType.VERCEL,
+              preferredTeamId = event.teamId,
+              authMode = currentVercel.authMode,
+            )
+            .onSuccess { verified ->
+              val latestMasked =
+                _uiState.value.keySlots
+                  .firstOrNull { it.alias == ExternalConnectorType.VERCEL.keystoreAlias }
+                  ?.maskedPreview
+              updateConnectorState(ExternalConnectorType.VERCEL) { existing ->
+                verified.copy(
+                  maskedTokenPreview = latestMasked ?: verified.maskedTokenPreview,
+                  lastDeployUrl = existing.lastDeployUrl,
+                )
+              }
+            }
+            .onFailure { err ->
+              updateConnectorState(ExternalConnectorType.VERCEL) {
+                it.copy(
+                  isVerifying = false,
+                  statusMessage = err.message ?: "Could not switch Vercel scope.",
+                  verificationSuccess = false,
+                )
+              }
+            }
+        }
+      }
+
+      is MainUiEvent.SetSharedBackendUrl -> {
+        val raw = event.url.trim().trimEnd('/')
+        if (raw.isNotEmpty() && backendClient.normalizeValidBaseUrl(raw) == null) {
+          val msg = "Backend URL must start with https:// (or http://localhost for testing)."
+          _uiState.update {
+            it.copy(
+              backendSyncStatus = msg,
+              activeNotification = nextNotification(msg, NotificationTone.ERROR),
+            )
+          }
+          return
+        }
+        _uiState.update { it.copy(sharedBackendUrl = raw) }
+        viewModelScope.launch {
+          userPreferencesRepository.setSharedBackendUrl(raw)
+          val effective = effectiveBackendUrl(raw)
+          if (effective.isNotBlank()) {
+            syncSharedBackendInternal(effective, silent = false)
+          } else {
+            _uiState.update {
+              it.copy(
+                backendCapabilities = BackendCapabilities(),
+                backendSyncStatus = "Cleared custom backend URL; using on-device defaults.",
+              )
+            }
+          }
+        }
+      }
+
+      is MainUiEvent.SyncSharedBackend -> {
+        val effective = effectiveBackendUrl()
+        if (effective.isBlank()) {
+          _uiState.update {
+            it.copy(
+              backendSyncStatus =
+                "No Vercel backend URL configured yet. Keyless AI still works directly from this device.",
+            )
+          }
+          return
+        }
+        viewModelScope.launch {
+          syncSharedBackendInternal(effective, silent = false)
         }
       }
 
@@ -4608,6 +4884,50 @@ class MainViewModel(
       )
     }
     return true
+  }
+
+  private fun effectiveBackendUrl(overrideUrl: String = _uiState.value.sharedBackendUrl): String =
+    overrideUrl.trim().trimEnd('/').ifBlank {
+      BuildConfig.SHELLPILOT_BACKEND_URL.trim().trimEnd('/')
+    }
+
+  private suspend fun syncSharedBackendInternal(baseUrl: String, silent: Boolean) {
+    _uiState.update {
+      it.copy(
+        isSyncingBackend = true,
+        backendSyncStatus = if (silent) it.backendSyncStatus else "Syncing catalog & telemetry...",
+      )
+    }
+    backendClient
+      .syncAll(baseUrl)
+      .onSuccess { res ->
+        if (res.keylessProviders.isNotEmpty()) {
+          keyVaultRepository.applyKeylessCatalogOverrides(res.keylessProviders)
+        }
+        if (res.healthModels.isNotEmpty()) {
+          healthTracker.applyRemoteHealthSnapshots(res.healthModels)
+        }
+        val summary =
+          "Synced ${res.keylessProviders.size} keyless provider(s), ${res.healthModels.size} health metric(s)" +
+            if (res.capabilities.oauthEnabled) " · Vercel OAuth ready" else " · Hobby/Team token mode"
+        _uiState.update {
+          it.copy(
+            isSyncingBackend = false,
+            backendCapabilities = res.capabilities,
+            backendSyncStatus = summary,
+          )
+        }
+      }
+      .onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isSyncingBackend = false,
+            backendSyncStatus =
+              if (silent) null
+              else "Backend sync failed: ${err.message ?: "Network error"}",
+          )
+        }
+      }
   }
 
   private fun updateConnectorState(

@@ -61,25 +61,28 @@ class MainActivity : FragmentActivity() {
         }
       }
     }
-    dispatchOpenRouterCallback(intent)
+    dispatchOAuthCallback(intent)
   }
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    dispatchOpenRouterCallback(intent)
+    dispatchOAuthCallback(intent)
   }
 
-  private fun dispatchOpenRouterCallback(intent: Intent?) {
+  private fun dispatchOAuthCallback(intent: Intent?) {
     val callback = intent?.data ?: return
-    if (
-      callback.scheme == "shellpilot" &&
-        callback.host == "oauth" &&
-        callback.path == "/openrouter"
-    ) {
-      val callbackValue = callback.toString()
-      intent.data = null
-      mainViewModel.onEvent(MainUiEvent.OpenRouterOAuthCallback(callbackValue))
+    if (callback.scheme != "shellpilot" || callback.host != "oauth") return
+    val callbackValue = callback.toString()
+    when (callback.path) {
+      "/openrouter" -> {
+        intent.data = null
+        mainViewModel.onEvent(MainUiEvent.OpenRouterOAuthCallback(callbackValue))
+      }
+      "/vercel" -> {
+        intent.data = null
+        mainViewModel.onEvent(MainUiEvent.VercelOAuthCallback(callbackValue))
+      }
     }
   }
 }

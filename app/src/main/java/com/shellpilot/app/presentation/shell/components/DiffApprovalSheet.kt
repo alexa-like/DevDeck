@@ -62,17 +62,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shellpilot.app.R
 import com.shellpilot.app.domain.agent.HitlDecision
+import com.shellpilot.app.domain.agent.VercelToolPlugins
 import com.shellpilot.app.domain.diff.UnifiedDiffGenerator
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.DiffLine
 import com.shellpilot.app.domain.model.DiffLineType
+import com.shellpilot.app.domain.model.ExternalConnectorState
 import com.shellpilot.app.ui.syntax.CodeLanguage
 import com.shellpilot.app.ui.syntax.SyntaxHighlighter
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 private const val DIFF_PAGE_SIZE = 100
 private const val MAX_HIGHLIGHT_LINE_LENGTH = 400
@@ -135,11 +138,24 @@ private fun buildLightweightSummary(toolCall: AgentToolCall): PermissionSummary 
       )
     }
     else ->
-      PermissionSummary(
-        headline = "Agent wants to run ${toolCall.toolName}",
-        targetDetail = "Action requires operator review",
-        metaBadge = toolCall.toolName,
-      )
+      if (toolCall is AgentToolCall.Extension &&
+        toolCall.toolName == VercelToolPlugins.TOOL_VERCEL_DEPLOY_WORKSPACE
+      ) {
+        val args = runCatching { JSONObject(toolCall.argumentsJson) }.getOrNull()
+        val projectName = args?.optString("project_name").orEmpty().ifBlank { "workspace" }
+        val targetEnv = args?.optString("target").orEmpty().ifBlank { "preview" }.uppercase()
+        PermissionSummary(
+          headline = "Confirm deployment to your Vercel account",
+          targetDetail = "Deploy project '$projectName' ($targetEnv)",
+          metaBadge = "Requires per-deploy confirmation",
+        )
+      } else {
+        PermissionSummary(
+          headline = "Agent wants to run ${toolCall.toolName}",
+          targetDetail = "Action requires operator review",
+          metaBadge = toolCall.toolName,
+        )
+      }
   }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -148,6 +164,7 @@ fun DiffApprovalSheet(
   toolCall: AgentToolCall,
   onResolveDecision: (HitlDecision) -> Unit,
   onDismiss: () -> Unit,
+  vercelConnectorState: ExternalConnectorState? = null,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var showDetails by remember(toolCall.id) { mutableStateOf(false) }
@@ -258,6 +275,19 @@ fun DiffApprovalSheet(
   }
 
   val summary = remember(toolCall) { buildLightweightSummary(toolCall) }
+  val isVercelDeploy =
+    toolCall is AgentToolCall.Extension &&
+      toolCall.toolName == VercelToolPlugins.TOOL_VERCEL_DEPLOY_WORKSPACE
+  val vercelArgs =
+    remember(toolCall.id, toolCall.schemaPayloadJson) {
+      if (toolCall is AgentToolCall.Extension &&
+        toolCall.toolName == VercelToolPlugins.TOOL_VERCEL_DEPLOY_WORKSPACE
+      ) {
+        runCatching { JSONObject(toolCall.argumentsJson) }.getOrNull()
+      } else {
+        null
+      }
+    }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -357,6 +387,62 @@ fun DiffApprovalSheet(
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
+          }
+        }
+
+        if (isVercelDeploy) {
+          val deployProject = vercelArgs?.optString("project_name").orEmpty().ifBlank { "workspace" }
+          val deployTarget = vercelArgs?.optString("target").orEmpty().ifBlank { "preview" }.uppercase()
+          val deployRoot = vercelArgs?.optString("root_dir").orEmpty().ifBlank { "." }
+          val deployFramework = vercelArgs?.optString("framework").orEmpty().trim()
+          val accountLabel = vercelConnectorState?.connectedHandle ?: "Not verified yet"
+          val teamId = vercelConnectorState?.selectedTeamId
+          val scopeLabel =
+            if (teamId.isNullOrBlank()) {
+              stringResource(R.string.vercel_scope_personal)
+            } else {
+              "Team @${vercelConnectorState.selectedTeamSlug ?: teamId}"
+            }
+          Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, ShellTheme.colors.dangerAccent),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth().testTag("vercel_deploy_confirmation_card"),
+          ) {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Text(
+                text = stringResource(R.string.vercel_deploy_confirm_title),
+                style = ShellCodeTextStyles.toolBadge,
+                color = ShellTheme.colors.dangerAccent,
+              )
+              Text(
+                text = "Account: $accountLabel",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = "Scope: $scopeLabel",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              Text(
+                text = "Project: $deployProject · Environment: $deployTarget",
+                style = ShellCodeTextStyles.codeSnippet,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text =
+                  if (deployFramework.isNotEmpty()) "Root: $deployRoot · Framework: $deployFramework"
+                  else "Root: $deployRoot",
+                style = ShellCodeTextStyles.codeSnippet,
+                color = ShellTheme.colors.secondaryText,
+              )
+            }
           }
         }
 
@@ -652,53 +738,58 @@ fun DiffApprovalSheet(
             ) {
               Text(
                 text =
-                  if (isEditMode) stringResource(R.string.action_apply_edited)
-                  else stringResource(R.string.action_accept),
+                  when {
+                    isEditMode -> stringResource(R.string.action_apply_edited)
+                    isVercelDeploy -> stringResource(R.string.vercel_deploy_action_approve)
+                    else -> stringResource(R.string.action_accept)
+                  },
               )
             }
           }
 
-          // Secondary row: Auto-allow this session / Always allow
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            OutlinedButton(
-              onClick = { onResolveDecision(HitlDecision.AutoAllowSession) },
-              shape = MaterialTheme.shapes.small,
-              border = BorderStroke(1.dp, ShellTheme.colors.border),
-              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-              modifier =
-                Modifier.weight(1f)
-                  .heightIn(min = 48.dp)
-                  .testTag("hitl_auto_allow_session_button"),
+          if (!isVercelDeploy) {
+            // Secondary row: Auto-allow this session / Always allow
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-              Text(
-                text = stringResource(R.string.action_auto_allow_session),
-                style = MaterialTheme.typography.labelMedium,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
+              OutlinedButton(
+                onClick = { onResolveDecision(HitlDecision.AutoAllowSession) },
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, ShellTheme.colors.border),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier =
+                  Modifier.weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("hitl_auto_allow_session_button"),
+              ) {
+                Text(
+                  text = stringResource(R.string.action_auto_allow_session),
+                  style = MaterialTheme.typography.labelMedium,
+                  textAlign = TextAlign.Center,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
 
-            OutlinedButton(
-              onClick = { onResolveDecision(HitlDecision.AlwaysAllow) },
-              shape = MaterialTheme.shapes.small,
-              border = BorderStroke(1.dp, ShellTheme.colors.border),
-              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-              modifier =
-                Modifier.weight(1f)
-                  .heightIn(min = 48.dp)
-                  .testTag("hitl_always_allow_button"),
-            ) {
-              Text(
-                text = stringResource(R.string.action_always_allow),
-                style = MaterialTheme.typography.labelMedium,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-              )
+              OutlinedButton(
+                onClick = { onResolveDecision(HitlDecision.AlwaysAllow) },
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, ShellTheme.colors.border),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier =
+                  Modifier.weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("hitl_always_allow_button"),
+              ) {
+                Text(
+                  text = stringResource(R.string.action_always_allow),
+                  style = MaterialTheme.typography.labelMedium,
+                  textAlign = TextAlign.Center,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
             }
           }
         }

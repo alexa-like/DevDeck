@@ -1,6 +1,9 @@
 package com.shellpilot.app.presentation.shell
 
+import android.content.ActivityNotFoundException
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -81,6 +84,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -99,6 +103,7 @@ import com.shellpilot.app.R
 import com.shellpilot.app.data.browser.BrowserControllerService
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
+import com.shellpilot.app.domain.model.ExternalConnectorType
 import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.SettingsSection
@@ -159,6 +164,23 @@ fun MainScreen(
   var isCreateFileDialogOpen by remember { mutableStateOf(false) }
   var isCreateDirDialogOpen by remember { mutableStateOf(false) }
   val comingSoonMessage = stringResource(R.string.pages_coming_soon)
+  val context = LocalContext.current
+
+  LaunchedEffect(uiState.pendingVercelOAuthUrl) {
+    val authUrl = uiState.pendingVercelOAuthUrl ?: return@LaunchedEffect
+    try {
+      CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(authUrl))
+    } catch (_: ActivityNotFoundException) {
+      onEvent(
+        MainUiEvent.ShowNotification(
+          "No browser available for Vercel OAuth; connect with a personal token instead.",
+          NotificationTone.ERROR,
+        )
+      )
+    } finally {
+      onEvent(MainUiEvent.ClearVercelOAuthUrl)
+    }
+  }
 
   BackHandler(enabled = isPagesSwitcherOpen && !uiState.isSettingsOpen) {
     isPagesSwitcherOpen = false
@@ -747,6 +769,8 @@ fun MainScreen(
         onEvent(MainUiEvent.SubmitHitlDecision(toolCallId = pendingTool.id, decision = decision))
       },
       onDismiss = { onEvent(MainUiEvent.OpenToolApproval(null)) },
+      vercelConnectorState =
+        uiState.externalConnectors.firstOrNull { it.type == ExternalConnectorType.VERCEL },
     )
   }
 

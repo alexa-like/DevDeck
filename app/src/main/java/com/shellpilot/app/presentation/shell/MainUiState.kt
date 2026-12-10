@@ -1,5 +1,7 @@
 package com.shellpilot.app.presentation.shell
 
+import com.shellpilot.app.data.backend.BackendCapabilities
+import com.shellpilot.app.data.llm.ProviderUsageSnapshot
 import com.shellpilot.app.domain.agent.AgentCheckpointSummary
 import com.shellpilot.app.domain.agent.HitlDecision
 import com.shellpilot.app.domain.model.AccountProfile
@@ -187,6 +189,12 @@ data class MainUiState(
   val isDiscoveringMcpTools: Boolean = false,
   val mcpDiscoveryStatus: String? = null,
   val workspaceAlwaysAllowConnectors: Set<String> = emptySet(),
+  val sharedBackendUrl: String = "",
+  val backendCapabilities: BackendCapabilities = BackendCapabilities(),
+  val backendSyncStatus: String? = null,
+  val isSyncingBackend: Boolean = false,
+  val providerUsageSnapshots: Map<String, ProviderUsageSnapshot> = emptyMap(),
+  val pendingVercelOAuthUrl: String? = null,
 ) {
   val isAgentRunning: Boolean
     get() =
@@ -397,6 +405,12 @@ sealed interface MainUiEvent {
     val tokenInput: String,
   ) : MainUiEvent
   data class DisconnectExternalTool(val type: ExternalConnectorType) : MainUiEvent
+  data object StartVercelOAuthSignIn : MainUiEvent
+  data class VercelOAuthCallback(val callbackUri: String) : MainUiEvent
+  data object ClearVercelOAuthUrl : MainUiEvent
+  data class SelectVercelTeam(val teamId: String?) : MainUiEvent
+  data class SetSharedBackendUrl(val url: String) : MainUiEvent
+  data object SyncSharedBackend : MainUiEvent
   data object OpenLivePreview : MainUiEvent
   data object CloseLivePreview : MainUiEvent
   data object StartOrResumeLivePreview : MainUiEvent

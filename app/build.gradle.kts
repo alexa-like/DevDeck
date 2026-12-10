@@ -37,6 +37,25 @@ val githubOAuthClientId =
     .getOrElse("")
 val escapedGitHubOAuthClientId =
   githubOAuthClientId.replace("\\", "\\\\").replace("\"", "\\\"")
+val envDotFileUrlProvider =
+  providers.fileContents(rootProject.layout.projectDirectory.file(".env"))
+    .asText
+    .map { text ->
+      text.lineSequence()
+        .firstOrNull { it.trimStart().startsWith("SHELLPILOT_BACKEND_URL=") }
+        ?.substringAfter("SHELLPILOT_BACKEND_URL=")
+        ?.trim()
+        ?.removeSurrounding("\"")
+        .orEmpty()
+    }
+    .orElse("")
+val shellpilotBackendUrl =
+  providers.environmentVariable("SHELLPILOT_BACKEND_URL")
+    .orElse(providers.gradleProperty("shellpilotBackendUrl"))
+    .orElse(envDotFileUrlProvider)
+    .getOrElse("")
+val escapedShellPilotBackendUrl =
+  shellpilotBackendUrl.replace("\\", "\\\\").replace("\"", "\\\"")
 
 android {
   namespace = "com.shellpilot.app"
@@ -54,6 +73,11 @@ android {
       "String",
       "SHELLPILOT_GITHUB_OAUTH_CLIENT_ID",
       "\"$escapedGitHubOAuthClientId\"",
+    )
+    buildConfigField(
+      "String",
+      "SHELLPILOT_BACKEND_URL",
+      "\"$escapedShellPilotBackendUrl\"",
     )
   }
 
@@ -110,6 +134,7 @@ android {
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
+  ignoreList.add("SHELLPILOT_BACKEND_URL")
 }
 
 ksp {

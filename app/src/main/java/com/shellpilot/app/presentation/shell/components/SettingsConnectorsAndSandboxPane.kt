@@ -2,6 +2,7 @@ package com.shellpilot.app.presentation.shell.components
 
 import android.app.Activity
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,12 +15,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Refresh
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,6 +41,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -52,6 +58,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.shellpilot.app.R
+import com.shellpilot.app.data.auth.VercelOAuthPkce
 import com.shellpilot.app.domain.model.ExternalConnectorState
 import com.shellpilot.app.domain.model.ExternalConnectorType
 import com.shellpilot.app.domain.model.GitHubAuthState
@@ -482,9 +489,14 @@ internal fun ExternalConnectorCard(
   onRequestBiometricUnlock: (() -> Unit) -> Unit,
   onConnect: (token: String) -> Unit,
   onDisconnect: () -> Unit,
+  isVercelOAuthEnabled: Boolean = false,
+  onStartVercelOAuth: (() -> Unit)? = null,
+  onSelectVercelTeam: ((String?) -> Unit)? = null,
 ) {
   var tokenInput by remember(state.type) { mutableStateOf("") }
   var revealToken by remember(state.type) { mutableStateOf(false) }
+  val uriHandler = LocalUriHandler.current
+  val isVercel = state.type == ExternalConnectorType.VERCEL
 
   Surface(
     shape = MaterialTheme.shapes.small,
@@ -506,6 +518,7 @@ internal fun ExternalConnectorCard(
         Row(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.weight(1f),
         ) {
           Icon(
             imageVector = Icons.Outlined.Hub,
@@ -535,6 +548,57 @@ internal fun ExternalConnectorCard(
         )
       }
 
+      if (isVercel) {
+        Text(
+          text = stringResource(R.string.vercel_non_team_hint),
+          style = MaterialTheme.typography.bodySmall,
+          color = ShellTheme.colors.secondaryText,
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedButton(
+            onClick = {
+              runCatching { uriHandler.openUri(VercelOAuthPkce.TOKEN_PORTAL_URL) }
+            },
+            shape = MaterialTheme.shapes.small,
+            modifier =
+              Modifier.weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("vercel_get_token_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Key,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(stringResource(R.string.vercel_get_token))
+          }
+          if (isVercelOAuthEnabled && onStartVercelOAuth != null) {
+            Button(
+              onClick = {
+                if (isKeyActionLocked) {
+                  onRequestBiometricUnlock { onStartVercelOAuth() }
+                } else {
+                  onStartVercelOAuth()
+                }
+              },
+              enabled = !state.isVerifying,
+              shape = MaterialTheme.shapes.small,
+              elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+              modifier =
+                Modifier.weight(1f)
+                  .heightIn(min = 48.dp)
+                  .testTag("vercel_oauth_signin_button"),
+            ) {
+              Text(stringResource(R.string.vercel_continue_oauth))
+            }
+          }
+        }
+      }
+
       if (state.connectedHandle != null || state.projectsSummary != null || state.maskedTokenPreview != null) {
         Surface(
           shape = MaterialTheme.shapes.extraSmall,
@@ -546,7 +610,7 @@ internal fun ExternalConnectorCard(
         ) {
           Column(
             modifier = Modifier.fillMaxWidth().padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
             state.connectedHandle?.let { handle ->
               Text(
@@ -554,6 +618,44 @@ internal fun ExternalConnectorCard(
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
               )
+            }
+            if (isVercel && state.isConfigured) {
+              val activeScopeLabel =
+                if (state.selectedTeamId.isNullOrBlank()) stringResource(R.string.vercel_scope_personal)
+                else "Team @${state.selectedTeamSlug ?: state.selectedTeamId}"
+              Text(
+                text = "Scope: $activeScopeLabel",
+                style = ShellCodeTextStyles.codeSnippet,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("vercel_active_scope_label"),
+              )
+              if (state.availableTeams.isNotEmpty() && onSelectVercelTeam != null) {
+                Row(
+                  modifier =
+                    Modifier.fillMaxWidth()
+                      .horizontalScroll(rememberScrollState()),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  FilterChip(
+                    selected = state.selectedTeamId == null,
+                    enabled = !state.isVerifying,
+                    onClick = { onSelectVercelTeam(null) },
+                    label = { Text(stringResource(R.string.vercel_scope_personal)) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("vercel_scope_personal_chip"),
+                  )
+                  state.availableTeams.forEach { team ->
+                    FilterChip(
+                      selected = state.selectedTeamId == team.id,
+                      enabled = !state.isVerifying,
+                      onClick = { onSelectVercelTeam(team.id) },
+                      label = { Text("@${team.slug}") },
+                      modifier =
+                        Modifier.heightIn(min = 48.dp)
+                          .testTag("vercel_scope_team_${team.slug}"),
+                    )
+                  }
+                }
+              }
             }
             state.projectsSummary?.let { projects ->
               Text(
@@ -568,6 +670,19 @@ internal fun ExternalConnectorCard(
                 style = ShellCodeTextStyles.codeSnippet,
                 color = ShellTheme.colors.diffAddedText,
               )
+            }
+            state.lastDeployUrl?.let { deployUrl ->
+              TextButton(
+                onClick = { runCatching { uriHandler.openUri(deployUrl) } },
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("vercel_last_deploy_link"),
+              ) {
+                Text(
+                  text = "Latest deploy: $deployUrl",
+                  style = ShellCodeTextStyles.codeSnippet,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
             }
           }
         }

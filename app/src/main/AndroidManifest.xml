@@ -57,6 +57,10 @@
                     android:host="oauth"
                     android:path="/openrouter"
                     android:scheme="shellpilot" />
+                <data
+                    android:host="oauth"
+                    android:path="/vercel"
+                    android:scheme="shellpilot" />
             </intent-filter>
         </activity>
         <service
