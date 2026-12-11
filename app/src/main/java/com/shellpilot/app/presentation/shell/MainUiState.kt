@@ -292,6 +292,7 @@ sealed interface MainUiEvent {
   data object ClearFileActionError : MainUiEvent
   data class RunTerminalCommand(val command: String) : MainUiEvent
   data class SendTerminalRawInput(val rawInput: String) : MainUiEvent
+  data class ResizeTerminalPty(val cols: Int, val rows: Int) : MainUiEvent
   data object TogglePtySession : MainUiEvent
   data object SendTerminalInterrupt : MainUiEvent
   data object ClearTerminal : MainUiEvent
@@ -628,9 +629,12 @@ sealed interface MainUiEvent {
   ) : MainUiEvent
   data object RefreshCliProviders : MainUiEvent
   data class RefreshCliProvider(val cliId: String) : MainUiEvent
+  data class InstallCliProvider(val cliId: String) : MainUiEvent
   data class RefreshCliProviderModels(val cliId: String) : MainUiEvent
   data class StartCliSignIn(val cliId: String) : MainUiEvent
   data class SendCliSignInInput(val text: String) : MainUiEvent
+  data class SendCliRawSignInInput(val raw: String) : MainUiEvent
+  data object SendCliSignInInterrupt : MainUiEvent
   data object CancelCliSignIn : MainUiEvent
   data object DismissCliAuthSession : MainUiEvent
   data class SignOutCliProvider(val cliId: String) : MainUiEvent

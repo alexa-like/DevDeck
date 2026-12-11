@@ -230,6 +230,7 @@ class LinuxRuntimeAndTerminalArchitectureTest {
     )
 
     try {
+      client.setActiveProject("p1")
       // Test PTY output chunk ingestion
       client.consumePtyOutputChunk("Line 1 from shell\n", "p1")
       client.consumePtyOutputChunk("Line 2 from shell\n", "p1")

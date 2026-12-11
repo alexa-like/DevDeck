@@ -33,9 +33,10 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
           if (canUseLocalProot && isInteractiveShellOrCliCommand(cleanCmd)) {
             val started = sandboxTransport.startPtySession(project.id, project.remotePath)
             if (started.isSuccess) {
-              val baseBin = cleanCmd.split(Regex("\\s+")).firstOrNull().orEmpty()
+              val baseBin =
+                cleanCmd.split(Regex("\\s+")).firstOrNull()?.substringAfterLast('/').orEmpty()
               if (baseBin != "bash" && baseBin != "sh") {
-                sandboxTransport.sendPtyInput("$cleanCmd\n")
+                sandboxTransport.sendPtyInput("$cleanCmd\r")
               }
             }
           } else {
@@ -47,6 +48,10 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
 
     is MainUiEvent.SendTerminalRawInput -> {
       viewModelScopeLaunch { sandboxTransport.sendPtyInput(event.rawInput) }
+    }
+
+    is MainUiEvent.ResizeTerminalPty -> {
+      sandboxTransport.resizePty(event.cols, event.rows)
     }
 
     is MainUiEvent.TogglePtySession -> {
@@ -785,6 +790,25 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
       viewModelScopeLaunch { registry.refreshProvider(event.cliId) }
     }
 
+    is MainUiEvent.InstallCliProvider -> {
+      val registry = cliProviderRegistry ?: return true
+      viewModelScopeLaunch {
+        registry.installProvider(event.cliId)
+          .onSuccess {
+            val msg = "${event.cliId} CLI installed and verified."
+            _uiState.update {
+              it.copy(activeNotification = nextNotification(msg, NotificationTone.SUCCESS))
+            }
+          }
+          .onFailure { err ->
+            val msg = err.message ?: "Failed to install ${event.cliId} CLI."
+            _uiState.update {
+              it.copy(activeNotification = nextNotification(msg, NotificationTone.ERROR))
+            }
+          }
+      }
+    }
+
     is MainUiEvent.RefreshCliProviderModels -> {
       val registry = cliProviderRegistry ?: return true
       viewModelScopeLaunch {
@@ -818,6 +842,10 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
     }
 
     is MainUiEvent.SendCliSignInInput -> cliProviderRegistry?.sendLoginInput(event.text)
+
+    is MainUiEvent.SendCliRawSignInInput -> cliProviderRegistry?.sendRawLoginInput(event.raw)
+
+    is MainUiEvent.SendCliSignInInterrupt -> cliProviderRegistry?.sendLoginInterrupt()
 
     is MainUiEvent.CancelCliSignIn -> cliProviderRegistry?.cancelLogin()
 
@@ -906,15 +934,51 @@ internal fun MainViewModel.currentActiveSandboxProvider(): SavedSandboxProviderC
 }
 
 internal fun MainViewModel.isInteractiveShellOrCliCommand(command: String): Boolean {
-  val parts = command.trim().split(Regex("\\s+"))
-  if (parts.isEmpty()) return false
-  val bin = parts.first()
+  val trimmed = command.trim()
+  if (trimmed.isEmpty()) return false
   val hasChainOperators =
-    command.contains("&&") || command.contains("||") || command.contains(";") || command.contains("|")
+    trimmed.contains("&&") ||
+      trimmed.contains("||") ||
+      trimmed.contains(";") ||
+      trimmed.contains("|") ||
+      trimmed.contains(">") ||
+      trimmed.contains("<")
   if (hasChainOperators) return false
+  val parts = trimmed.split(Regex("\\s+"))
+  if (parts.isEmpty()) return false
+  val bin = parts.first().substringAfterLast('/')
+  val sub = parts.getOrNull(1).orEmpty()
+  val sub2 = parts.getOrNull(2).orEmpty()
   return when (bin) {
-    "claude", "codex", "bash", "sh", "vim", "vi", "nano", "htop", "top", "less" -> true
-    "python3", "python", "node" -> parts.size == 1
+    "claude",
+    "codex",
+    "gemini",
+    "bash",
+    "sh",
+    "zsh",
+    "fish",
+    "vim",
+    "vi",
+    "nvim",
+    "nano",
+    "htop",
+    "top",
+    "btop",
+    "less",
+    "more",
+    "man",
+    "tmux",
+    "screen",
+    "ssh",
+    "sqlite3", -> true
+    "opencode", "kilo" ->
+      parts.size == 1 ||
+        sub == "tui" ||
+        (sub == "auth" && sub2 !in setOf("list", "ls", "logout"))
+    "python3", "python", "node", "irb", "lua" -> parts.size == 1
+    "gh" -> sub == "auth"
+    "npm" -> sub in setOf("init", "login", "adduser")
+    "git" -> (sub == "rebase" && "-i" in parts) || (sub == "add" && "-p" in parts)
     else -> false
   }
 }

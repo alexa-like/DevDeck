@@ -346,6 +346,7 @@ interface AgentLlmClient {
     workspaceFiles: List<String>,
     mode: AgentMode = AgentMode.BUILD,
     effort: AgentEffort = AgentEffort.MEDIUM,
+    thinkingEnabled: Boolean = true,
     routingPreference: RoutingPreference = RoutingPreference.BALANCED,
     pinnedCandidateKey: String? = null,
     excludedCandidateKeys: Set<String> = emptySet(),
@@ -368,6 +369,7 @@ interface AgentLlmClient {
     partialAssistantText: String,
     mode: AgentMode = AgentMode.BUILD,
     effort: AgentEffort = AgentEffort.MEDIUM,
+    thinkingEnabled: Boolean = true,
     routingPreference: RoutingPreference = RoutingPreference.BALANCED,
     pinnedCandidateKey: String? = null,
     excludedCandidateKeys: Set<String> = emptySet(),
@@ -396,6 +398,7 @@ interface AgentLlmClient {
       workspaceFiles = workspaceFiles,
       mode = mode,
       effort = effort,
+      thinkingEnabled = thinkingEnabled,
       routingPreference = routingPreference,
       pinnedCandidateKey = pinnedCandidateKey,
       excludedCandidateKeys = excludedCandidateKeys,
@@ -471,6 +474,8 @@ interface SandboxTransport {
 
   suspend fun sendPtyInput(rawInput: String): Result<Unit> =
     Result.failure(UnsupportedOperationException("No active interactive PTY session."))
+
+  fun resizePty(cols: Int, rows: Int) {}
 
   suspend fun stopPtySession(): Result<Unit> = Result.success(Unit)
 

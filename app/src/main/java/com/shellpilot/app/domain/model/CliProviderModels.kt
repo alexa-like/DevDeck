@@ -34,6 +34,7 @@ data class CliProviderDefinition(
   val configEnvVar: String,
   val authStoreHint: String,
   val installHint: String,
+  val npmPackageName: String = "",
   val defaultTimeoutSeconds: Int = 120,
 )
 
@@ -48,6 +49,7 @@ object CliProviderCatalog {
       configEnvVar = "OPENCODE_CONFIG_CONTENT",
       authStoreHint = "~/.local/share/opencode/auth.json",
       installHint = "npm install -g opencode-ai",
+      npmPackageName = "opencode-ai",
       defaultTimeoutSeconds = 120,
     )
 
@@ -61,6 +63,7 @@ object CliProviderCatalog {
       configEnvVar = "KILO_CONFIG_CONTENT",
       authStoreHint = "~/.local/share/kilo/auth.json",
       installHint = "npm install -g @kilocode/cli",
+      npmPackageName = "@kilocode/cli",
       defaultTimeoutSeconds = 120,
     )
 
@@ -98,6 +101,8 @@ data class CliProviderRuntimeState(
   val authDetail: String? = null,
   val discoveredModels: List<ProviderModelInfo> = emptyList(),
   val isChecking: Boolean = false,
+  val isInstalling: Boolean = false,
+  val installLogLines: List<String> = emptyList(),
   val isLoggingIn: Boolean = false,
   val isTestingPrompt: Boolean = false,
   val lastTestSummary: String? = null,

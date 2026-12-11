@@ -82,6 +82,31 @@ class OpenCodeAndKiloAdapterTest {
     val signedOut = OpenCodeKiloCliAdapter.parseAuthListOutput(0, signedOutStdout, "")
     assertEquals(CliAuthStatus.SIGNED_OUT, signedOut.authStatus)
     assertTrue(signedOut.accounts.isEmpty())
+
+    val mixedBulletsStdout =
+      """
+      ◆  GitHub Copilot (oauth)
+      ✓  Anthropic api-key
+      •  Custom Provider token
+      """.trimIndent()
+    val mixed = OpenCodeKiloCliAdapter.parseAuthListOutput(0, mixedBulletsStdout, "")
+    assertEquals(CliAuthStatus.SIGNED_IN, mixed.authStatus)
+    assertEquals(
+      listOf("GitHub Copilot (oauth)", "Anthropic api-key", "Custom Provider token"),
+      mixed.accounts,
+    )
+    assertEquals(
+      "GitHub Copilot",
+      OpenCodeKiloCliAdapter.extractLogoutProviderTarget("GitHub Copilot (oauth)"),
+    )
+    assertEquals(
+      "Anthropic",
+      OpenCodeKiloCliAdapter.extractLogoutProviderTarget("Anthropic api-key"),
+    )
+    assertEquals(
+      "Custom Provider",
+      OpenCodeKiloCliAdapter.extractLogoutProviderTarget("Custom Provider token"),
+    )
   }
 
   @Test

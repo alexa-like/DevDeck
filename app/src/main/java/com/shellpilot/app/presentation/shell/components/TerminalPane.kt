@@ -58,9 +58,12 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -88,10 +91,14 @@ fun TerminalPane(
   isPtyActive: Boolean = false,
   onSendRawInput: (String) -> Unit = {},
   onTogglePtySession: () -> Unit = {},
+  onResizePty: (cols: Int, rows: Int) -> Unit = { _, _ -> },
   prootEnvironment: ProotEnvironmentSnapshot = ProotEnvironmentSnapshot(),
   modifier: Modifier = Modifier,
 ) {
   var commandText by remember(project.id) { mutableStateOf("") }
+  var ptyInputValue by remember(project.id) {
+    mutableStateOf(TextFieldValue(PTY_INPUT_SENTINEL, TextRange(1)))
+  }
   var historyIndex by remember(project.id, commandHistory.size) { mutableIntStateOf(-1) }
   var isCtrlSticky by remember(project.id) { mutableStateOf(false) }
   var ptyStartRequested by remember(project.id) { mutableStateOf(false) }
@@ -161,6 +168,23 @@ fun TerminalPane(
         fontSize = if (maxWidth < 360.dp) 11.5.sp else 13.sp,
         lineHeight = if (maxWidth < 360.dp) 17.sp else 20.sp,
       )
+    val textMeasurer = rememberTextMeasurer()
+    val glyphMetrics =
+      remember(terminalTextStyle) {
+        textMeasurer.measure("MMMMMMMMMM", style = terminalTextStyle)
+      }
+    val cellWidthPx = (glyphMetrics.size.width / 10f).coerceAtLeast(1f)
+    val lineHeightPx =
+      with(density) { terminalTextStyle.lineHeight.toPx() }.coerceAtLeast(1f)
+    val usableWidthPx = with(density) { (maxWidth - 28.dp).toPx() }.coerceAtLeast(cellWidthPx)
+    val usableHeightPx =
+      with(density) { (maxHeight - 80.dp).toPx() }.coerceAtLeast(lineHeightPx * 8)
+    val measuredCols = (usableWidthPx / cellWidthPx).toInt().coerceIn(28, 220)
+    val measuredRows = (usableHeightPx / lineHeightPx).toInt().coerceIn(10, 96)
+
+    LaunchedEffect(measuredCols, measuredRows, isPtyActive) {
+      onResizePty(measuredCols, measuredRows)
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
       Box(
@@ -352,20 +376,26 @@ fun TerminalPane(
 
       if (isPtyActive) {
         BasicTextField(
-          value = commandText,
+          value = ptyInputValue,
           onValueChange = { updated ->
-            val previous = commandText
+            val previousText = ptyInputValue.text
+            val updatedText = updated.text
             val wasCtrlSticky = isCtrlSticky
             updateTerminalInput(
-              previous = previous,
-              updated = updated,
+              previous = previousText,
+              updated = updatedText,
               isPtyActive = true,
               isCtrlSticky = wasCtrlSticky,
               onSendRawInput = onSendRawInput,
               onSendInterrupt = onSendInterrupt,
               onConsumeCtrl = { isCtrlSticky = false },
             )
-            commandText = if (wasCtrlSticky) previous else updated
+            ptyInputValue =
+              if (wasCtrlSticky || updatedText.isEmpty()) {
+                TextFieldValue(PTY_INPUT_SENTINEL, TextRange(1))
+              } else {
+                updated
+              }
           },
           singleLine = true,
           textStyle = terminalTextStyle.copy(color = MaterialTheme.colorScheme.onSurface),
@@ -375,11 +405,13 @@ fun TerminalPane(
             KeyboardActions(
               onSend = {
                 submitTerminalInput(
-                  commandText = commandText,
+                  commandText = "",
                   isPtyActive = true,
                   onRunCommand = onRunCommand,
                   onSendRawInput = onSendRawInput,
-                  clearInput = { commandText = "" },
+                  clearInput = {
+                    ptyInputValue = TextFieldValue(PTY_INPUT_SENTINEL, TextRange(1))
+                  },
                 )
               }
             ),
@@ -518,6 +550,8 @@ private fun sendControlKey(
   }
 }
 
+private const val PTY_INPUT_SENTINEL = " "
+
 private fun submitTerminalInput(
   commandText: String,
   isPtyActive: Boolean,
@@ -526,7 +560,7 @@ private fun submitTerminalInput(
   clearInput: () -> Unit,
 ) {
   if (isPtyActive) {
-    onSendRawInput("\n")
+    onSendRawInput("\r")
   } else if (commandText.isNotBlank()) {
     onRunCommand(commandText)
   }

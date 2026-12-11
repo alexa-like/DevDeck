@@ -313,6 +313,7 @@ data class SavedProviderConfig(
   val requiresApiKey: Boolean = true,
   val apiKeyPortalUrl: String? = null,
   val isCliReady: Boolean = false,
+  val isCliProbePending: Boolean = false,
   val freeCategory: ProviderFreeCategory = ProviderFreeCategory.PAID_BYOK,
   val requiresCreditCard: Boolean = false,
   val freeTierSummary: String = "",

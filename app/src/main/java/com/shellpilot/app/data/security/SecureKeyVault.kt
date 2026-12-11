@@ -887,6 +887,36 @@ class SecureKeyVault(
       withContext(ioDispatcher) {
         cliBackedProviders = configs
         refreshStateLocked()
+
+        val persistedRaw = prefs.getString(PREF_CHAT_MODEL_SELECTION, null)
+        val persistedCliTargetProvider =
+          when {
+            persistedRaw?.startsWith("provider_auto:cli-") == true ->
+              persistedRaw.removePrefix("provider_auto:")
+            persistedRaw?.startsWith("specific:cli-") == true -> {
+              val rest = persistedRaw.removePrefix("specific:")
+              val sep = rest.indexOf(':')
+              if (sep > 0) rest.substring(0, sep) else null
+            }
+            else -> null
+          }
+
+        if (persistedCliTargetProvider != null && _chatModelSelection.value is ChatModelSelection.GlobalAuto) {
+          val targetProvider = _providerConfigs.value.firstOrNull { it.providerId == persistedCliTargetProvider }
+          if (targetProvider != null && targetProvider.isCliReady) {
+            val restored = ChatModelSelection.deserialize(persistedRaw, _providerConfigs.value)
+            if (restored !is ChatModelSelection.GlobalAuto) {
+              _chatModelSelection.value = restored
+              return@withContext
+            }
+          } else if (targetProvider != null && !targetProvider.isCliProbePending) {
+            persistChatSelectionLocked(ChatModelSelection.GlobalAuto)
+            return@withContext
+          } else {
+            return@withContext
+          }
+        }
+
         val currentSel = _chatModelSelection.value
         val selectedProviderId =
           when (currentSel) {
@@ -898,7 +928,8 @@ class SecureKeyVault(
           val affected = _providerConfigs.value.firstOrNull { it.providerId == selectedProviderId }
           if (affected != null &&
             affected.protocol == LlmProviderType.CLI_BACKED &&
-            !affected.isCliReady
+            !affected.isCliReady &&
+            !affected.isCliProbePending
           ) {
             persistChatSelectionLocked(ChatModelSelection.GlobalAuto)
           }

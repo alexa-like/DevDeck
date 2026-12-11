@@ -14,7 +14,9 @@ import com.shellpilot.app.domain.model.ProviderModelInfo
 import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.domain.repository.KeyVaultRepository
 import com.shellpilot.app.domain.repository.LlmStreamEvent
+import com.shellpilot.app.ui.terminal.VtTerminalEmulator
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +42,7 @@ class CliProviderRegistry(
 
   private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
   private val syncMutex = Mutex()
+  private val providerMutexes = ConcurrentHashMap<String, Mutex>()
 
   private val _runtimeStates =
     MutableStateFlow(
@@ -54,6 +57,10 @@ class CliProviderRegistry(
 
   private var activeAuthHandle: CliInteractiveHandle? = null
   private val authTranscript = StringBuilder()
+  private var authVtEmulator: VtTerminalEmulator? = null
+
+  private fun mutexFor(cliId: String): Mutex =
+    providerMutexes.getOrPut(cliId) { Mutex() }
 
   fun loadSerializedConfigs(rawJson: String) {
     if (rawJson.isBlank()) return
@@ -82,9 +89,17 @@ class CliProviderRegistry(
   }
 
   suspend fun refreshProvider(cliId: String): CliProviderRuntimeState? {
+    if (!adapters.containsKey(cliId)) return null
+    return mutexFor(cliId).withLock {
+      refreshProviderUnlocked(cliId)
+    }
+  }
+
+  private suspend fun refreshProviderUnlocked(cliId: String): CliProviderRuntimeState? {
     val adapter = adapters[cliId] ?: return null
     val currentConfig = _runtimeStates.value[cliId]?.config ?: CliProviderConfig(cliId = cliId)
     updateState(cliId) { it.copy(isChecking = true, lastError = null, lastErrorKind = CliErrorKind.NONE) }
+    pushSyncedProvidersToVault()
 
     val binaryProbe = adapter.detectBinaryAndVersion(executor, currentConfig)
     if (binaryProbe.installStatus != CliInstallStatus.INSTALLED || binaryProbe.resolvedBinaryPath.isNullOrBlank()) {
@@ -141,12 +156,14 @@ class CliProviderRegistry(
           modelsResult.exceptionOrNull()?.message ?: binaryProbe.errorMessage
         }
 
+    var configChanged = false
     updateState(cliId) { state ->
       val resolvedDefaultModel =
         state.config.defaultModel.takeIf { it.isNotBlank() }
           ?: discovered.firstOrNull()?.id.orEmpty()
       val nextConfig =
         if (resolvedDefaultModel != state.config.defaultModel && state.config.defaultModel.isBlank()) {
+          configChanged = true
           state.config.copy(defaultModel = resolvedDefaultModel)
         } else {
           state.config
@@ -166,86 +183,237 @@ class CliProviderRegistry(
         lastCheckedAtMs = System.currentTimeMillis(),
       )
     }
+    if (configChanged) {
+      persistConfigs()
+    }
     pushSyncedProvidersToVault()
     return _runtimeStates.value[cliId]
+  }
+
+  suspend fun installProvider(cliId: String): Result<Unit> {
+    val adapter =
+      adapters[cliId]
+        ?: return Result.failure(IllegalArgumentException("Unknown CLI provider '$cliId'."))
+    val pkgName = adapter.definition.npmPackageName.trim()
+    if (pkgName.isEmpty()) {
+      return Result.failure(
+        IllegalStateException("In-app installation is unavailable for ${adapter.definition.displayName}.")
+      )
+    }
+
+    return mutexFor(cliId).withLock {
+      val envStatus = executor.checkEnvironment()
+      if (!envStatus.isReady) {
+        val msg = envStatus.reason ?: "Ubuntu PRoot runtime is not ready."
+        updateState(cliId) {
+          it.copy(
+            installStatus = CliInstallStatus.PROOT_NOT_READY,
+            lastError = msg,
+            lastErrorKind = CliErrorKind.PROOT_NOT_READY,
+          )
+        }
+        pushSyncedProvidersToVault()
+        return@withLock Result.failure(CliInvocationException(CliErrorKind.PROOT_NOT_READY, msg))
+      }
+
+      updateState(cliId) {
+        it.copy(
+          isInstalling = true,
+          installLogLines = listOf("Checking npm inside PRoot..."),
+          lastError = null,
+          lastErrorKind = CliErrorKind.NONE,
+        )
+      }
+
+      try {
+        val npmCheck =
+          executor.runBuffered(
+            CliExecutionSpec(
+              command =
+                "export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:/usr/local/bin:\$PATH\"; command -v npm 2>/dev/null || true",
+              timeoutMs = 15_000L,
+            )
+          )
+        if (npmCheck.stdout.trim().isEmpty()) {
+          val msg =
+            "npm is not installed inside Ubuntu PRoot. Install Developer Packages (Node.js/npm) in Runtime Setup first."
+          updateState(cliId) {
+            it.copy(
+              isInstalling = false,
+              lastError = msg,
+              lastErrorKind = CliErrorKind.MISSING_BINARY,
+            )
+          }
+          return@withLock Result.failure(CliInvocationException(CliErrorKind.MISSING_BINARY, msg))
+        }
+
+        val installCmd =
+          "export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:/usr/local/bin:\$PATH\"; " +
+            "mkdir -p \"\$HOME/.npm-global\" && " +
+            "npm install -g ${CliCommandSafety.shellQuote(pkgName)}"
+        updateState(cliId) {
+          it.copy(installLogLines = listOf("Running: ${adapter.definition.installHint}"))
+        }
+
+        val tailLogs = ArrayDeque<String>()
+        val exitCode =
+          executor.runStreaming(
+            CliExecutionSpec(
+              command = installCmd,
+              workingDir = "/root",
+              timeoutMs = 240_000L,
+            )
+          ) { _, rawLine ->
+            val clean = CliCommandSafety.stripAnsi(rawLine).trimEnd()
+            if (clean.isNotBlank()) {
+              synchronized(tailLogs) {
+                tailLogs.addLast(clean)
+                while (tailLogs.size > 20) tailLogs.removeFirst()
+              }
+              val snapshot = synchronized(tailLogs) { tailLogs.toList() }
+              updateState(cliId) { it.copy(installLogLines = snapshot) }
+            }
+          }
+
+        if (exitCode != 0) {
+          val errDetail =
+            synchronized(tailLogs) { tailLogs.lastOrNull() }
+              ?: "npm install exited with status $exitCode."
+          updateState(cliId) {
+            it.copy(
+              isInstalling = false,
+              lastError = errDetail,
+              lastErrorKind = CliErrorKind.PROCESS_FAILED,
+            )
+          }
+          return@withLock Result.failure(
+            CliInvocationException(
+              kind = CliErrorKind.PROCESS_FAILED,
+              message = errDetail,
+              exitCode = exitCode,
+            )
+          )
+        }
+
+        updateState(cliId) { it.copy(isInstalling = false) }
+        val refreshed = refreshProviderUnlocked(cliId)
+        if (refreshed?.installStatus == CliInstallStatus.INSTALLED) {
+          Result.success(Unit)
+        } else {
+          Result.failure(
+            CliInvocationException(
+              kind = refreshed?.lastErrorKind ?: CliErrorKind.MISSING_BINARY,
+              message =
+                refreshed?.lastError
+                  ?: "Installed $pkgName, but '${adapter.definition.binaryName}' was not found in PRoot PATH.",
+            )
+          )
+        }
+      } catch (ce: CancellationException) {
+        updateState(cliId) { it.copy(isInstalling = false) }
+        throw ce
+      } catch (t: Throwable) {
+        val kind = (t as? CliInvocationException)?.kind ?: CliErrorKind.PROCESS_FAILED
+        val msg = t.message ?: "Failed to install ${adapter.definition.displayName}."
+        updateState(cliId) {
+          it.copy(
+            isInstalling = false,
+            lastError = msg,
+            lastErrorKind = kind,
+          )
+        }
+        Result.failure(t)
+      }
+    }
   }
 
   suspend fun refreshModels(cliId: String): Result<List<ProviderModelInfo>> {
     val adapter =
       adapters[cliId]
         ?: return Result.failure(IllegalArgumentException("Unknown CLI provider '$cliId'."))
-    val state = _runtimeStates.value[cliId] ?: refreshProvider(cliId)
-    val binaryPath =
-      state?.resolvedBinaryPath
-        ?: return Result.failure(
+    return mutexFor(cliId).withLock {
+      val state = _runtimeStates.value[cliId] ?: refreshProviderUnlocked(cliId)
+      val binaryPath =
+        state?.resolvedBinaryPath
+          ?: return@withLock Result.failure(
+            CliInvocationException(
+              kind = CliErrorKind.MISSING_BINARY,
+              message = "${adapter.definition.displayName} is not installed in PRoot.",
+            )
+          )
+      if (state.authStatus != CliAuthStatus.SIGNED_IN) {
+        return@withLock Result.failure(
           CliInvocationException(
-            kind = CliErrorKind.MISSING_BINARY,
-            message = "${adapter.definition.displayName} is not installed in PRoot.",
+            kind = CliErrorKind.NOT_AUTHENTICATED,
+            message = "Sign in to ${adapter.definition.displayName} before listing models.",
           )
         )
-    if (state.authStatus != CliAuthStatus.SIGNED_IN) {
-      return Result.failure(
-        CliInvocationException(
-          kind = CliErrorKind.NOT_AUTHENTICATED,
-          message = "Sign in to ${adapter.definition.displayName} before listing models.",
-        )
-      )
-    }
-    updateState(cliId) { it.copy(isChecking = true, lastError = null) }
-    val result = adapter.listModels(executor, binaryPath, state.config, refresh = true)
-    result.onSuccess { models ->
-      updateState(cliId) { current ->
-        val nextConfig =
-          if (current.config.defaultModel.isBlank() && models.isNotEmpty()) {
-            current.config.copy(defaultModel = models.first().id)
-          } else {
-            current.config
-          }
-        current.copy(
-          config = nextConfig,
-          discoveredModels = models,
-          isChecking = false,
-          lastError = null,
-          lastErrorKind = CliErrorKind.NONE,
-        )
       }
-      pushSyncedProvidersToVault()
-    }.onFailure { err ->
-      updateState(cliId) { current ->
-        current.copy(
-          isChecking = false,
-          lastError = err.message ?: "Failed to refresh models.",
-          lastErrorKind = (err as? CliInvocationException)?.kind ?: CliErrorKind.PROCESS_FAILED,
-        )
+      updateState(cliId) { it.copy(isChecking = true, lastError = null) }
+      val result = adapter.listModels(executor, binaryPath, state.config, refresh = true)
+      var configChanged = false
+      result.onSuccess { models ->
+        updateState(cliId) { current ->
+          val nextConfig =
+            if (current.config.defaultModel.isBlank() && models.isNotEmpty()) {
+              configChanged = true
+              current.config.copy(defaultModel = models.first().id)
+            } else {
+              current.config
+            }
+          current.copy(
+            config = nextConfig,
+            discoveredModels = models,
+            isChecking = false,
+            lastError = null,
+            lastErrorKind = CliErrorKind.NONE,
+          )
+        }
+        if (configChanged) {
+          persistConfigs()
+        }
+        pushSyncedProvidersToVault()
+      }.onFailure { err ->
+        updateState(cliId) { current ->
+          current.copy(
+            isChecking = false,
+            lastError = err.message ?: "Failed to refresh models.",
+            lastErrorKind = (err as? CliInvocationException)?.kind ?: CliErrorKind.PROCESS_FAILED,
+          )
+        }
       }
+      result
     }
-    return result
   }
 
   suspend fun updateConfig(config: CliProviderConfig): Result<CliProviderConfig> =
-    runCatching {
-      CliCommandSafety.sanitizeBinaryPath(config.binaryPathOverride)
-      CliCommandSafety.parseExtraArgsSafely(config.extraArgs)
-      val sanitized =
-        config.copy(
-          defaultModel = config.defaultModel.trim(),
-          binaryPathOverride = config.binaryPathOverride.trim(),
-          extraArgs = config.extraArgs.trim(),
-          timeoutSeconds = config.sanitizedTimeoutSeconds,
-        )
-      updateState(sanitized.cliId) { it.copy(config = sanitized, lastError = null) }
-      persistConfigs()
-      refreshProvider(sanitized.cliId)
-      sanitized
+    mutexFor(config.cliId).withLock {
+      runCatching {
+        CliCommandSafety.sanitizeBinaryPath(config.binaryPathOverride)
+        CliCommandSafety.parseExtraArgsSafely(config.extraArgs)
+        val sanitized =
+          config.copy(
+            defaultModel = config.defaultModel.trim(),
+            binaryPathOverride = config.binaryPathOverride.trim(),
+            extraArgs = config.extraArgs.trim(),
+            timeoutSeconds = config.sanitizedTimeoutSeconds,
+          )
+        updateState(sanitized.cliId) { it.copy(config = sanitized, lastError = null) }
+        persistConfigs()
+        refreshProviderUnlocked(sanitized.cliId)
+        sanitized
+      }
     }
 
   suspend fun startInteractiveLogin(cliId: String): Result<Unit> {
     val adapter =
       adapters[cliId]
         ?: return Result.failure(IllegalArgumentException("Unknown CLI provider '$cliId'."))
-    val state = _runtimeStates.value[cliId] ?: refreshProvider(cliId)
     val probeState =
-      if (state?.resolvedBinaryPath == null) refreshProvider(cliId) else state
+      mutexFor(cliId).withLock {
+        val current = _runtimeStates.value[cliId]
+        if (current?.resolvedBinaryPath == null) refreshProviderUnlocked(cliId) else current
+      }
     val binaryPath =
       probeState?.resolvedBinaryPath
         ?: return Result.failure(
@@ -261,15 +429,19 @@ class CliProviderRegistry(
         )
 
     cancelLogin()
-    authTranscript.setLength(0)
+    synchronized(authTranscript) {
+      authTranscript.setLength(0)
+      authVtEmulator = VtTerminalEmulator(initialCols = 76, initialRows = 22, maxScrollback = 80)
+    }
     val (cmd, env) = adapter.buildInteractiveLoginSpec(binaryPath, probeState.config)
+    val cmdBanner = "Running: ${cmd.substringAfterLast('/')}"
     updateState(cliId) { it.copy(isLoggingIn = true, lastError = null) }
     _authSession.value =
       CliAuthSessionState(
         cliId = cliId,
         displayName = adapter.definition.displayName,
         isActive = true,
-        outputLines = listOf("Running: ${adapter.definition.binaryName} --pure auth login"),
+        outputLines = listOf(cmdBanner),
         statusMessage = "Waiting for CLI sign-in prompt...",
       )
 
@@ -290,7 +462,7 @@ class CliProviderRegistry(
                 isActive = false,
                 statusMessage =
                   when {
-                    signedIn -> "Signed in (${refreshed?.authDetail ?: "ready"})."
+                    signedIn -> "Signed in (${refreshed.authDetail ?: "ready"})."
                     exitCode == 0 -> "Sign-in finished; verify credential status below."
                     else -> "Sign-in exited with code $exitCode."
                   },
@@ -320,6 +492,15 @@ class CliProviderRegistry(
     handle.writeInput(normalized)
   }
 
+  fun sendRawLoginInput(raw: String) {
+    val handle = activeAuthHandle ?: return
+    handle.writeInput(raw)
+  }
+
+  fun sendLoginInterrupt() {
+    activeAuthHandle?.sendInterrupt()
+  }
+
   fun cancelLogin() {
     val activeCliId = _authSession.value?.cliId
     activeAuthHandle?.let { handle ->
@@ -327,6 +508,10 @@ class CliProviderRegistry(
       runCatching { handle.close() }
     }
     activeAuthHandle = null
+    synchronized(authTranscript) {
+      authVtEmulator = null
+      authTranscript.setLength(0)
+    }
     if (activeCliId != null) {
       updateState(activeCliId) { it.copy(isLoggingIn = false) }
     }
@@ -337,6 +522,10 @@ class CliProviderRegistry(
     if (_authSession.value?.isActive == true) {
       cancelLogin()
     } else {
+      synchronized(authTranscript) {
+        authVtEmulator = null
+        authTranscript.setLength(0)
+      }
       _authSession.value = null
     }
   }
@@ -345,18 +534,20 @@ class CliProviderRegistry(
     val adapter =
       adapters[cliId]
         ?: return Result.failure(IllegalArgumentException("Unknown CLI provider '$cliId'."))
-    val state = _runtimeStates.value[cliId]
-    val binaryPath =
-      state?.resolvedBinaryPath
-        ?: return Result.failure(
-          CliInvocationException(
-            kind = CliErrorKind.MISSING_BINARY,
-            message = "${adapter.definition.displayName} is not installed.",
+    return mutexFor(cliId).withLock {
+      val state = _runtimeStates.value[cliId]
+      val binaryPath =
+        state?.resolvedBinaryPath
+          ?: return@withLock Result.failure(
+            CliInvocationException(
+              kind = CliErrorKind.MISSING_BINARY,
+              message = "${adapter.definition.displayName} is not installed.",
+            )
           )
-        )
-    val res = adapter.logout(executor, binaryPath, state.authAccounts)
-    refreshProvider(cliId)
-    return res
+      val res = adapter.logout(executor, binaryPath, state.authAccounts)
+      refreshProviderUnlocked(cliId)
+      res
+    }
   }
 
   suspend fun testPrompt(
@@ -367,95 +558,97 @@ class CliProviderRegistry(
     val adapter =
       adapters[cliId]
         ?: return Result.failure(IllegalArgumentException("Unknown CLI provider '$cliId'."))
-    val state = _runtimeStates.value[cliId] ?: refreshProvider(cliId)
-    val binaryPath =
-      state?.resolvedBinaryPath
-        ?: return Result.failure(
+    return mutexFor(cliId).withLock {
+      val state = _runtimeStates.value[cliId] ?: refreshProviderUnlocked(cliId)
+      val binaryPath =
+        state?.resolvedBinaryPath
+          ?: return@withLock Result.failure(
+            CliInvocationException(
+              kind =
+                if (state?.installStatus == CliInstallStatus.PROOT_NOT_READY) {
+                  CliErrorKind.PROOT_NOT_READY
+                } else {
+                  CliErrorKind.MISSING_BINARY
+                },
+              message = state?.lastError ?: "${adapter.definition.displayName} is not installed.",
+            )
+          )
+      if (state.authStatus != CliAuthStatus.SIGNED_IN) {
+        return@withLock Result.failure(
           CliInvocationException(
-            kind =
-              if (state?.installStatus == CliInstallStatus.PROOT_NOT_READY) {
-                CliErrorKind.PROOT_NOT_READY
-              } else {
-                CliErrorKind.MISSING_BINARY
-              },
-            message = state?.lastError ?: "${adapter.definition.displayName} is not installed.",
+            kind = CliErrorKind.NOT_AUTHENTICATED,
+            message = "Sign in to ${adapter.definition.displayName} before testing prompts.",
           )
         )
-    if (state.authStatus != CliAuthStatus.SIGNED_IN) {
-      return Result.failure(
-        CliInvocationException(
-          kind = CliErrorKind.NOT_AUTHENTICATED,
-          message = "Sign in to ${adapter.definition.displayName} before testing prompts.",
-        )
-      )
-    }
-
-    val chosenModel =
-      modelOverride?.trim()?.takeIf { it.isNotEmpty() }
-        ?: state.config.defaultModel.trim().takeIf { it.isNotEmpty() }
-        ?: state.discoveredModels.firstOrNull()?.id
-
-    updateState(cliId) {
-      it.copy(isTestingPrompt = true, lastTestSummary = null, lastTestSuccess = null, lastError = null)
-    }
-
-    val startNs = System.nanoTime()
-    val res =
-      adapter.runStreamingTurn(
-        executor = executor,
-        binaryPath = binaryPath,
-        config = state.config,
-        modelId = chosenModel,
-        prompt = "Reply with only: OK",
-        workingDir = workingDir,
-        effort = AgentEffort.LOW,
-        thinkingEnabled = false,
-      ) {}
-
-    val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
-    return res.map { turn ->
-      val preview = turn.text.replace('\n', ' ').trim().take(28).ifBlank { "OK" }
-      val summary = "Verified (${elapsedMs}ms) · \"$preview\""
-      updateState(cliId) { current ->
-        current.copy(
-          isTestingPrompt = false,
-          lastTestSummary = summary,
-          lastTestSuccess = true,
-          lastError = null,
-          lastErrorKind = CliErrorKind.NONE,
-        )
       }
-      if (!chosenModel.isNullOrBlank()) {
-        keyVault.updateModelProbeResult(
-          providerId = adapter.definition.providerId,
+
+      val chosenModel =
+        modelOverride?.trim()?.takeIf { it.isNotEmpty() }
+          ?: state.config.defaultModel.trim().takeIf { it.isNotEmpty() }
+          ?: state.discoveredModels.firstOrNull()?.id
+
+      updateState(cliId) {
+        it.copy(isTestingPrompt = true, lastTestSummary = null, lastTestSuccess = null, lastError = null)
+      }
+
+      val startNs = System.nanoTime()
+      val res =
+        adapter.runStreamingTurn(
+          executor = executor,
+          binaryPath = binaryPath,
+          config = state.config,
           modelId = chosenModel,
-          status = ModelTestStatus.PASSED,
-          message = summary,
-          latencyMs = elapsedMs,
-          testedAtMs = System.currentTimeMillis(),
-        )
-      }
-      summary
-    }.onFailure { err ->
-      val kind = (err as? CliInvocationException)?.kind ?: CliErrorKind.PROCESS_FAILED
-      updateState(cliId) { current ->
-        current.copy(
-          isTestingPrompt = false,
-          lastTestSummary = err.message ?: "Prompt test failed",
-          lastTestSuccess = false,
-          lastError = err.message ?: "Prompt test failed",
-          lastErrorKind = kind,
-        )
-      }
-      if (!chosenModel.isNullOrBlank()) {
-        keyVault.updateModelProbeResult(
-          providerId = adapter.definition.providerId,
-          modelId = chosenModel,
-          status = ModelTestStatus.FAILED,
-          message = err.message ?: "Prompt test failed",
-          latencyMs = null,
-          testedAtMs = System.currentTimeMillis(),
-        )
+          prompt = "Reply with only: OK",
+          workingDir = workingDir,
+          effort = AgentEffort.LOW,
+          thinkingEnabled = false,
+        ) {}
+
+      val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+      res.map { turn ->
+        val preview = turn.text.replace('\n', ' ').trim().take(28).ifBlank { "OK" }
+        val summary = "Verified (${elapsedMs}ms) · \"$preview\""
+        updateState(cliId) { current ->
+          current.copy(
+            isTestingPrompt = false,
+            lastTestSummary = summary,
+            lastTestSuccess = true,
+            lastError = null,
+            lastErrorKind = CliErrorKind.NONE,
+          )
+        }
+        if (!chosenModel.isNullOrBlank()) {
+          keyVault.updateModelProbeResult(
+            providerId = adapter.definition.providerId,
+            modelId = chosenModel,
+            status = ModelTestStatus.PASSED,
+            message = summary,
+            latencyMs = elapsedMs,
+            testedAtMs = System.currentTimeMillis(),
+          )
+        }
+        summary
+      }.onFailure { err ->
+        val kind = (err as? CliInvocationException)?.kind ?: CliErrorKind.PROCESS_FAILED
+        updateState(cliId) { current ->
+          current.copy(
+            isTestingPrompt = false,
+            lastTestSummary = err.message ?: "Prompt test failed",
+            lastTestSuccess = false,
+            lastError = err.message ?: "Prompt test failed",
+            lastErrorKind = kind,
+          )
+        }
+        if (!chosenModel.isNullOrBlank()) {
+          keyVault.updateModelProbeResult(
+            providerId = adapter.definition.providerId,
+            modelId = chosenModel,
+            status = ModelTestStatus.FAILED,
+            message = err.message ?: "Prompt test failed",
+            latencyMs = null,
+            testedAtMs = System.currentTimeMillis(),
+          )
+        }
       }
     }
   }
@@ -476,7 +669,15 @@ class CliProviderRegistry(
           kind = CliErrorKind.MISSING_BINARY,
           message = "No CLI adapter registered for '$providerId'.",
         )
-    val state = _runtimeStates.value[adapter.definition.cliId]
+    var state = _runtimeStates.value[adapter.definition.cliId]
+    if (
+      state == null ||
+        state.installStatus == CliInstallStatus.UNKNOWN ||
+        state.authStatus == CliAuthStatus.UNKNOWN ||
+        (state.installStatus == CliInstallStatus.PROOT_NOT_READY && executor.checkEnvironment().isReady)
+    ) {
+      state = refreshProvider(adapter.definition.cliId)
+    }
     if (state == null || !state.isReady) {
       val reason =
         when {
@@ -550,24 +751,40 @@ class CliProviderRegistry(
   }
 
   private fun handleAuthChunk(cliId: String, rawChunk: String) {
+    if (rawChunk.isEmpty()) return
     val clean = CliCommandSafety.stripAnsi(rawChunk)
-    if (clean.isBlank()) return
     synchronized(authTranscript) {
-      authTranscript.append(clean)
-      if (authTranscript.length > 16_000) {
-        authTranscript.delete(0, authTranscript.length - 12_000)
+      val vt =
+        authVtEmulator
+          ?: VtTerminalEmulator(initialCols = 76, initialRows = 22, maxScrollback = 80).also {
+            authVtEmulator = it
+          }
+      vt.feed(rawChunk)
+
+      if (clean.isNotEmpty()) {
+        authTranscript.append(clean)
+        if (authTranscript.length > 16_000) {
+          authTranscript.delete(0, authTranscript.length - 12_000)
+        }
       }
-      val fullText = authTranscript.toString()
-      val lines =
-        fullText
-          .lineSequence()
+
+      val renderedLines =
+        vt.toPlainLines()
           .map { it.trimEnd() }
           .filter { it.isNotBlank() }
-          .toList()
           .takeLast(36)
-      val detectedUrl = URL_REGEX.findAll(fullText).lastOrNull()?.value?.trimEnd('.', ',', ';')
-      val detectedCode = DEVICE_CODE_REGEX.findAll(fullText).lastOrNull()?.value
-      val tailLower = lines.takeLast(3).joinToString(" ").lowercase(Locale.US)
+
+      if (renderedLines.isEmpty() && clean.isBlank()) return
+
+      val fullText = authTranscript.toString()
+      val renderedText = renderedLines.joinToString("\n")
+      val detectedUrl =
+        URL_REGEX.findAll(fullText).lastOrNull()?.value?.trimEnd('.', ',', ';')
+          ?: URL_REGEX.findAll(renderedText).lastOrNull()?.value?.trimEnd('.', ',', ';')
+      val detectedCode =
+        DEVICE_CODE_REGEX.findAll(fullText).lastOrNull()?.value
+          ?: DEVICE_CODE_REGEX.findAll(renderedText).lastOrNull()?.value
+      val tailLower = renderedLines.takeLast(4).joinToString(" ").lowercase(Locale.US)
       val needsInput =
         tailLower.contains("enter") ||
           tailLower.contains("select") ||
@@ -580,7 +797,7 @@ class CliProviderRegistry(
 
       _authSession.update { current ->
         current?.takeIf { it.cliId == cliId }?.copy(
-          outputLines = lines,
+          outputLines = if (renderedLines.isNotEmpty()) renderedLines else current.outputLines,
           detectedUrl = detectedUrl ?: current.detectedUrl,
           detectedCode = detectedCode ?: current.detectedCode,
           needsTextInput = needsInput || current.needsTextInput,
@@ -625,6 +842,9 @@ class CliProviderRegistry(
           val defaultModel =
             state.config.defaultModel.takeIf { it.isNotBlank() }
               ?: models.firstOrNull()?.id.orEmpty()
+          val isProbePending =
+            (state.installStatus == CliInstallStatus.UNKNOWN &&
+              state.authStatus == CliAuthStatus.UNKNOWN) || state.isChecking
 
           SavedProviderConfig(
             providerId = adapter.definition.providerId,
@@ -641,6 +861,7 @@ class CliProviderRegistry(
             enabledModelIds = enabledIds,
             requiresApiKey = false,
             isCliReady = state.isReady,
+            isCliProbePending = isProbePending,
           )
         }
       keyVault.syncCliBackedProviders(synced)

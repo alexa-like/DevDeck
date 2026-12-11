@@ -1312,7 +1312,13 @@ class ProotRuntimeAndProvisionerTest {
         client.consumePtyOutputChunk("ab\u0008c", "proj-api")
 
         val lines = client.observeTerminalStream().value
-        assertTrue(lines.any { it.text == "\u001B[32mDownloading 50%\rDownloading 100%\u001B[0m" || it.text == "Downloading 100%\u001B[0m" })
+        assertTrue(
+          lines.any {
+            it.text == "\u001B[32mDownloading 50%\rDownloading 100%\u001B[0m" ||
+              it.text == "Downloading 100%\u001B[0m" ||
+              it.text == "\u001B[32mDownloading 100%\u001B[0m"
+          }
+        )
         assertTrue(lines.any { it.text == "ac" })
 
         repo.refreshFileTree("proj-api")

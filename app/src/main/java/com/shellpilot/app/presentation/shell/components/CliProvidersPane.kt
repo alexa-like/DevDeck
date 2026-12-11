@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -66,6 +67,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -139,6 +141,8 @@ fun CliProvidersPane(
       CliAuthSessionDialog(
         session = authSession,
         onSendInput = { input -> onEvent(MainUiEvent.SendCliSignInInput(input)) },
+        onSendRawInput = { raw -> onEvent(MainUiEvent.SendCliRawSignInInput(raw)) },
+        onSendInterrupt = { onEvent(MainUiEvent.SendCliSignInInterrupt) },
         onCancel = { onEvent(MainUiEvent.CancelCliSignIn) },
         onDismiss = { onEvent(MainUiEvent.DismissCliAuthSession) },
         onNotify = { msg -> onEvent(MainUiEvent.ShowNotification(msg, NotificationTone.INFO)) },
@@ -425,14 +429,53 @@ private fun CliProviderCard(
         }
       }
 
+      if (state.isInstalling && state.installLogLines.isNotEmpty()) {
+        Surface(
+          shape = MaterialTheme.shapes.extraSmall,
+          color = ShellTheme.colors.surfaceSubtle,
+          border = BorderStroke(1.dp, ShellTheme.colors.border),
+          modifier = Modifier.fillMaxWidth().testTag("cli_install_log_$cliId"),
+        ) {
+          Text(
+            text = state.installLogLines.takeLast(8).joinToString("\n"),
+            style = ShellCodeTextStyles.codeSnippet,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(10.dp),
+          )
+        }
+      }
+
       FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
+        if (
+          def.npmPackageName.isNotBlank() &&
+            (state.installStatus == CliInstallStatus.MISSING ||
+              state.installStatus == CliInstallStatus.ERROR ||
+              state.isInstalling)
+        ) {
+          Button(
+            onClick = { onEvent(MainUiEvent.InstallCliProvider(cliId)) },
+            enabled = !state.isInstalling && !state.isChecking,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("cli_install_$cliId"),
+          ) {
+            if (state.isInstalling) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary,
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text(stringResource(R.string.cli_action_install))
+          }
+        }
+
         if (state.authStatus == CliAuthStatus.SIGNED_IN) {
           OutlinedButton(
             onClick = { onEvent(MainUiEvent.SignOutCliProvider(cliId)) },
-            enabled = !state.isChecking && !state.isLoggingIn,
+            enabled = !state.isChecking && !state.isLoggingIn && !state.isInstalling,
             modifier = Modifier.heightIn(min = 48.dp).testTag("cli_sign_out_$cliId"),
           ) {
             Text(stringResource(R.string.cli_action_sign_out))
@@ -440,7 +483,11 @@ private fun CliProviderCard(
         } else {
           Button(
             onClick = { onEvent(MainUiEvent.StartCliSignIn(cliId)) },
-            enabled = state.installStatus == CliInstallStatus.INSTALLED && !state.isChecking && !state.isLoggingIn,
+            enabled =
+              state.installStatus == CliInstallStatus.INSTALLED &&
+                !state.isChecking &&
+                !state.isLoggingIn &&
+                !state.isInstalling,
             modifier = Modifier.heightIn(min = 48.dp).testTag("cli_sign_in_$cliId"),
           ) {
             Text(stringResource(R.string.cli_action_sign_in))
@@ -449,7 +496,7 @@ private fun CliProviderCard(
 
         OutlinedButton(
           onClick = { onEvent(MainUiEvent.RefreshCliProvider(cliId)) },
-          enabled = !state.isChecking,
+          enabled = !state.isChecking && !state.isInstalling,
           modifier = Modifier.heightIn(min = 48.dp).testTag("cli_recheck_$cliId"),
         ) {
           if (state.isChecking) {
@@ -461,7 +508,7 @@ private fun CliProviderCard(
 
         OutlinedButton(
           onClick = { onEvent(MainUiEvent.RefreshCliProviderModels(cliId)) },
-          enabled = state.installStatus == CliInstallStatus.INSTALLED && !state.isChecking,
+          enabled = state.installStatus == CliInstallStatus.INSTALLED && !state.isChecking && !state.isInstalling,
           modifier = Modifier.heightIn(min = 48.dp).testTag("cli_refresh_models_$cliId"),
         ) {
           Text(stringResource(R.string.cli_action_refresh_models))
@@ -469,7 +516,7 @@ private fun CliProviderCard(
 
         OutlinedButton(
           onClick = { onEvent(MainUiEvent.TestCliProviderPrompt(cliId)) },
-          enabled = state.isReady && !state.isTestingPrompt,
+          enabled = state.isReady && !state.isTestingPrompt && !state.isInstalling,
           modifier = Modifier.heightIn(min = 48.dp).testTag("cli_test_prompt_$cliId"),
         ) {
           if (state.isTestingPrompt) {
@@ -726,6 +773,8 @@ private fun StatusBadge(
 private fun CliAuthSessionDialog(
   session: CliAuthSessionState,
   onSendInput: (String) -> Unit,
+  onSendRawInput: (String) -> Unit,
+  onSendInterrupt: () -> Unit,
   onCancel: () -> Unit,
   onDismiss: () -> Unit,
   onNotify: (String) -> Unit,
@@ -831,7 +880,7 @@ private fun CliAuthSessionDialog(
         Box(
           modifier =
             Modifier.fillMaxWidth()
-              .height(128.dp)
+              .height(144.dp)
               .clip(MaterialTheme.shapes.extraSmall)
               .background(ShellTheme.colors.surfaceSubtle)
               .border(1.dp, ShellTheme.colors.border, MaterialTheme.shapes.extraSmall),
@@ -856,6 +905,20 @@ private fun CliAuthSessionDialog(
 
         if (session.isActive) {
           Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            CliAuthKeyChip("↑", "cli_auth_key_up") { onSendRawInput("\u001B[A") }
+            CliAuthKeyChip("↓", "cli_auth_key_down") { onSendRawInput("\u001B[B") }
+            CliAuthKeyChip("Enter", "cli_auth_key_enter") { onSendRawInput("\r") }
+            CliAuthKeyChip("Space", "cli_auth_key_space") { onSendRawInput(" ") }
+            CliAuthKeyChip("Tab", "cli_auth_key_tab") { onSendRawInput("\t") }
+            CliAuthKeyChip("Esc", "cli_auth_key_esc") { onSendRawInput("\u001B") }
+            CliAuthKeyChip("^C", "cli_auth_key_ctrl_c") { onSendInterrupt() }
+          }
+
+          Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -865,6 +928,15 @@ private fun CliAuthSessionDialog(
               onValueChange = { inputDraft = it },
               placeholder = { Text("Enter choice, code, or API key") },
               singleLine = true,
+              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+              keyboardActions =
+                KeyboardActions(
+                  onSend = {
+                    val toSend = inputDraft
+                    inputDraft = ""
+                    onSendInput(toSend)
+                  }
+                ),
               textStyle = ShellCodeTextStyles.codeSnippet,
               modifier = Modifier.weight(1f).testTag("cli_auth_input"),
             )
@@ -903,5 +975,23 @@ private fun CliAuthSessionDialog(
         }
       }
     }
+  }
+}
+
+@Composable
+private fun CliAuthKeyChip(
+  label: String,
+  tag: String,
+  onClick: () -> Unit,
+) {
+  OutlinedButton(
+    onClick = onClick,
+    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+    modifier = Modifier.heightIn(min = 40.dp).testTag(tag),
+  ) {
+    Text(
+      text = label,
+      style = ShellCodeTextStyles.toolBadge,
+    )
   }
 }

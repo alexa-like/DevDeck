@@ -276,7 +276,439 @@ class CliProviderRegistryAndGatingTest {
     assertEquals(600, parsed["opencode"]?.timeoutSeconds)
   }
 
-  private class FakeCliAdapter(
+  @Test
+  fun `installProvider streams npm install logs, refreshes state, and handles missing npm`() = runTest {
+    val vault = InMemoryKeyVaultRepository()
+    val fakeKilo = FakeCliAdapter(CliProviderCatalog.KILO)
+    val installExecutor =
+      object : CliProcessExecutor {
+        var npmInstalled = false
+        var lastInstallCmd: String? = null
+
+        override fun checkEnvironment(): CliEnvironmentStatus = CliEnvironmentStatus(true)
+
+        override suspend fun runBuffered(spec: CliExecutionSpec): CliBufferedResult =
+          if (!npmInstalled && spec.command.contains("command -v npm")) {
+            CliBufferedResult(0, "", "")
+          } else {
+            CliBufferedResult(0, "/usr/bin/npm\n", "")
+          }
+
+        override suspend fun runStreaming(
+          spec: CliExecutionSpec,
+          onLine: suspend (isStderr: Boolean, line: String) -> Unit,
+        ): Int {
+          lastInstallCmd = spec.command
+          onLine(false, "added 42 packages in 3s")
+          fakeKilo.probe =
+            CliBinaryProbeResult(
+              installStatus = CliInstallStatus.INSTALLED,
+              resolvedBinaryPath = "/root/.npm-global/bin/kilo",
+              version = "7.9.0",
+            )
+          return 0
+        }
+
+        override fun startInteractive(
+          command: String,
+          workingDir: String,
+          extraEnv: Map<String, String>,
+          onOutputChunk: (String) -> Unit,
+          onExit: (Int) -> Unit,
+        ): Result<CliInteractiveHandle> = Result.failure(UnsupportedOperationException())
+
+        override fun cancelAllActive() = Unit
+      }
+
+    val registry =
+      CliProviderRegistry(
+        executor = installExecutor,
+        keyVault = vault,
+        adapters = mapOf("kilo" to fakeKilo),
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+      )
+
+    // First attempt without npm fails cleanly with actionable message
+    val missingNpmRes = registry.installProvider("kilo")
+    assertTrue(missingNpmRes.isFailure)
+    assertFalse(registry.runtimeStates.value["kilo"]!!.isInstalling)
+    assertTrue(registry.runtimeStates.value["kilo"]!!.lastError?.contains("npm") == true)
+
+    // Now npm exists -> succeeds and discovers installed binary
+    installExecutor.npmInstalled = true
+    val installRes = registry.installProvider("kilo")
+    assertTrue(installRes.isSuccess)
+    assertTrue(installExecutor.lastInstallCmd?.contains("npm install -g '@kilocode/cli'") == true)
+    assertEquals(CliInstallStatus.INSTALLED, registry.runtimeStates.value["kilo"]!!.installStatus)
+    assertEquals("7.9.0", registry.runtimeStates.value["kilo"]!!.version)
+  }
+
+  @Test
+  fun `startInteractiveLogin renders VT TUI frames cleanly and forwards raw keystrokes`() = runTest {
+    val vault = InMemoryKeyVaultRepository()
+    val fakeOpenCode =
+      FakeCliAdapter(
+        definition = CliProviderCatalog.OPENCODE,
+        probe =
+          CliBinaryProbeResult(
+            installStatus = CliInstallStatus.INSTALLED,
+            resolvedBinaryPath = "/usr/local/bin/opencode",
+            version = "1.2.0",
+          ),
+      )
+    val sentRawInputs = mutableListOf<String>()
+    var interrupted = false
+    var chunkCallback: ((String) -> Unit)? = null
+    val interactiveExecutor =
+      object : CliProcessExecutor {
+        override fun checkEnvironment(): CliEnvironmentStatus = CliEnvironmentStatus(true)
+        override suspend fun runBuffered(spec: CliExecutionSpec): CliBufferedResult = CliBufferedResult(0, "", "")
+        override suspend fun runStreaming(spec: CliExecutionSpec, onLine: suspend (Boolean, String) -> Unit): Int = 0
+        override fun startInteractive(
+          command: String,
+          workingDir: String,
+          extraEnv: Map<String, String>,
+          onOutputChunk: (String) -> Unit,
+          onExit: (Int) -> Unit,
+        ): Result<CliInteractiveHandle> {
+          chunkCallback = onOutputChunk
+          return Result.success(
+            object : CliInteractiveHandle {
+              override fun writeInput(text: String): Boolean {
+                sentRawInputs.add(text)
+                return true
+              }
+              override fun sendInterrupt(): Boolean {
+                interrupted = true
+                return true
+              }
+              override fun close() = Unit
+            }
+          )
+        }
+        override fun cancelAllActive() = Unit
+      }
+
+    val registry =
+      CliProviderRegistry(
+        executor = interactiveExecutor,
+        keyVault = vault,
+        adapters = mapOf("opencode" to fakeOpenCode),
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+      )
+    registry.refreshProvider("opencode")
+    val loginRes = registry.startInteractiveLogin("opencode")
+    assertTrue(loginRes.isSuccess)
+
+    // Emit VT100 redraw frame with cursor positioning + device URL/code
+    chunkCallback?.invoke("\u001B[2J\u001B[HSelect provider:\r\n> Anthropic\r\n  OpenAI\r\n")
+    chunkCallback?.invoke("\u001B[2;1H  Anthropic\r\n\u001B[3;1H> OpenAI\r\nhttps://auth.example.test/device code WXYZ-5678")
+
+    val session = registry.authSession.value!!
+    assertTrue(session.outputLines.any { it.contains("> OpenAI") })
+    assertEquals("https://auth.example.test/device", session.detectedUrl)
+    assertEquals("WXYZ-5678", session.detectedCode)
+
+    registry.sendRawLoginInput("\u001B[B")
+    registry.sendRawLoginInput("\r")
+    registry.sendLoginInterrupt()
+    assertEquals(listOf("\u001B[B", "\r"), sentRawInputs)
+    assertTrue(interrupted)
+    registry.cancelLogin()
+  }
+
+  @Test
+  fun `runStreamingTurnForProvider lazily probes UNKNOWN state, persists auto defaultModel, and forwards thinkingEnabled`() =
+    runTest {
+      var persistedJson: String? = null
+      val vault = InMemoryKeyVaultRepository()
+      val observedThinking = mutableListOf<Boolean>()
+      val fakeKilo =
+        object : FakeCliAdapter(
+          definition = CliProviderCatalog.KILO,
+          probe =
+            CliBinaryProbeResult(
+              installStatus = CliInstallStatus.INSTALLED,
+              resolvedBinaryPath = "/usr/local/bin/kilo",
+              version = "7.9.0",
+            ),
+          auth = CliAuthCheckResult(CliAuthStatus.SIGNED_IN, accounts = listOf("Kilo Gateway oauth"), authDetail = "Kilo Gateway oauth"),
+          models =
+            listOf(
+              ProviderModelInfo(
+                id = "kilo/kilo-auto/free",
+                displayName = "Kilo Auto Free",
+                tier = ModelTier.FREE,
+                supportsToolCalling = false,
+                isAlwaysFree = true,
+              )
+            ),
+        ) {
+          override suspend fun runStreamingTurn(
+            executor: CliProcessExecutor,
+            binaryPath: String,
+            config: CliProviderConfig,
+            modelId: String?,
+            prompt: String,
+            workingDir: String,
+            projectId: String?,
+            effort: AgentEffort,
+            thinkingEnabled: Boolean,
+            onEvent: suspend (LlmStreamEvent) -> Unit,
+          ): Result<CliPromptTurnResult> {
+            observedThinking.add(thinkingEnabled)
+            return super.runStreamingTurn(
+              executor, binaryPath, config, modelId, prompt, workingDir, projectId, effort, thinkingEnabled, onEvent
+            )
+          }
+        }
+
+      val registry =
+        CliProviderRegistry(
+          executor = DummyExecutor(),
+          keyVault = vault,
+          adapters = mapOf("kilo" to fakeKilo),
+          ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+          onPersistConfigs = { json -> persistedJson = json },
+        )
+
+      // Intentionally skip registry.refreshAll() — turn must lazily probe and succeed
+      val turn =
+        registry.runStreamingTurnForProvider(
+          providerId = "cli-kilo",
+          modelId = null,
+          prompt = "Hello",
+          workingDir = "/root/projects/demo",
+          projectId = "demo",
+          effort = AgentEffort.MEDIUM,
+          thinkingEnabled = false,
+          onEvent = {},
+        )
+      assertEquals("OK", turn.text)
+      assertEquals(listOf(false), observedThinking)
+      assertEquals(
+        "kilo/kilo-auto/free",
+        CliProviderRegistry.parseConfigsJson(persistedJson!!)["kilo"]?.defaultModel,
+      )
+    }
+
+  @Test
+  fun `installProvider streams npm install logs, refreshes state, and handles missing npm`() = runTest {
+    val vault = InMemoryKeyVaultRepository()
+    val fakeKilo = FakeCliAdapter(CliProviderCatalog.KILO)
+    val installExecutor =
+      object : CliProcessExecutor {
+        var npmInstalled = false
+        var lastInstallCmd: String? = null
+
+        override fun checkEnvironment(): CliEnvironmentStatus = CliEnvironmentStatus(true)
+
+        override suspend fun runBuffered(spec: CliExecutionSpec): CliBufferedResult =
+          if (!npmInstalled && spec.command.contains("command -v npm")) {
+            CliBufferedResult(0, "", "")
+          } else {
+            CliBufferedResult(0, "/usr/bin/npm\n", "")
+          }
+
+        override suspend fun runStreaming(
+          spec: CliExecutionSpec,
+          onLine: suspend (isStderr: Boolean, line: String) -> Unit,
+        ): Int {
+          lastInstallCmd = spec.command
+          onLine(false, "added 42 packages in 3s")
+          fakeKilo.probe =
+            CliBinaryProbeResult(
+              installStatus = CliInstallStatus.INSTALLED,
+              resolvedBinaryPath = "/root/.npm-global/bin/kilo",
+              version = "7.9.0",
+            )
+          return 0
+        }
+
+        override fun startInteractive(
+          command: String,
+          workingDir: String,
+          extraEnv: Map<String, String>,
+          onOutputChunk: (String) -> Unit,
+          onExit: (Int) -> Unit,
+        ): Result<CliInteractiveHandle> = Result.failure(UnsupportedOperationException())
+
+        override fun cancelAllActive() = Unit
+      }
+
+    val registry =
+      CliProviderRegistry(
+        executor = installExecutor,
+        keyVault = vault,
+        adapters = mapOf("kilo" to fakeKilo),
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+      )
+
+    // First attempt without npm fails cleanly with actionable message
+    val missingNpmRes = registry.installProvider("kilo")
+    assertTrue(missingNpmRes.isFailure)
+    assertFalse(registry.runtimeStates.value["kilo"]!!.isInstalling)
+    assertTrue(registry.runtimeStates.value["kilo"]!!.lastError?.contains("npm") == true)
+
+    // Now npm exists -> succeeds and discovers installed binary
+    installExecutor.npmInstalled = true
+    val installRes = registry.installProvider("kilo")
+    assertTrue(installRes.isSuccess)
+    assertTrue(installExecutor.lastInstallCmd?.contains("npm install -g '@kilocode/cli'") == true)
+    assertEquals(CliInstallStatus.INSTALLED, registry.runtimeStates.value["kilo"]!!.installStatus)
+    assertEquals("7.9.0", registry.runtimeStates.value["kilo"]!!.version)
+  }
+
+  @Test
+  fun `startInteractiveLogin renders VT TUI frames cleanly and forwards raw keystrokes`() = runTest {
+    val vault = InMemoryKeyVaultRepository()
+    val fakeOpenCode =
+      FakeCliAdapter(
+        definition = CliProviderCatalog.OPENCODE,
+        probe =
+          CliBinaryProbeResult(
+            installStatus = CliInstallStatus.INSTALLED,
+            resolvedBinaryPath = "/usr/local/bin/opencode",
+            version = "1.2.0",
+          ),
+      )
+    val sentRawInputs = mutableListOf<String>()
+    var interrupted = false
+    var chunkCallback: ((String) -> Unit)? = null
+    val interactiveExecutor =
+      object : CliProcessExecutor {
+        override fun checkEnvironment(): CliEnvironmentStatus = CliEnvironmentStatus(true)
+        override suspend fun runBuffered(spec: CliExecutionSpec): CliBufferedResult = CliBufferedResult(0, "", "")
+        override suspend fun runStreaming(spec: CliExecutionSpec, onLine: suspend (Boolean, String) -> Unit): Int = 0
+        override fun startInteractive(
+          command: String,
+          workingDir: String,
+          extraEnv: Map<String, String>,
+          onOutputChunk: (String) -> Unit,
+          onExit: (Int) -> Unit,
+        ): Result<CliInteractiveHandle> {
+          chunkCallback = onOutputChunk
+          return Result.success(
+            object : CliInteractiveHandle {
+              override fun writeInput(text: String): Boolean {
+                sentRawInputs.add(text)
+                return true
+              }
+              override fun sendInterrupt(): Boolean {
+                interrupted = true
+                return true
+              }
+              override fun close() = Unit
+            }
+          )
+        }
+        override fun cancelAllActive() = Unit
+      }
+
+    val registry =
+      CliProviderRegistry(
+        executor = interactiveExecutor,
+        keyVault = vault,
+        adapters = mapOf("opencode" to fakeOpenCode),
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+      )
+    registry.refreshProvider("opencode")
+    val loginRes = registry.startInteractiveLogin("opencode")
+    assertTrue(loginRes.isSuccess)
+
+    // Emit VT100 redraw frame with cursor positioning + device URL/code
+    chunkCallback?.invoke("\u001B[2J\u001B[HSelect provider:\r\n> Anthropic\r\n  OpenAI\r\n")
+    chunkCallback?.invoke("\u001B[2;1H  Anthropic\r\n\u001B[3;1H> OpenAI\r\nhttps://auth.example.test/device code WXYZ-5678")
+
+    val session = registry.authSession.value!!
+    assertTrue(session.outputLines.any { it.contains("> OpenAI") })
+    assertEquals("https://auth.example.test/device", session.detectedUrl)
+    assertEquals("WXYZ-5678", session.detectedCode)
+
+    registry.sendRawLoginInput("\u001B[B")
+    registry.sendRawLoginInput("\r")
+    registry.sendLoginInterrupt()
+    assertEquals(listOf("\u001B[B", "\r"), sentRawInputs)
+    assertTrue(interrupted)
+    registry.cancelLogin()
+  }
+
+  @Test
+  fun `runStreamingTurnForProvider lazily probes UNKNOWN state, persists auto defaultModel, and forwards thinkingEnabled`() =
+    runTest {
+      var persistedJson: String? = null
+      val vault = InMemoryKeyVaultRepository()
+      val observedThinking = mutableListOf<Boolean>()
+      val fakeKilo =
+        object : FakeCliAdapter(
+          definition = CliProviderCatalog.KILO,
+          probe =
+            CliBinaryProbeResult(
+              installStatus = CliInstallStatus.INSTALLED,
+              resolvedBinaryPath = "/usr/local/bin/kilo",
+              version = "7.9.0",
+            ),
+          auth = CliAuthCheckResult(CliAuthStatus.SIGNED_IN, accounts = listOf("Kilo Gateway oauth"), authDetail = "Kilo Gateway oauth"),
+          models =
+            listOf(
+              ProviderModelInfo(
+                id = "kilo/kilo-auto/free",
+                displayName = "Kilo Auto Free",
+                tier = ModelTier.FREE,
+                supportsToolCalling = false,
+                isAlwaysFree = true,
+              )
+            ),
+        ) {
+          override suspend fun runStreamingTurn(
+            executor: CliProcessExecutor,
+            binaryPath: String,
+            config: CliProviderConfig,
+            modelId: String?,
+            prompt: String,
+            workingDir: String,
+            projectId: String?,
+            effort: AgentEffort,
+            thinkingEnabled: Boolean,
+            onEvent: suspend (LlmStreamEvent) -> Unit,
+          ): Result<CliPromptTurnResult> {
+            observedThinking.add(thinkingEnabled)
+            return super.runStreamingTurn(
+              executor, binaryPath, config, modelId, prompt, workingDir, projectId, effort, thinkingEnabled, onEvent
+            )
+          }
+        }
+
+      val registry =
+        CliProviderRegistry(
+          executor = DummyExecutor(),
+          keyVault = vault,
+          adapters = mapOf("kilo" to fakeKilo),
+          ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+          onPersistConfigs = { json -> persistedJson = json },
+        )
+
+      // Intentionally skip registry.refreshAll() — turn must lazily probe and succeed
+      val turn =
+        registry.runStreamingTurnForProvider(
+          providerId = "cli-kilo",
+          modelId = null,
+          prompt = "Hello",
+          workingDir = "/root/projects/demo",
+          projectId = "demo",
+          effort = AgentEffort.MEDIUM,
+          thinkingEnabled = false,
+          onEvent = {},
+        )
+      assertEquals("OK", turn.text)
+      assertEquals(listOf(false), observedThinking)
+      assertEquals(
+        "kilo/kilo-auto/free",
+        CliProviderRegistry.parseConfigsJson(persistedJson!!)["kilo"]?.defaultModel,
+      )
+    }
+
+  private open class FakeCliAdapter(
     override val definition: CliProviderDefinition,
     var probe: CliBinaryProbeResult =
       CliBinaryProbeResult(CliInstallStatus.MISSING, errorKind = CliErrorKind.MISSING_BINARY),

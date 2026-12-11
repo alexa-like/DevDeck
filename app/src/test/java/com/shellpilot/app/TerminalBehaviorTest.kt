@@ -72,4 +72,31 @@ class TerminalBehaviorTest {
         client.close()
       }
     }
+
+  @Test
+  fun `resizePty clamps bounds and sendPtyInput records CR-terminated commands in history`() =
+    runTest {
+      val repo =
+        LocalWorkspaceFileRepository(
+          workspacesBaseDir = tempFolder.newFolder("term_pty_hist_ws"),
+          ioDispatcher = Dispatchers.Unconfined,
+        )
+      val client = SandboxTerminalClient(fileRepository = repo, dispatcher = Dispatchers.Unconfined)
+      try {
+        client.setActiveProject("proj-pty")
+        client.resizePty(cols = 64, rows = 20)
+        // Wide line wraps at 64 cols rather than 80
+        client.consumePtyOutputChunk("a".repeat(70), "proj-pty")
+        val lines = client.observeTerminalStream().value
+        assertEquals(2, lines.size)
+        assertEquals(64, lines[0].text.length)
+        assertEquals(6, lines[1].text.length)
+
+        assertTrue(client.sendPtyInput("ls -la\r").isFailure)
+        client.recordPtySubmittedInputIfCommand("ls -la\r", "proj-pty")
+        assertEquals(listOf("ls -la"), client.observeCommandHistory().value)
+      } finally {
+        client.close()
+      }
+    }
 }

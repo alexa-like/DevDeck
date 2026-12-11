@@ -552,6 +552,7 @@ class LiveAgentLlmClient(
     workspaceFiles: List<String>,
     mode: AgentMode,
     effort: AgentEffort,
+    thinkingEnabled: Boolean,
     routingPreference: RoutingPreference,
     pinnedCandidateKey: String?,
     excludedCandidateKeys: Set<String>,
@@ -564,6 +565,7 @@ class LiveAgentLlmClient(
       workspaceFiles = workspaceFiles,
       mode = mode,
       effort = effort,
+      thinkingEnabled = thinkingEnabled,
       routingPreference = routingPreference,
       pinnedCandidateKey = pinnedCandidateKey,
       excludedCandidateKeys = excludedCandidateKeys,
@@ -577,6 +579,7 @@ class LiveAgentLlmClient(
     workspaceFiles: List<String>,
     mode: AgentMode,
     effort: AgentEffort,
+    thinkingEnabled: Boolean = true,
     routingPreference: RoutingPreference,
     pinnedCandidateKey: String? = null,
     excludedCandidateKeys: Set<String> = emptySet(),
@@ -674,6 +677,7 @@ class LiveAgentLlmClient(
                     candidate = candidate,
                     project = project,
                     effort = effort,
+                    thinkingEnabled = thinkingEnabled,
                     systemPrompt = systemPrompt,
                     turns = turns,
                     mode = mode,
@@ -825,6 +829,7 @@ class LiveAgentLlmClient(
     candidate: RoutedCandidate,
     project: ProjectContext,
     effort: AgentEffort,
+    thinkingEnabled: Boolean,
     systemPrompt: String,
     turns: List<NormalizedTurn>,
     mode: AgentMode,
@@ -861,9 +866,12 @@ class LiveAgentLlmClient(
                       kind = com.shellpilot.app.domain.model.CliErrorKind.MISSING_BINARY,
                       message = "CLI provider registry is unavailable.",
                     )
-                val cliPrompt = buildCliTextOnlyPrompt(systemPrompt, turns)
+                val cliPrompt = buildCliPrompt(systemPrompt, turns, mode)
                 val workingDir =
-                  fileRepository.projectRootDir(project.id)?.absolutePath ?: project.remotePath
+                  project.remotePath
+                    .trim()
+                    .takeIf { it.startsWith("/root") || it.startsWith("/mnt/") }
+                    ?: "/root/projects/${project.id}"
                 val cliTurn =
                   registry.runStreamingTurnForProvider(
                     providerId = candidate.provider.providerId,
@@ -872,12 +880,14 @@ class LiveAgentLlmClient(
                     workingDir = workingDir,
                     projectId = project.id,
                     effort = effort,
-                    thinkingEnabled = true,
+                    thinkingEnabled = thinkingEnabled,
                     onEvent = emit,
                   )
+                val (cleanedText, parsedToolCalls) =
+                  parseCliToolCalls(cliTurn.text, mode)
                 RawLlmResult(
-                  text = cliTurn.text,
-                  toolCalls = emptyList(),
+                  text = cleanedText,
+                  toolCalls = parsedToolCalls,
                   isComplete = cliTurn.isComplete,
                 )
               }
@@ -975,17 +985,39 @@ class LiveAgentLlmClient(
       result.await()
     }
 
-  private fun buildCliTextOnlyPrompt(
+  internal fun buildCliPrompt(
     systemPrompt: String,
     turns: List<NormalizedTurn>,
+    mode: AgentMode = AgentMode.PLAN,
   ): String = buildString {
     appendLine("[SYSTEM CONTEXT]")
     appendLine(systemPrompt)
     appendLine()
-    appendLine(
-      "[CLI EXECUTION CONSTRAINT]\n" +
-        "You are running inside ShellPilot's text-only CLI provider adapter. Built-in CLI file/shell tools are disabled so edits never bypass ShellPilot's DiffApprovalSheet or PermissionGateManager. Answer directly with clear analysis and code blocks without attempting tool invocations."
-    )
+    if (mode == AgentMode.BUILD) {
+      val schemas = buildToolSchemas(AgentMode.BUILD)
+      appendLine("[CLI BUILD TOOL BRIDGE]")
+      appendLine(
+        "Built-in CLI file/shell tools are disabled so edits never bypass ShellPilot's DiffApprovalSheet or PermissionGateManager."
+      )
+      appendLine(
+        "When you need to inspect files, edit code, run commands, or verify changes in BUILD mode, output one or more blocks using EXACTLY this XML wrapper:"
+      )
+      appendLine("""<shellpilot_tool_call>{"name":"TOOL_NAME","arguments":{...}}</shellpilot_tool_call>""")
+      appendLine("Available ShellPilot tools:")
+      schemas.forEach { schema ->
+        val propsObj = schema.toJsonSchemaObject(uppercaseTypes = false).optJSONObject("properties")
+        val argNames = propsObj?.keys()?.asSequence()?.toList()?.joinToString(", ").orEmpty()
+        appendLine("- ${schema.name}($argNames): ${schema.description}")
+      }
+      appendLine(
+        "Never claim a file was edited or a command was run unless you emitted <shellpilot_tool_call> and observed [Tool Observations] on the following turn."
+      )
+    } else {
+      appendLine(
+        "[CLI EXECUTION CONSTRAINT]\n" +
+          "You are running in read-only PLAN mode via ShellPilot's CLI provider adapter. Built-in CLI file/shell tools are disabled. Answer directly with clear analysis and implementation plans without attempting tool invocations."
+      )
+    }
     appendLine()
     appendLine("[CONVERSATION]")
     turns.forEach { turn ->
@@ -994,6 +1026,30 @@ class LiveAgentLlmClient(
       appendLine()
     }
   }.trimEnd()
+
+  internal fun parseCliToolCalls(
+    rawText: String,
+    mode: AgentMode,
+  ): Pair<String, List<RawToolInvocation>> {
+    if (mode != AgentMode.BUILD || !rawText.contains("<shellpilot_tool_call>")) {
+      return rawText to emptyList()
+    }
+    val invocations = mutableListOf<RawToolInvocation>()
+    val stripped =
+      CLI_TOOL_CALL_REGEX.replace(rawText) { match ->
+        val jsonText = match.groupValues.getOrNull(1)?.trim().orEmpty()
+        val obj = runCatching { JSONObject(jsonText) }.getOrNull()
+        val toolName = obj?.optString("name")?.trim().orEmpty()
+        if (toolName.isNotEmpty()) {
+          val argsObj = obj?.optJSONObject("arguments") ?: obj?.optJSONObject("args") ?: JSONObject()
+          invocations.add(RawToolInvocation(name = toolName, args = argsObj))
+          ""
+        } else {
+          match.value
+        }
+      }.trim()
+    return stripped to invocations
+  }
 
   private fun buildModelsListRequest(
     protocol: LlmProviderType,
@@ -2586,7 +2642,7 @@ class LiveAgentLlmClient(
     val images: List<TurnImageAttachment> = emptyList(),
   )
 
-  private data class RawToolInvocation(
+  internal data class RawToolInvocation(
     val name: String,
     val args: JSONObject,
   )
@@ -2607,6 +2663,7 @@ class LiveAgentLlmClient(
     private const val MAX_IMAGES_PER_TURN = 2
     private const val DEFAULT_PROJECT_RULES_MAX_CHARS = 3_000
     private val SCREENSHOT_BASE64_FIELD_REGEX = Regex("\"screenshot_base64\"\\s*:\\s*\"[^\"]*\"")
+    private val CLI_TOOL_CALL_REGEX = Regex("""<shellpilot_tool_call>\s*(\{[\s\S]*?\})\s*</shellpilot_tool_call>""")
     private const val MAX_REDIRECTS = 4
     private const val MAX_ERROR_BODY_BYTES = 4_096L
     private const val MAX_CONTROL_BODY_BYTES = 1_048_576L

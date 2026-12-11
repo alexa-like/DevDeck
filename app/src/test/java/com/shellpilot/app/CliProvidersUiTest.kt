@@ -120,6 +120,8 @@ class CliProvidersUiTest {
     composeRule.onNodeWithTag("cli_provider_card_kilo").assertIsDisplayed()
     composeRule.onNodeWithTag("cli_sign_out_opencode").assertIsDisplayed()
     composeRule.onNodeWithTag("cli_sign_in_kilo").assertIsDisplayed()
+    composeRule.onNodeWithTag("cli_install_kilo").performClick()
+    assertTrue(captured.contains(MainUiEvent.InstallCliProvider("kilo")))
 
     composeRule.onNodeWithTag("cli_providers_pane")
       .performScrollToNode(hasTestTag("cli_config_toggle_opencode"))
@@ -189,6 +191,13 @@ class CliProvidersUiTest {
     composeRule.onNodeWithTag("cli_auth_dialog").assertIsDisplayed()
     composeRule.onNodeWithTag("cli_auth_open_url").assertIsDisplayed()
     composeRule.onNodeWithTag("cli_auth_copy_code").assertIsDisplayed()
+    composeRule.onNodeWithTag("cli_auth_key_up").performScrollTo().performClick()
+    composeRule.onNodeWithTag("cli_auth_key_enter").performScrollTo().performClick()
+    composeRule.onNodeWithTag("cli_auth_key_ctrl_c").performScrollTo().performClick()
+    assertTrue(captured.contains(MainUiEvent.SendCliRawSignInInput("\u001B[A")))
+    assertTrue(captured.contains(MainUiEvent.SendCliRawSignInInput("\r")))
+    assertTrue(captured.contains(MainUiEvent.SendCliSignInInterrupt))
+
     composeRule.onNodeWithTag("cli_auth_input").performTextInput("1")
     composeRule.onNodeWithTag("cli_auth_send_button").performClick()
     assertTrue(captured.contains(MainUiEvent.SendCliSignInInput("1")))

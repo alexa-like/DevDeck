@@ -10,6 +10,7 @@ import com.shellpilot.app.domain.model.TerminalLine
 import com.shellpilot.app.domain.model.TerminalStreamKind
 import com.shellpilot.app.domain.repository.SandboxTransport
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
+import com.shellpilot.app.ui.terminal.VtTerminalEmulator
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -84,17 +85,20 @@ class SandboxTerminalClient(
     }
   }
   private data class WorkspaceTerminalBuffer(
+    var prePtyLines: List<TerminalLine> = emptyList(),
     var lines: List<TerminalLine> = emptyList(),
+    val vtEmulator: VtTerminalEmulator = VtTerminalEmulator(initialCols = 80, initialRows = 28),
+    val vtLineIds: MutableList<String> = mutableListOf(),
     var commandHistory: List<String> = emptyList(),
     var lastExitCode: Int? = null,
     var isCommandRunning: Boolean = false,
-    val ptyPartialLineBuffer: StringBuilder = StringBuilder(),
-    var ptyPartialLineId: String? = null,
   )
 
   private val workspaceLock = Any()
   private val workspaceBuffers = LinkedHashMap<String, WorkspaceTerminalBuffer>()
   @Volatile private var activeProjectId: String = DEFAULT_PROJECT_ID
+  @Volatile private var ptyCols: Int = 80
+  @Volatile private var ptyRows: Int = 28
 
   private val _terminalLines = MutableStateFlow<List<TerminalLine>>(emptyList())
   private val _lastExitCode = MutableStateFlow<Int?>(null)
@@ -535,14 +539,20 @@ class SandboxTerminalClient(
     stopPtySessionInternal(emitNotice = false)
     flushPtyPartialLine(targetProject)
 
+    val launchCols = ptyCols
+    val launchRows = ptyRows
+    synchronized(workspaceLock) {
+      bufferForLocked(targetProject).vtEmulator.resize(launchCols, launchRows)
+    }
+
     _connectionState.value = SandboxConnectionState.LOCAL_PROOT
 
     val sessionResult =
       runner.startInteractiveSession(
         workingDir = workingDir,
         projectId = targetProject,
-        cols = 80,
-        rows = 28,
+        cols = launchCols,
+        rows = launchRows,
         onOutputChunk = { chunk ->
           consumePtyOutputChunk(chunk, targetProject)
         },
@@ -607,18 +617,46 @@ class SandboxTerminalClient(
       return Result.failure(IllegalStateException("No active interactive PTY session."))
     }
 
-    if (rawInput.endsWith("\n")) {
-      val trimmed = rawInput.trim()
-      if (trimmed.isNotEmpty() && !trimmed.startsWith("\u001B") && trimmed.none { it.code < 32 }) {
-        recordHistory(trimmed, ptyProjectId)
-      }
-    }
+    recordPtySubmittedInputIfCommand(rawInput, ptyProjectId)
 
     val written = session.writeInput(rawInput)
     if (!written) {
       return Result.failure(IllegalStateException("Failed to write input to PTY stdin."))
     }
     return Result.success(Unit)
+  }
+
+  internal fun recordPtySubmittedInputIfCommand(
+    rawInput: String,
+    projectId: String = activeProjectId,
+  ) {
+    if (rawInput.endsWith("\n") || rawInput.endsWith("\r")) {
+      val trimmed = rawInput.trim()
+      if (trimmed.isNotEmpty() && !trimmed.startsWith("\u001B") && trimmed.none { it.code < 32 }) {
+        recordHistory(trimmed, projectId)
+      }
+    }
+  }
+
+  override fun resizePty(cols: Int, rows: Int) {
+    val clampedCols = cols.coerceIn(20, 300)
+    val clampedRows = rows.coerceIn(8, 120)
+    ptyCols = clampedCols
+    ptyRows = clampedRows
+    val session = activePtySession
+    if (session != null && session.isAlive) {
+      session.resize(clampedCols, clampedRows)
+    }
+    synchronized(workspaceLock) {
+      val target = normalizeProjectId(activePtyProjectId ?: activeProjectId)
+      val buffer = bufferForLocked(target)
+      if (buffer.vtEmulator.cols != clampedCols || buffer.vtEmulator.rows != clampedRows) {
+        buffer.vtEmulator.resize(clampedCols, clampedRows)
+        if (!buffer.vtEmulator.isEmpty()) {
+          rebuildBufferLinesLocked(buffer, target)
+        }
+      }
+    }
   }
 
   override suspend fun stopPtySession(): Result<Unit> {
@@ -785,8 +823,9 @@ class SandboxTerminalClient(
     val currentProject = activeProjectId
     synchronized(workspaceLock) {
       val buffer = bufferForLocked(currentProject)
-      buffer.ptyPartialLineBuffer.setLength(0)
-      buffer.ptyPartialLineId = null
+      buffer.prePtyLines = emptyList()
+      buffer.vtEmulator.reset(clearScrollback = true)
+      buffer.vtLineIds.clear()
       buffer.lines = emptyList()
       buffer.lastExitCode = null
       syncActiveFlowsLocked()
@@ -1035,113 +1074,84 @@ class SandboxTerminalClient(
   internal fun consumePtyOutputChunk(rawChunk: String, projectId: String) {
     if (rawChunk.isEmpty()) return
     val targetProject = normalizeProjectId(projectId)
-    val hasScreenClear =
-      rawChunk.contains("\u001B[2J") || rawChunk.contains("\u001B[3J")
-    val effectiveChunk =
-      if (hasScreenClear) {
-        synchronized(workspaceLock) {
-          val buffer = bufferForLocked(targetProject)
-          buffer.ptyPartialLineBuffer.setLength(0)
-          buffer.ptyPartialLineId = null
-          buffer.lines = emptyList()
-          if (activeProjectId == targetProject) {
-            _terminalLines.value = emptyList()
-          }
-        }
-        rawChunk.substringAfterLast("\u001B[2J").substringAfterLast("\u001B[3J")
-      } else {
-        rawChunk
-      }
-    if (effectiveChunk.isEmpty()) return
-    // Strip OSC sequences and non-SGR CSI cursor/mode sequences while keeping \u001B[...m SGR colors
-    val sanitized =
-      effectiveChunk
-        .replace("\r\n", "\n")
-        .replace(OSC_REGEX, "")
-        .replace(NON_SGR_CSI_REGEX, "")
-
-    var completedLines = false
+    var completedLine = false
     synchronized(workspaceLock) {
       val buffer = bufferForLocked(targetProject)
-      for (ch in sanitized) {
-        when (ch) {
-          '\n' -> {
-            val finalized = buffer.ptyPartialLineBuffer.toString()
-            commitPartialOrAppendLocked(buffer, targetProject, finalized, finalize = true)
-            buffer.ptyPartialLineBuffer.setLength(0)
-            buffer.ptyPartialLineId = null
-            completedLines = true
-          }
-          '\r' -> {
-            buffer.ptyPartialLineBuffer.setLength(0)
-          }
-          '\u0008', '\u007F' -> {
-            if (buffer.ptyPartialLineBuffer.isNotEmpty()) {
-              buffer.ptyPartialLineBuffer.deleteCharAt(buffer.ptyPartialLineBuffer.length - 1)
-            }
-          }
-          else -> {
-            buffer.ptyPartialLineBuffer.append(ch)
-          }
-        }
+      if (buffer.vtEmulator.cols != ptyCols || buffer.vtEmulator.rows != ptyRows) {
+        buffer.vtEmulator.resize(ptyCols, ptyRows)
       }
-      if (buffer.ptyPartialLineBuffer.isNotEmpty()) {
-        commitPartialOrAppendLocked(
-          buffer,
-          targetProject,
-          buffer.ptyPartialLineBuffer.toString(),
-          finalize = false,
-        )
+      val feedResult = buffer.vtEmulator.feed(rawChunk)
+      completedLine = feedResult.completedLine
+      if (feedResult.screenCleared) {
+        buffer.prePtyLines = emptyList()
+        buffer.vtLineIds.clear()
       }
+      rebuildBufferLinesLocked(buffer, targetProject)
     }
-    if (completedLines) {
+    if (completedLine) {
       schedulePtyFileRefresh(targetProject)
     }
   }
 
-  private fun commitPartialOrAppendLocked(
+  private fun rebuildBufferLinesLocked(
     buffer: WorkspaceTerminalBuffer,
     projectId: String,
-    text: String,
-    finalize: Boolean,
   ) {
-    val currentId = buffer.ptyPartialLineId
-    if (currentId == null) {
-      val newId = nextLineId()
-      val line = TerminalLine(id = newId, kind = TerminalStreamKind.STDOUT, text = text)
-      if (!finalize) {
-        buffer.ptyPartialLineId = newId
-      }
-      buffer.lines = (buffer.lines + line).takeLast(MAX_BUFFER_LINES)
-      if (activeProjectId == projectId) {
-        _terminalLines.value = buffer.lines
-      }
-      if (finalize) {
-        _streamEvents.tryEmit(line)
-      }
-    } else {
-      val updatedLine = TerminalLine(id = currentId, kind = TerminalStreamKind.STDOUT, text = text)
-      val idx = buffer.lines.indexOfLast { it.id == currentId }
-      buffer.lines =
-        if (idx >= 0) {
-          buffer.lines.toMutableList().apply { set(idx, updatedLine) }
-        } else {
-          (buffer.lines + updatedLine).takeLast(MAX_BUFFER_LINES)
-        }
-      if (activeProjectId == projectId) {
-        _terminalLines.value = buffer.lines
-      }
-      if (finalize) {
-        _streamEvents.tryEmit(updatedLine)
-      }
+    val ansiLines = buffer.vtEmulator.toAnsiLines()
+    while (buffer.vtLineIds.size < ansiLines.size) {
+      buffer.vtLineIds.add(nextLineId())
     }
+    while (buffer.vtLineIds.size > ansiLines.size) {
+      buffer.vtLineIds.removeAt(buffer.vtLineIds.lastIndex)
+    }
+    val vtLines =
+      ansiLines.mapIndexed { idx, txt ->
+        TerminalLine(
+          id = buffer.vtLineIds[idx],
+          kind = TerminalStreamKind.STDOUT,
+          text = txt,
+        )
+      }
+    buffer.lines =
+      if (buffer.vtEmulator.isAlternateScreen) {
+        vtLines.takeLast(MAX_BUFFER_LINES)
+      } else {
+        (buffer.prePtyLines + vtLines).takeLast(MAX_BUFFER_LINES)
+      }
+    if (activeProjectId == projectId) {
+      _terminalLines.value = buffer.lines
+    }
+  }
+
+  private fun freezeVtLinesToPrePtyLocked(buffer: WorkspaceTerminalBuffer) {
+    if (!buffer.vtEmulator.isEmpty() && !buffer.vtEmulator.isAlternateScreen) {
+      val ansiLines = buffer.vtEmulator.toAnsiLines()
+      while (buffer.vtLineIds.size < ansiLines.size) {
+        buffer.vtLineIds.add(nextLineId())
+      }
+      val vtLines =
+        ansiLines.mapIndexed { idx, txt ->
+          TerminalLine(
+            id = buffer.vtLineIds[idx],
+            kind = TerminalStreamKind.STDOUT,
+            text = txt,
+          )
+        }
+      buffer.prePtyLines = (buffer.prePtyLines + vtLines).takeLast(MAX_BUFFER_LINES)
+    }
+    buffer.vtEmulator.reset(clearScrollback = true)
+    buffer.vtLineIds.clear()
+    buffer.lines = buffer.prePtyLines
   }
 
   private fun flushPtyPartialLine(projectId: String = activeProjectId) {
     synchronized(workspaceLock) {
-      val buffer = bufferForLocked(projectId)
-      buffer.ptyPartialLineBuffer.setLength(0)
-      buffer.ptyPartialLineId = null
+      val target = normalizeProjectId(projectId)
+      val buffer = bufferForLocked(target)
+      freezeVtLinesToPrePtyLocked(buffer)
+      if (activeProjectId == target) {
+        _terminalLines.value = buffer.lines
+      }
     }
   }
 
@@ -1197,7 +1207,11 @@ class SandboxTerminalClient(
     synchronized(workspaceLock) {
       val target = normalizeProjectId(projectId)
       val buffer = bufferForLocked(target)
-      buffer.lines = (buffer.lines + line).takeLast(MAX_BUFFER_LINES)
+      if (!buffer.vtEmulator.isEmpty()) {
+        freezeVtLinesToPrePtyLocked(buffer)
+      }
+      buffer.prePtyLines = (buffer.prePtyLines + line).takeLast(MAX_BUFFER_LINES)
+      buffer.lines = buffer.prePtyLines
       if (activeProjectId == target) {
         _terminalLines.value = buffer.lines
       }
@@ -1213,7 +1227,5 @@ class SandboxTerminalClient(
     private const val DEFAULT_PROJECT_ID = "proj-api"
     private const val MAX_BUFFER_LINES = 500
     private const val MAX_RECONNECT_ATTEMPTS = 5
-    private val OSC_REGEX = Regex("\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)")
-    private val NON_SGR_CSI_REGEX = Regex("\u001B\\[[0-9;?]*[A-LN-Za-ln-z]")
   }
 }

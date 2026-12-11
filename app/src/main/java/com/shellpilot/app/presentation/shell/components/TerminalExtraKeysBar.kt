@@ -53,10 +53,13 @@ fun TerminalExtraKeysBar(
     )
     ExtraKeyChip("^C", "terminal_key_ctrl_c", enabled = true) { onSendRawKey("\u0003") }
     ExtraKeyChip("^D", "terminal_key_eof", enabled = true) { onSendRawKey("\u0004") }
+    ExtraKeyChip("RET", "terminal_key_enter", enabled = true) { onSendRawKey("\r") }
     ExtraKeyChip("↑", "terminal_key_up", enabled = true) { onSendRawKey("\u001B[A") }
     ExtraKeyChip("↓", "terminal_key_down", enabled = true) { onSendRawKey("\u001B[B") }
     ExtraKeyChip("←", "terminal_key_left", enabled = true) { onSendRawKey("\u001B[D") }
     ExtraKeyChip("→", "terminal_key_right", enabled = true) { onSendRawKey("\u001B[C") }
+    ExtraKeyChip("HOME", "terminal_key_home", enabled = true) { onSendRawKey("\u001B[H") }
+    ExtraKeyChip("END", "terminal_key_end", enabled = true) { onSendRawKey("\u001B[F") }
     ExtraKeyChip("-", "terminal_key_dash", enabled = true) { onSendRawKey("-") }
     ExtraKeyChip("/", "terminal_key_slash", enabled = true) { onSendRawKey("/") }
     ExtraKeyChip("|", "terminal_key_pipe", enabled = true) { onSendRawKey("|") }

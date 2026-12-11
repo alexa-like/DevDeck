@@ -506,6 +506,10 @@ class OpenCodeKiloCliAdapter(
       return VERSION_REGEX.find(clean)?.groupValues?.getOrNull(1)
     }
 
+    private val AUTH_BULLET_CHARS = charArrayOf('●', '◆', '✓', '•')
+    private val KNOWN_AUTH_TYPE_SUFFIXES =
+      setOf("oauth", "api", "api-key", "apikey", "token", "wellknown", "env")
+
     internal fun parseAuthListOutput(
       exitCode: Int,
       stdout: String,
@@ -517,14 +521,20 @@ class OpenCodeKiloCliAdapter(
 
       val accounts = mutableListOf<String>()
       for (rawLine in cleanOut.lineSequence()) {
-        val bulletIdx = rawLine.indexOf('●')
-        if (bulletIdx >= 0) {
+        val trimmedLine = rawLine.trim()
+        if (trimmedLine.isEmpty()) continue
+        val bulletIdx =
+          AUTH_BULLET_CHARS
+            .map { ch -> trimmedLine.indexOf(ch) }
+            .filter { it >= 0 }
+            .minOrNull()
+        if (bulletIdx != null) {
           val afterBullet =
-            rawLine.substring(bulletIdx + 1)
+            trimmedLine.substring(bulletIdx + 1)
               .trim()
-              .trimEnd('│', '┃', ' ')
+              .trimEnd('│', '┃', '─', ' ')
               .replace(Regex("\\s+"), " ")
-          if (afterBullet.isNotEmpty()) {
+          if (afterBullet.isNotEmpty() && !afterBullet.contains("credentials", ignoreCase = true)) {
             accounts.add(afterBullet)
           }
         }
@@ -562,14 +572,16 @@ class OpenCodeKiloCliAdapter(
     }
 
     internal fun extractLogoutProviderTarget(accountLabel: String): String? {
-      val clean = accountLabel.trim()
+      val clean =
+        accountLabel
+          .replace(Regex("\\s*\\([^)]*\\)"), "")
+          .trim()
       if (clean.isEmpty()) return null
-      val parts = clean.split(Regex("\\s+"))
-      return if (parts.size >= 2) {
-        parts.dropLast(1).joinToString(" ").trim()
-      } else {
-        clean
+      val parts = clean.split(Regex("\\s+")).toMutableList()
+      if (parts.size >= 2 && parts.last().lowercase(Locale.US) in KNOWN_AUTH_TYPE_SUFFIXES) {
+        parts.removeAt(parts.lastIndex)
       }
+      return parts.joinToString(" ").trim().takeIf { it.isNotEmpty() }
     }
 
     internal fun parseModelsVerboseOutput(

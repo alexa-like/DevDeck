@@ -18,6 +18,8 @@ import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.domain.model.WorkspaceTab
 import com.shellpilot.app.presentation.shell.MainUiEvent
 import com.shellpilot.app.presentation.shell.MainViewModel
+import com.shellpilot.app.presentation.shell.isInteractiveShellOrCliCommand
+import com.shellpilot.app.presentation.shell.isInteractiveShellOrCliCommand
 import java.io.IOException
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
@@ -292,4 +294,132 @@ class MainViewModelTest {
         .isEmpty()
     )
   }
+
+  @Test
+  fun `isInteractiveShellOrCliCommand routes interactive CLI TUIs to PTY and keeps one-shots non-interactive`() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val vm = MainViewModel(app)
+
+    assertTrue(vm.isInteractiveShellOrCliCommand("opencode"))
+    assertTrue(vm.isInteractiveShellOrCliCommand("/root/.npm-global/bin/opencode"))
+    assertTrue(vm.isInteractiveShellOrCliCommand("kilo"))
+    assertTrue(vm.isInteractiveShellOrCliCommand("kilo auth login"))
+    assertTrue(vm.isInteractiveShellOrCliCommand("opencode tui"))
+    assertTrue(vm.isInteractiveShellOrCliCommand("nvim src/App.kt"))
+    assertTrue(vm.isInteractiveShellOrCliCommand("git add -p"))
+
+    assertFalse(vm.isInteractiveShellOrCliCommand("opencode run 'say hi'"))
+    assertFalse(vm.isInteractiveShellOrCliCommand("kilo auth list"))
+    assertFalse(vm.isInteractiveShellOrCliCommand("kilo auth logout openai"))
+    assertFalse(vm.isInteractiveShellOrCliCommand("ls -la && echo done"))
+  }
+
+  @Test
+  fun `LiveAgentLlmClient CLI bridge enables HITL shellpilot_tool_call only in BUILD mode`() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val prefs = app.getSharedPreferences("test_cli_bridge_prefs", android.content.Context.MODE_PRIVATE)
+    val vault = com.shellpilot.app.data.security.SecureKeyVault(app, preferencesOverride = prefs)
+    val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("cli-bridge-ws"))
+    val llm = com.shellpilot.app.data.llm.LiveAgentLlmClient(vault, repo)
+    val turns = listOf(com.shellpilot.app.data.llm.LiveAgentLlmClient.NormalizedTurn(isModel = false, text = "Update README"))
+
+    val buildPrompt = llm.buildCliPrompt("sys", turns, com.shellpilot.app.domain.model.AgentMode.BUILD)
+    assertTrue(buildPrompt.contains("[CLI BUILD TOOL BRIDGE]"))
+    assertTrue(buildPrompt.contains("<shellpilot_tool_call>"))
+    assertTrue(buildPrompt.contains("write_file"))
+
+    val planPrompt = llm.buildCliPrompt("sys", turns, com.shellpilot.app.domain.model.AgentMode.PLAN)
+    assertFalse(planPrompt.contains("[CLI BUILD TOOL BRIDGE]"))
+    assertTrue(planPrompt.contains("read-only PLAN mode"))
+
+    val cliResponse =
+      """
+      I will create README.md now.
+      <shellpilot_tool_call>{"name":"write_file","arguments":{"path":"README.md","content":"# Hello"}}</shellpilot_tool_call>
+      """.trimIndent()
+
+    val (buildText, buildCalls) =
+      llm.parseCliToolCalls(cliResponse, com.shellpilot.app.domain.model.AgentMode.BUILD)
+    assertEquals("I will create README.md now.", buildText)
+    assertEquals(1, buildCalls.size)
+    assertEquals("write_file", buildCalls.single().name)
+    assertEquals("README.md", buildCalls.single().args.getString("path"))
+
+    val (planText, planCalls) =
+      llm.parseCliToolCalls(cliResponse, com.shellpilot.app.domain.model.AgentMode.PLAN)
+    assertEquals(cliResponse, planText)
+    assertTrue(planCalls.isEmpty())
+  }
+
+  @Test
+  fun `secureKeyVault preserves persisted CLI model selection during pending probe and restores when ready`() =
+    runBlocking {
+      val app = ApplicationProvider.getApplicationContext<Application>()
+      val prefs = app.getSharedPreferences("test_vault_cli_restore", android.content.Context.MODE_PRIVATE)
+      prefs.edit().clear().commit()
+
+      val readyKilo =
+        com.shellpilot.app.domain.model.SavedProviderConfig(
+          providerId = "cli-kilo",
+          displayName = "Kilo CLI",
+          slug = "kilo-cli",
+          protocol = LlmProviderType.CLI_BACKED,
+          baseUrl = "cli://kilo",
+          keystoreAlias = "cli_kilo_store",
+          defaultModel = "kilo/kilo-auto/free",
+          isKeyConfigured = true,
+          fetchedModels =
+            listOf(
+              com.shellpilot.app.domain.model.ProviderModelInfo(
+                id = "kilo/kilo-auto/free",
+                displayName = "Kilo Auto Free",
+                tier = com.shellpilot.app.domain.model.ModelTier.FREE,
+                supportsToolCalling = false,
+                isAlwaysFree = true,
+              )
+            ),
+          enabledModelIds = listOf("kilo/kilo-auto/free"),
+          requiresApiKey = false,
+          isCliReady = true,
+          isCliProbePending = false,
+        )
+
+      val vault1 = com.shellpilot.app.data.security.SecureKeyVault(app, ioDispatcher = Dispatchers.Unconfined, preferencesOverride = prefs)
+      vault1.syncCliBackedProviders(listOf(readyKilo))
+      vault1.setChatModelSelection(
+        com.shellpilot.app.domain.model.ChatModelSelection.SpecificModel("cli-kilo", "Kilo CLI", "kilo/kilo-auto/free")
+      ).getOrThrow()
+
+      val vault2 = com.shellpilot.app.data.security.SecureKeyVault(app, ioDispatcher = Dispatchers.Unconfined, preferencesOverride = prefs)
+      assertEquals(
+        com.shellpilot.app.domain.model.ChatModelSelection.GlobalAuto,
+        vault2.observeChatModelSelection().value,
+      )
+      vault2.syncCliBackedProviders(
+        listOf(
+          readyKilo.copy(isKeyConfigured = false, isCliReady = false, isCliProbePending = true)
+        )
+      )
+      assertEquals(
+        "specific:cli-kilo:kilo/kilo-auto/free",
+        prefs.getString("llm_chat_model_selection", null),
+      )
+
+      vault2.syncCliBackedProviders(listOf(readyKilo))
+      assertEquals(
+        com.shellpilot.app.domain.model.ChatModelSelection.SpecificModel("cli-kilo", "Kilo CLI", "kilo/kilo-auto/free"),
+        vault2.observeChatModelSelection().value,
+      )
+
+      vault2.syncCliBackedProviders(
+        listOf(
+          readyKilo.copy(isKeyConfigured = false, isCliReady = false, isCliProbePending = false)
+        )
+      )
+      assertEquals(
+        com.shellpilot.app.domain.model.ChatModelSelection.GlobalAuto,
+        vault2.observeChatModelSelection().value,
+      )
+      assertEquals("global_auto", prefs.getString("llm_chat_model_selection", null))
+    }
 }

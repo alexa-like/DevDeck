@@ -758,7 +758,12 @@ class ProotLinuxManager(
                 UbuntuProvisioner.PTY_BRIDGE_SCRIPT_GUEST_PATH,
               ) + shellArgs
             hasScript ->
-              listOf("/usr/bin/script", "-qfc", shellArgs.joinToString(" "), "/dev/null")
+              listOf(
+                "/usr/bin/script",
+                "-qfc",
+                shellArgs.joinToString(" ") { arg -> "'" + arg.replace("'", "'\"'\"'") + "'" },
+                "/dev/null",
+              )
             else -> shellArgs
           }
 

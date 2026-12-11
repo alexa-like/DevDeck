@@ -585,6 +585,9 @@ fun MainScreen(
                         onRunCommand = { cmd -> onEvent(MainUiEvent.RunTerminalCommand(cmd)) },
                         onSendRawInput = { raw -> onEvent(MainUiEvent.SendTerminalRawInput(raw)) },
                         onTogglePtySession = { onEvent(MainUiEvent.TogglePtySession) },
+                        onResizePty = { cols, rows ->
+                          onEvent(MainUiEvent.ResizeTerminalPty(cols, rows))
+                        },
                         onSendInterrupt = { onEvent(MainUiEvent.SendTerminalInterrupt) },
                         prootEnvironment = uiState.prootEnvironment,
                       )
