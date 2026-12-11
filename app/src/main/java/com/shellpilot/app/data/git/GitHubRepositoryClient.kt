@@ -2,7 +2,12 @@ package com.shellpilot.app.data.git
 
 import com.shellpilot.app.data.local.db.GitBaselineEntity
 import com.shellpilot.app.data.local.db.WorkspaceDao
+import com.shellpilot.app.data.sandbox.ProotProcessRunner
 import com.shellpilot.app.data.security.SecureKeyVault
+import com.shellpilot.app.domain.diff.UnifiedDiffGenerator
+import com.shellpilot.app.domain.model.DiffLineType
+import com.shellpilot.app.domain.model.GitFileChange
+import com.shellpilot.app.domain.model.GitFileChangeStatus
 import com.shellpilot.app.domain.model.GitHubBranch
 import com.shellpilot.app.domain.model.GitHubProfile
 import com.shellpilot.app.domain.model.GitHubPullRequest
@@ -36,11 +41,21 @@ class GitHubRepositoryClient(
   private val apiBaseUrl: String = DEFAULT_GITHUB_API_URL,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val workspaceDao: WorkspaceDao? = null,
+  private val prootProcessRunnerProvider: (() -> ProotProcessRunner?)? = null,
 ) : GitSyncPort {
 
   private val boundRepos = ConcurrentHashMap<String, Pair<String, String>>()
   private val baselineContents = ConcurrentHashMap<String, MutableMap<String, String>>()
   @Volatile private var accessTokenRefreshHandler: (suspend () -> Unit)? = null
+  private val gitCliService =
+    prootProcessRunnerProvider?.let { provider ->
+      ProjectGitCliService(
+        fileRepository = fileRepository,
+        keyVault = keyVault,
+        prootProcessRunnerProvider = provider,
+        ioDispatcher = ioDispatcher,
+      )
+    }
 
   init {
     val clean = apiBaseUrl.trimEnd('/')
@@ -163,24 +178,51 @@ class GitHubRepositoryClient(
     withContext(ioDispatcher) {
       runCatching {
         hydrateRepoStateIfNeeded(projectId)
+        val binding = boundRepos[projectId]
+        val localGitState =
+          gitCliService
+            ?.inspectStatus(
+              projectId = projectId,
+              boundRepoFullName = binding?.first,
+              fallbackBranch = binding?.second ?: "main",
+            )
+            ?.getOrNull()
+
+        if (localGitState != null && localGitState.isGitRepoInitialized) {
+          val resolvedBinding = localGitState.boundRepoFullName
+          if (!resolvedBinding.isNullOrBlank() && binding == null) {
+            boundRepos[projectId] = resolvedBinding to localGitState.branch
+          }
+          return@runCatching localGitState
+        }
+
         val nodes = fileRepository.listDir(projectId, ".", depth = 6).getOrThrow()
         val files = nodes.filter { !it.isDirectory }.map { it.path }
         val baseline = baselineContents[projectId].orEmpty()
 
         val modified = mutableListOf<String>()
         val added = mutableListOf<String>()
+        val changes = mutableListOf<GitFileChange>()
 
         for (path in files) {
           val content = fileRepository.readFile(projectId, path).getOrNull() ?: continue
           val prev = baseline[path]
           when {
-            baseline.isEmpty() -> modified.add(path)
-            prev == null -> added.add(path)
-            prev != content -> modified.add(path)
+            baseline.isEmpty() -> {
+              modified.add(path)
+              changes.add(GitFileChange(path = path, status = GitFileChangeStatus.UNTRACKED, staged = false, unstaged = true))
+            }
+            prev == null -> {
+              added.add(path)
+              changes.add(GitFileChange(path = path, status = GitFileChangeStatus.ADDED, staged = false, unstaged = true))
+            }
+            prev != content -> {
+              modified.add(path)
+              changes.add(GitFileChange(path = path, status = GitFileChangeStatus.MODIFIED, staged = false, unstaged = true))
+            }
           }
         }
 
-        val binding = boundRepos[projectId]
         GitWorkspaceSyncState(
           boundRepoFullName = binding?.first,
           branch = binding?.second ?: "main",
@@ -188,7 +230,10 @@ class GitHubRepositoryClient(
           addedFiles = added,
           lastSyncMessage =
             if (binding != null) "Tracking ${binding.first}@${binding.second}"
-            else "No GitHub repo pulled into this workspace yet.",
+            else localGitState?.lastSyncMessage ?: "No GitHub repo pulled into this workspace yet.",
+          isGitRepoInitialized = false,
+          isLocalGitAvailable = localGitState?.isLocalGitAvailable ?: false,
+          changes = changes,
         )
       }
     }
@@ -394,6 +439,256 @@ class GitHubRepositoryClient(
           createdAt = item.optString("created_at", ""),
           isDraft = item.optBoolean("draft", isDraft),
         )
+      }
+    }
+
+  override suspend fun initRepository(projectId: String, defaultBranch: String): Result<String> {
+    val cli =
+      gitCliService
+        ?: return Result.failure(
+          IllegalStateException("Local Git CLI requires Ubuntu PRoot runtime.")
+        )
+    return cli.initRepository(projectId, defaultBranch)
+  }
+
+  override suspend fun configureRemote(
+    projectId: String,
+    remoteUrl: String,
+    remoteName: String,
+  ): Result<String> {
+    val cli =
+      gitCliService
+        ?: return Result.failure(
+          IllegalStateException("Remote configuration requires Ubuntu PRoot runtime.")
+        )
+    val res = cli.configureRemote(projectId, remoteUrl, remoteName)
+    res.onSuccess {
+      val slug =
+        Regex("github\\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\\.git)?$")
+          .find(remoteUrl.trim())
+          ?.groupValues
+          ?.getOrNull(1)
+      if (!slug.isNullOrBlank()) {
+        val branch = boundRepos[projectId]?.second ?: "main"
+        boundRepos[projectId] = slug to branch
+        workspaceDao?.updateRepoBinding(projectId, slug, branch, System.currentTimeMillis())
+      }
+    }
+    return res
+  }
+
+  override suspend fun stageFile(projectId: String, path: String): Result<Unit> {
+    val cli =
+      gitCliService
+        ?: return Result.failure(IllegalStateException("Local Git CLI requires Ubuntu PRoot runtime."))
+    return cli.stageFile(projectId, path)
+  }
+
+  override suspend fun stageAll(projectId: String): Result<Unit> {
+    val cli =
+      gitCliService
+        ?: return Result.failure(IllegalStateException("Local Git CLI requires Ubuntu PRoot runtime."))
+    return cli.stageAll(projectId)
+  }
+
+  override suspend fun unstageFile(projectId: String, path: String): Result<Unit> {
+    val cli =
+      gitCliService
+        ?: return Result.failure(IllegalStateException("Local Git CLI requires Ubuntu PRoot runtime."))
+    return cli.unstageFile(projectId, path)
+  }
+
+  override suspend fun discardFileChanges(projectId: String, path: String): Result<Unit> =
+    withContext(ioDispatcher) {
+      val cli = gitCliService
+      if (cli != null && cli.isRepoInitializedOnDisk(projectId)) {
+        return@withContext cli.discardFileChanges(projectId, path)
+      }
+      runCatching {
+        hydrateRepoStateIfNeeded(projectId)
+        val baseline = baselineContents[projectId]?.get(path)
+        if (baseline != null) {
+          fileRepository.writeFile(projectId, path, baseline).getOrThrow()
+        } else {
+          fileRepository.deleteFile(projectId, path).getOrThrow()
+        }
+        Unit
+      }
+    }
+
+  override suspend fun loadFileDiff(
+    projectId: String,
+    path: String,
+    staged: Boolean,
+  ): Result<String> =
+    withContext(ioDispatcher) {
+      val cli = gitCliService
+      if (cli != null && cli.isRepoInitializedOnDisk(projectId)) {
+        val cliDiff = cli.loadFileDiff(projectId, path, staged)
+        if (cliDiff.isSuccess && !cliDiff.getOrNull().isNullOrBlank()) {
+          return@withContext cliDiff
+        }
+      }
+      runCatching {
+        hydrateRepoStateIfNeeded(projectId)
+        val oldContent = baselineContents[projectId]?.get(path).orEmpty()
+        val newContent = fileRepository.readFile(projectId, path).getOrDefault("")
+        val computed = UnifiedDiffGenerator.computeDiff(oldContent, newContent, path, contextRadius = 3)
+        buildString {
+          appendLine(computed.header)
+          computed.lines.forEach { diffLine ->
+            val prefix =
+              when (diffLine.type) {
+                DiffLineType.ADDED -> "+"
+                DiffLineType.REMOVED -> "-"
+                DiffLineType.CONTEXT -> " "
+              }
+            appendLine("$prefix${diffLine.content}")
+          }
+        }.trimEnd()
+      }
+    }
+
+  override suspend fun commitChanges(projectId: String, commitMessage: String): Result<String> {
+    val cli =
+      gitCliService
+        ?: return Result.failure(IllegalStateException("Local Git CLI requires Ubuntu PRoot runtime."))
+    return cli.commitChanges(projectId, commitMessage)
+  }
+
+  override suspend fun fetchRemote(projectId: String): Result<String> {
+    val cli =
+      gitCliService
+        ?: return Result.failure(IllegalStateException("Local Git CLI requires Ubuntu PRoot runtime."))
+    return cli.fetchRemote(projectId)
+  }
+
+  override suspend fun pullChanges(projectId: String): Result<String> {
+    val cli = gitCliService
+    if (cli != null && cli.isRepoInitializedOnDisk(projectId)) {
+      val status = inspectWorkspaceStatus(projectId).getOrNull()
+      if (!status?.remoteUrl.isNullOrBlank()) {
+        return cli.pullChanges(projectId)
+      }
+    }
+    hydrateRepoStateIfNeeded(projectId)
+    val binding =
+      boundRepos[projectId]
+        ?: return Result.failure(
+          IllegalStateException("No Git remote or GitHub repo configured for this workspace.")
+        )
+    return pullRepositoryIntoWorkspace(projectId, binding.first, binding.second).map { count ->
+      "Pulled $count files from ${binding.first}@${binding.second}."
+    }
+  }
+
+  override suspend fun pushChanges(projectId: String, branch: String?): Result<String> {
+    val cli = gitCliService
+    if (cli != null && cli.isRepoInitializedOnDisk(projectId)) {
+      val status = inspectWorkspaceStatus(projectId).getOrNull()
+      if (!status?.remoteUrl.isNullOrBlank()) {
+        return cli.pushChanges(projectId, branch)
+      }
+    }
+    hydrateRepoStateIfNeeded(projectId)
+    val binding =
+      boundRepos[projectId]
+        ?: return Result.failure(
+          IllegalStateException("No Git remote or GitHub repo configured for this workspace.")
+        )
+    val targetBranch = branch?.takeIf { it.isNotBlank() } ?: binding.second
+    return commitAndPushWorkspace(
+      projectId = projectId,
+      repoFullName = binding.first,
+      branch = targetBranch,
+      commitMessage = "Update workspace via ShellPilot",
+    )
+  }
+
+  override suspend fun checkoutBranch(
+    projectId: String,
+    branchName: String,
+    createIfMissing: Boolean,
+  ): Result<String> {
+    val cli =
+      gitCliService
+        ?: return Result.failure(IllegalStateException("Local Git CLI requires Ubuntu PRoot runtime."))
+    return cli.checkoutBranch(projectId, branchName, createIfMissing).onSuccess {
+      val existingRepo = boundRepos[projectId]?.first
+      if (!existingRepo.isNullOrBlank()) {
+        boundRepos[projectId] = existingRepo to branchName
+        workspaceDao?.updateRepoBinding(projectId, existingRepo, branchName, System.currentTimeMillis())
+      }
+    }
+  }
+
+  override suspend fun createRepository(
+    name: String,
+    description: String,
+    isPrivate: Boolean,
+    autoInit: Boolean,
+  ): Result<GitHubRepoSummary> =
+    withContext(ioDispatcher) {
+      runCatching {
+        val token = requireToken()
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty()) { "Repository name cannot be blank." }
+        val payload =
+          JSONObject().apply {
+            put("name", cleanName)
+            put("description", description.trim())
+            put("private", isPrivate)
+            put("auto_init", autoInit)
+          }
+        val body = executePost("/user/repos", token, payload.toString())
+        val obj = JSONObject(body)
+        GitHubRepoSummary(
+          id = obj.optLong("id", 0L),
+          fullName = obj.getString("full_name"),
+          name = obj.optString("name", cleanName),
+          defaultBranch = obj.optString("default_branch", "main"),
+          isPrivate = obj.optBoolean("private", isPrivate),
+          description = obj.optString("description", description),
+          htmlUrl = obj.optString("html_url", ""),
+        )
+      }
+    }
+
+  override suspend fun cloneRepository(
+    projectId: String,
+    repoUrlOrSlug: String,
+    branch: String?,
+  ): Result<String> =
+    withContext(ioDispatcher) {
+      runCatching {
+        val cli = gitCliService
+        val inferredSlug =
+          if (repoUrlOrSlug.contains("github.com/") || repoUrlOrSlug.count { it == '/' } == 1) {
+            repoUrlOrSlug.trim()
+              .substringAfter("github.com/")
+              .removeSuffix(".git")
+              .trim('/')
+          } else {
+            null
+          }
+
+        val resultMessage =
+          if (cli != null) {
+            cli.cloneRepository(projectId, repoUrlOrSlug, branch).getOrThrow()
+          } else if (inferredSlug != null) {
+            val targetBranch = branch?.takeIf { it.isNotBlank() } ?: "main"
+            pullRepositoryIntoWorkspace(projectId, inferredSlug, targetBranch).getOrThrow()
+            "Pulled $inferredSlug into workspace."
+          } else {
+            throw IllegalStateException("PRoot runtime is not ready for Git clone.")
+          }
+
+        if (inferredSlug != null) {
+          val targetBranch = branch?.takeIf { it.isNotBlank() } ?: "main"
+          boundRepos[projectId] = inferredSlug to targetBranch
+          workspaceDao?.updateRepoBinding(projectId, inferredSlug, targetBranch, System.currentTimeMillis())
+        }
+        resultMessage
       }
     }
 

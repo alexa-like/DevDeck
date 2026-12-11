@@ -104,6 +104,8 @@ internal fun SandboxSettingsDetailPane(
   onRuntimeDiagnosticsOpenChanged: (Boolean) -> Unit = {},
   onRefreshProotEnvironment: () -> Unit = {},
   onStartProotProvisioning: (Boolean) -> Unit = {},
+  onInstallUbuntuBase: (Boolean) -> Unit = {},
+  onInstallDeveloperPackages: (Boolean) -> Unit = {},
   onCheckProotPackageUpdates: () -> Unit = {},
   onUpdateProotPackages: () -> Unit = {},
   onPauseProotSetup: () -> Unit = {},
@@ -136,6 +138,8 @@ internal fun SandboxSettingsDetailPane(
         diagnosticReport = prootDiagnosticReport,
         onRefreshEnvironment = onRefreshProotEnvironment,
         onStartProvisioning = onStartProotProvisioning,
+        onStartUbuntuInstall = onInstallUbuntuBase,
+        onStartPackageInstall = onInstallDeveloperPackages,
         onCheckPackageUpdates = onCheckProotPackageUpdates,
         onUpdatePackages = onUpdateProotPackages,
         onPauseSetup = onPauseProotSetup,
@@ -189,20 +193,24 @@ internal fun SandboxSettingsDetailPane(
             Text(
               text =
                 when {
+                  prootEnvironment.isRootfsReady && prootEnvironment.areDevPackagesReady -> "ALL TOOLS READY"
                   prootEnvironment.isRootfsReady -> "UBUNTU READY"
                   prootEnvironment.areNativeBinariesPresent -> "BINARIES READY"
                   else -> "NEEDS BINARIES"
                 },
               style = ShellCodeTextStyles.toolBadge,
               color =
-                if (prootEnvironment.isRootfsReady) ShellTheme.colors.diffAddedText
-                else ShellTheme.colors.secondaryText,
+                if (prootEnvironment.isRootfsReady && prootEnvironment.areDevPackagesReady) {
+                  ShellTheme.colors.diffAddedText
+                } else {
+                  ShellTheme.colors.secondaryText
+                },
             )
           }
           Text(
             text =
-              "libproot.so: ${if (prootEnvironment.hasProotBinary) "OK" else "Missing"} · " +
-                "Ubuntu 24.04 ARM64: ${if (prootEnvironment.isRootfsReady) "Ready" else "Not installed"}",
+              "Ubuntu 24.04: ${if (prootEnvironment.isRootfsReady) "Ready" else "Not installed"} · " +
+                "Dev Packages: ${if (prootEnvironment.areDevPackagesReady) "Ready" else "Not installed"}",
             style = MaterialTheme.typography.bodySmall,
             color = ShellTheme.colors.secondaryText,
           )

@@ -43,6 +43,12 @@ class ProotProcessRunner(
 
   fun refreshEnvironment(): ProotEnvironmentSnapshot = linuxManager.refreshEnvironmentSnapshot()
 
+  suspend fun setupUbuntuBase(forceReinstall: Boolean = false): Result<Unit> =
+    linuxManager.setupUbuntuBase(forceReinstall)
+
+  suspend fun setupDeveloperPackages(forceReinstall: Boolean = false): Result<Unit> =
+    linuxManager.setupDeveloperPackages(forceReinstall)
+
   suspend fun setupUbuntuAndDevTools(forceReinstall: Boolean = false): Result<Unit> =
     linuxManager.setupUbuntuAndDevTools(forceReinstall)
 

@@ -514,6 +514,9 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
           viewModelScopeLaunch {
             sandboxTransport.checkProotPackageUpdates().fold(
               onSuccess = { result ->
+                val summary =
+                  if (result.packages.isEmpty()) "Ubuntu is up to date."
+                  else "${result.packages.size} package update${if (result.packages.size == 1) "" else "s"} available."
                 _uiState.update {
                   it.copy(
                     prootPackageUpdateState =
@@ -522,18 +525,21 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
                         downloadBytes = result.downloadBytes,
                         archiveCount = result.archiveCount,
                         checkedAtMs = System.currentTimeMillis(),
-                      )
+                      ),
+                    activeNotification = nextNotification(summary, NotificationTone.INFO),
                   )
                 }
               },
               onFailure = { error ->
+                val msg = error.message ?: "Could not check Ubuntu package updates."
                 _uiState.update {
                   it.copy(
                     prootPackageUpdateState =
                       ProotPackageUpdateState(
                         checkedAtMs = System.currentTimeMillis(),
-                        errorMessage = error.message ?: "Could not check Ubuntu package updates.",
-                      )
+                        errorMessage = msg,
+                      ),
+                    activeNotification = nextNotification(msg, NotificationTone.ERROR),
                   )
                 }
               },
@@ -572,6 +578,11 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
                     prootEnvironment = sandboxTransport.refreshProotEnvironment(),
                     prootPackageUpdateState =
                       ProotPackageUpdateState(checkedAtMs = System.currentTimeMillis()),
+                    activeNotification =
+                      nextNotification(
+                        "Ubuntu package updates installed and verified.",
+                        NotificationTone.SUCCESS,
+                      ),
                   )
                 }
                 if (cliProviderRegistry != null) {
@@ -579,13 +590,15 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
                 }
               },
               onFailure = { error ->
+                val msg = error.message ?: "Ubuntu package updates could not be installed."
                 _uiState.update {
                   it.copy(
                     prootPackageUpdateState =
                       it.prootPackageUpdateState.copy(
                         isUpdating = false,
-                        errorMessage = error.message ?: "Ubuntu package updates could not be installed.",
-                      )
+                        errorMessage = msg,
+                      ),
+                    activeNotification = nextNotification(msg, NotificationTone.ERROR),
                   )
                 }
               },
@@ -595,12 +608,95 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
       }
     }
 
+    is MainUiEvent.InstallUbuntuBase -> {
+      _uiState.update { it.copy(prootPackageUpdateState = ProotPackageUpdateState()) }
+      viewModelScopeLaunch {
+        val result = sandboxTransport.setupUbuntuBase(forceReinstall = event.forceReinstall)
+        val snapshot = sandboxTransport.refreshProotEnvironment()
+        val notification =
+          result.fold(
+            onSuccess = {
+              nextNotification(
+                "Ubuntu 24.04 installed. You can now install developer packages.",
+                NotificationTone.SUCCESS,
+              )
+            },
+            onFailure = { err ->
+              nextNotification(
+                err.message ?: "Ubuntu installation failed.",
+                NotificationTone.ERROR,
+              )
+            },
+          )
+        _uiState.update {
+          it.copy(
+            prootEnvironment = snapshot,
+            activeNotification = notification,
+          )
+        }
+        if (cliProviderRegistry != null) {
+          refreshCliProvidersInternal()
+        }
+      }
+    }
+
+    is MainUiEvent.InstallDeveloperPackages -> {
+      viewModelScopeLaunch {
+        val result = sandboxTransport.setupDeveloperPackages(forceReinstall = event.forceReinstall)
+        val snapshot = sandboxTransport.refreshProotEnvironment()
+        val notification =
+          result.fold(
+            onSuccess = {
+              nextNotification(
+                "Developer packages installed and verified (Node.js, Python 3, Git).",
+                NotificationTone.SUCCESS,
+              )
+            },
+            onFailure = { err ->
+              nextNotification(
+                err.message ?: "Developer package installation failed.",
+                NotificationTone.ERROR,
+              )
+            },
+          )
+        _uiState.update {
+          it.copy(
+            prootEnvironment = snapshot,
+            activeNotification = notification,
+          )
+        }
+        if (cliProviderRegistry != null) {
+          refreshCliProvidersInternal()
+        }
+      }
+    }
+
     is MainUiEvent.StartProotProvisioning -> {
       _uiState.update { it.copy(prootPackageUpdateState = ProotPackageUpdateState()) }
       viewModelScopeLaunch {
-        sandboxTransport.setupProotEnvironment(forceReinstall = event.forceReinstall)
+        val result = sandboxTransport.setupProotEnvironment(forceReinstall = event.forceReinstall)
         val snapshot = sandboxTransport.refreshProotEnvironment()
-        _uiState.update { it.copy(prootEnvironment = snapshot) }
+        val notification =
+          result.fold(
+            onSuccess = {
+              nextNotification(
+                "Ubuntu 24.04 and developer tools are ready.",
+                NotificationTone.SUCCESS,
+              )
+            },
+            onFailure = { err ->
+              nextNotification(
+                err.message ?: "Ubuntu setup failed.",
+                NotificationTone.ERROR,
+              )
+            },
+          )
+        _uiState.update {
+          it.copy(
+            prootEnvironment = snapshot,
+            activeNotification = notification,
+          )
+        }
         if (cliProviderRegistry != null) {
           refreshCliProvidersInternal()
         }

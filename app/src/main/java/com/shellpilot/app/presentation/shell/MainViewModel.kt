@@ -154,13 +154,6 @@ class MainViewModel(
         workspacesBaseDir = prootProjectsDir,
         legacyMigrationSourceDir = legacyWorkspacesDir,
       )
-    val gitClient =
-      GitHubRepositoryClient(
-        keyVault = keyVault,
-        fileRepository = fileRepository,
-        workspaceDao = workspaceDao,
-      )
-    val gitAuthManager = GitHubAuthManager(keyVault, gitClient)
     val sandboxProviderClient = SandboxProviderClient(keyVault)
     val externalConnectorClient = ExternalConnectorClient(keyVault)
     val connectorRepository = ConnectorRepository(application, keyVault)
@@ -171,6 +164,14 @@ class MainViewModel(
         sandboxProviderClient = sandboxProviderClient,
         context = application,
       )
+    val gitClient =
+      GitHubRepositoryClient(
+        keyVault = keyVault,
+        fileRepository = fileRepository,
+        workspaceDao = workspaceDao,
+        prootProcessRunnerProvider = { sandboxTerminalClient.prootProcessRunnerOrNull() },
+      )
+    val gitAuthManager = GitHubAuthManager(keyVault, gitClient)
     val sandboxTransport: SandboxTransport = sandboxTerminalClient
     val marketStreamSource: MarketStreamSource = MarketStreamEngine()
     val browserControllerService = BrowserControllerService(application)
@@ -500,6 +501,7 @@ class MainViewModel(
           seededProjects.firstOrNull { it.id == prefs.activeProjectId } ?: seededProjects.first()
 
         if (!hasUserSelectedProject) {
+          sandboxTransport.setActiveProject(targetProject.id)
           fileRepository.ensureProjectInitialized(targetProject.id)
           val chats =
             workspaceRepository.loadWorkspaceChats(targetProject.id, targetProject.name)
@@ -714,7 +716,10 @@ class MainViewModel(
 
     orchestrator.latestCheckpoint
       .onEach { checkpoint ->
-        _uiState.update { it.copy(latestCheckpoint = checkpoint) }
+        val activeProjId = _uiState.value.activeProject.id
+        val scopedCheckpoint =
+          checkpoint?.takeIf { it.projectId == activeProjId }
+        _uiState.update { it.copy(latestCheckpoint = scopedCheckpoint) }
       }
       .launchIn(viewModelScope)
 
@@ -956,11 +961,13 @@ class MainViewModel(
 
       is MainUiEvent.SelectTab -> {
         _uiState.update { it.copy(activeTab = event.tab) }
+        val projId = _uiState.value.activeProject.id
         if (event.tab == WorkspaceTab.FILES) {
-          val projId = _uiState.value.activeProject.id
           viewModelScope.launch { fileRepository.refreshFileTree(projId) }
         } else if (event.tab == WorkspaceTab.IDE) {
           viewModelScope.launch { openMostRecentIdeFileIfNeeded() }
+        } else if (event.tab == WorkspaceTab.GIT) {
+          viewModelScope.launch { refreshGitStatusInternal(projId) }
         }
       }
 
@@ -973,6 +980,13 @@ class MainViewModel(
       }
 
       is MainUiEvent.SubmitAgentPrompt -> {
+        val currentProj = _uiState.value.activeProject
+        if (currentProj.name.startsWith("Untitled", ignoreCase = true)) {
+          val derivedName = deriveProjectNameFromPrompt(event.prompt)
+          viewModelScope.launch {
+            workspaceRepository.renameProject(currentProj.id, derivedName)
+          }
+        }
         val pendingSelection = activeSelectionJob
         if (startupReady.isCompleted && (pendingSelection == null || !pendingSelection.isActive)) {
           val state = _uiState.value
@@ -1452,5 +1466,25 @@ class MainViewModel(
     managedAiProxyClient.close()
     (marketStreamSource as? MarketStreamEngine)?.close()
     (sandboxTransport as? SandboxTerminalClient)?.close()
+  }
+}
+
+internal fun deriveProjectNameFromPrompt(prompt: String): String {
+  val firstLine = prompt.trim().lines().firstOrNull { it.isNotBlank() } ?: prompt.trim()
+  val words =
+    firstLine
+      .split(Regex("[^A-Za-z0-9_-]+"))
+      .filter { it.isNotBlank() && it.length > 2 }
+      .filterNot {
+        it.lowercase() in setOf(
+          "please", "could", "would", "build", "create", "make", "want",
+          "help", "with", "this", "that", "from", "into", "need", "like", "using",
+        )
+      }
+      .take(3)
+  return if (words.isNotEmpty()) {
+    words.joinToString("-") { it.lowercase() }
+  } else {
+    "project-${System.currentTimeMillis().toString().takeLast(4)}"
   }
 }

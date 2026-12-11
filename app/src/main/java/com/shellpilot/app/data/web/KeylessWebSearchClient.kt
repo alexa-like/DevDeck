@@ -139,7 +139,7 @@ class KeylessWebSearchClient(
               JSONObject()
                 .put(
                   "objective",
-                  "Find reliable web sources that answer: ${query.take(MAX_QUERY_LENGTH)}",
+                  "Find reliable technical documentation, software development guides, API references, and programming resources that answer: ${query.take(MAX_QUERY_LENGTH)}",
                 )
                 .put("search_queries", JSONArray().put(toKeywordQuery(query))),
             ),
@@ -283,13 +283,20 @@ class KeylessWebSearchClient(
     results: JSONArray?,
     maxResults: Int,
     snippet: (JSONObject) -> String,
-  ): List<WebSearchResult> =
-    buildList {
+  ): List<WebSearchResult> {
+    val excludedDomains = setOf(
+      "genius.com", "spotify.com", "soundcloud.com", "shazam.com", "last.fm",
+      "pandora.com", "azlyrics.com", "musixmatch.com", "discogs.com", "metrolyrics.com",
+      "tiktok.com", "instagram.com"
+    )
+    return buildList {
       for (index in 0 until (results?.length() ?: 0)) {
         val result = results?.optJSONObject(index) ?: continue
         val url = result.optString("url").trim()
         val parsedUrl = url.toHttpUrlOrNull()
         if (parsedUrl == null || parsedUrl.scheme !in ALLOWED_SCHEMES) continue
+        val host = parsedUrl.host.lowercase(Locale.ROOT)
+        if (excludedDomains.any { host == it || host.endsWith(".$it") }) continue
         add(
           WebSearchResult(
             title = result.optString("title").ifBlank { parsedUrl.host }.take(MAX_TITLE_LENGTH),
@@ -300,6 +307,7 @@ class KeylessWebSearchClient(
         if (size >= maxResults) break
       }
     }
+  }
 
   private fun toKeywordQuery(query: String): String {
     val words =

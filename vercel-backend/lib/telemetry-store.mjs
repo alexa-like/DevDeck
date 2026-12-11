@@ -3,6 +3,7 @@ const MODEL_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const ALLOWED_FIELDS = new Set(["providerId", "modelId", "ok", "httpStatus", "latencyMs"]);
 
 const MAX_SAMPLES_PER_MODEL = 60;
+const MAX_HISTORY_EVENTS = 120;
 const MAX_TRACKED_MODELS = 250;
 const BURST_WINDOW_MS = 60_000;
 const MAX_EVENTS_PER_WINDOW = 60;
@@ -14,6 +15,7 @@ export class TelemetryStore {
     this.env = env;
     this.nowMs = nowMs;
     this.buckets = new Map();
+    this.history = [];
     this.rateWindows = new Map();
   }
 
@@ -85,6 +87,7 @@ export class TelemetryStore {
     }
 
     const { event } = validation;
+    const now = this.nowMs();
     const key = `${event.providerId}::${event.modelId}`;
     let entry = this.buckets.get(key);
     if (!entry) {
@@ -120,7 +123,20 @@ export class TelemetryStore {
       }
     }
     entry.lastHttpStatus = event.httpStatus ?? entry.lastHttpStatus;
-    entry.updatedAtMs = this.nowMs();
+    entry.updatedAtMs = now;
+
+    this.history.push({
+      timestampMs: now,
+      timestamp: new Date(now).toISOString(),
+      providerId: event.providerId,
+      modelId: event.modelId,
+      ok: event.ok,
+      httpStatus: event.httpStatus,
+      latencyMs: event.latencyMs,
+    });
+    if (this.history.length > MAX_HISTORY_EVENTS) {
+      this.history.shift();
+    }
 
     await this.persistKvBestEffort();
 
@@ -134,6 +150,31 @@ export class TelemetryStore {
         },
       },
     };
+  }
+
+  buildHistorySeries() {
+    const windowSize = 10;
+    return this.history.map((point, index) => {
+      const slice = this.history.slice(Math.max(0, index - windowSize + 1), index + 1);
+      const okCount = slice.filter((item) => item.ok).length;
+      const rollingUptimePercent = Number(((okCount / slice.length) * 100).toFixed(1));
+      const latencyValues = slice.map((item) => item.latencyMs).filter((ms) => ms > 0);
+      const rollingAvgLatencyMs = latencyValues.length > 0
+        ? Math.round(latencyValues.reduce((sum, ms) => sum + ms, 0) / latencyValues.length)
+        : 0;
+      return {
+        timestampMs: point.timestampMs,
+        timestamp: point.timestamp,
+        providerId: point.providerId,
+        modelId: point.modelId,
+        ok: point.ok,
+        httpStatus: point.httpStatus,
+        latencyMs: point.latencyMs,
+        uptimePercent: point.ok ? 100 : 0,
+        rollingUptimePercent,
+        rollingAvgLatencyMs,
+      };
+    });
   }
 
   async snapshot() {
@@ -162,11 +203,13 @@ export class TelemetryStore {
       });
     }
     models.sort((a, b) => a.trustAdjustment - b.trustAdjustment || b.successCount - a.successCount);
+    const history = this.buildHistorySeries();
     return {
       ok: true,
       generatedAt: new Date(this.nowMs()).toISOString(),
       modelCount: models.length,
       models,
+      history,
     };
   }
 
@@ -178,7 +221,7 @@ export class TelemetryStore {
   }
 
   async hydrateKvIfEmpty() {
-    if (this.buckets.size > 0) return;
+    if (this.buckets.size > 0 || this.history.length > 0) return;
     const kv = this.kvConfig();
     if (!kv || typeof this.fetchImpl !== "function") return;
     try {
@@ -188,8 +231,13 @@ export class TelemetryStore {
       if (!res.ok) return;
       const json = await res.json();
       const rawValue = typeof json?.result === "string" ? JSON.parse(json.result) : json?.result;
-      if (!Array.isArray(rawValue)) return;
-      for (const item of rawValue) {
+      const bucketList = Array.isArray(rawValue)
+        ? rawValue
+        : (rawValue && Array.isArray(rawValue.buckets) ? rawValue.buckets : []);
+      const historyList = rawValue && !Array.isArray(rawValue) && Array.isArray(rawValue.history)
+        ? rawValue.history
+        : [];
+      for (const item of bucketList) {
         if (item && typeof item.providerId === "string" && typeof item.modelId === "string") {
           this.buckets.set(`${item.providerId}::${item.modelId}`, {
             providerId: item.providerId,
@@ -203,6 +251,20 @@ export class TelemetryStore {
           });
         }
       }
+      for (const h of historyList.slice(-MAX_HISTORY_EVENTS)) {
+        if (h && typeof h.providerId === "string" && typeof h.modelId === "string") {
+          const ts = Number(h.timestampMs) || this.nowMs();
+          this.history.push({
+            timestampMs: ts,
+            timestamp: typeof h.timestamp === "string" ? h.timestamp : new Date(ts).toISOString(),
+            providerId: h.providerId,
+            modelId: h.modelId,
+            ok: Boolean(h.ok),
+            httpStatus: Number.isInteger(h.httpStatus) ? h.httpStatus : null,
+            latencyMs: Number(h.latencyMs) || 0,
+          });
+        }
+      }
     } catch {
       // Optional KV persistence degrades gracefully to in-memory cache.
     }
@@ -212,7 +274,10 @@ export class TelemetryStore {
     const kv = this.kvConfig();
     if (!kv || typeof this.fetchImpl !== "function") return;
     try {
-      const serialized = JSON.stringify(Array.from(this.buckets.values()));
+      const serialized = JSON.stringify({
+        buckets: Array.from(this.buckets.values()),
+        history: this.history,
+      });
       await this.fetchImpl(`${kv.url}/set/${encodeURIComponent(KV_TELEMETRY_KEY)}`, {
         method: "POST",
         headers: {

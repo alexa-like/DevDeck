@@ -869,6 +869,12 @@ private fun SettingsSectionContent(
         onStartProotProvisioning = { force ->
           onEvent(MainUiEvent.StartProotProvisioning(force))
         },
+        onInstallUbuntuBase = { force ->
+          onEvent(MainUiEvent.InstallUbuntuBase(force))
+        },
+        onInstallDeveloperPackages = { force ->
+          onEvent(MainUiEvent.InstallDeveloperPackages(force))
+        },
         onCheckProotPackageUpdates = { onEvent(MainUiEvent.CheckProotPackageUpdates) },
         onUpdateProotPackages = { onEvent(MainUiEvent.UpdateProotPackages) },
         onPauseProotSetup = { onEvent(MainUiEvent.PauseProotProvisioning) },

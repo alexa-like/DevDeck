@@ -132,4 +132,21 @@
     <string name="action_session_short">Session</string>
     <string name="action_dismiss">Dismiss</string>
     <string name="cd_jarvis_floating_overlay">JARVIS floating assistant orb</string>
+    <string name="runtime_notif_progress_channel_name">Runtime Downloads</string>
+    <string name="runtime_notif_progress_channel_desc">Live progress for Ubuntu base and developer package downloads</string>
+    <string name="runtime_notif_complete_channel_name">Runtime Setup Alerts</string>
+    <string name="runtime_notif_complete_channel_desc">Notifications when Ubuntu or developer packages finish installing or need attention</string>
+    <string name="runtime_notif_ubuntu_progress_title">Installing Ubuntu 24.04</string>
+    <string name="runtime_notif_packages_progress_title">Installing Developer Packages</string>
+    <string name="runtime_notif_updates_progress_title">Updating Ubuntu Packages</string>
+    <string name="runtime_notif_ubuntu_done_title">Ubuntu 24.04 Ready</string>
+    <string name="runtime_notif_ubuntu_done_body">Base Linux container installed. Open ShellPilot to install developer packages.</string>
+    <string name="runtime_notif_packages_done_title">Developer Packages Ready</string>
+    <string name="runtime_notif_packages_done_body">Node.js, npm, Python 3, Git, and build tools are installed and verified.</string>
+    <string name="runtime_notif_updates_done_title">Ubuntu Updates Installed</string>
+    <string name="runtime_notif_updates_done_body">Ubuntu packages have been updated and verified.</string>
+    <string name="runtime_notif_ubuntu_fail_title">Ubuntu Setup Failed</string>
+    <string name="runtime_notif_packages_fail_title">Package Install Failed</string>
+    <string name="runtime_notif_updates_fail_title">Ubuntu Update Failed</string>
+    <string name="runtime_notif_generic_fail_body">Open Runtime Setup in ShellPilot to view details and retry.</string>
 </resources>

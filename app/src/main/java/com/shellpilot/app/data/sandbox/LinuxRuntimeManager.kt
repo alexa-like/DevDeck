@@ -157,16 +157,18 @@ class LinuxRuntimeManager(
     onLog: (String) -> Unit,
   ): Result<String> {
     val clean = toolName.trim().lowercase()
+    val dpkgFix = "DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 dpkg --configure -a --force-confdef --force-confold"
+    val aptInstallPrefix = "$dpkgFix && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=180 update && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=180 install -y --no-install-recommends"
     val command =
       when (clean) {
-        "git" -> "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git"
-        "python", "python3" -> "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 python3-pip"
-        "node", "nodejs" -> "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nodejs npm"
+        "git" -> "$aptInstallPrefix git"
+        "python", "python3" -> "$aptInstallPrefix python3 python3-pip"
+        "node", "nodejs" -> "$aptInstallPrefix nodejs npm"
         "typescript" -> "npm install -g typescript"
-        "go", "golang" -> "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends golang-go"
-        "java" -> "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends default-jre-headless"
-        "build-essential", "build" -> "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential"
-        else -> "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $clean"
+        "go", "golang" -> "$aptInstallPrefix golang-go"
+        "java" -> "$aptInstallPrefix default-jre-headless"
+        "build-essential", "build" -> "$aptInstallPrefix build-essential"
+        else -> "$aptInstallPrefix $clean"
       }
 
     onLog("[pkg] executing: $command")

@@ -178,6 +178,68 @@ interface GitSyncPort {
     baseBranch: String,
     isDraft: Boolean = false,
   ): Result<GitHubPullRequest>
+
+  suspend fun createRepository(
+    name: String,
+    description: String = "",
+    isPrivate: Boolean = false,
+    autoInit: Boolean = true,
+  ): Result<GitHubRepoSummary> =
+    Result.failure(UnsupportedOperationException("Repository creation is unavailable."))
+
+  suspend fun cloneRepository(
+    projectId: String,
+    repoUrlOrSlug: String,
+    branch: String? = null,
+  ): Result<String> =
+    Result.failure(UnsupportedOperationException("Git clone is unavailable."))
+
+  suspend fun initRepository(projectId: String, defaultBranch: String = "main"): Result<String> =
+    Result.failure(UnsupportedOperationException("Local git init is unavailable."))
+
+  suspend fun configureRemote(
+    projectId: String,
+    remoteUrl: String,
+    remoteName: String = "origin",
+  ): Result<String> =
+    Result.failure(UnsupportedOperationException("Remote configuration is unavailable."))
+
+  suspend fun stageFile(projectId: String, path: String): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Staging is unavailable."))
+
+  suspend fun stageAll(projectId: String): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Staging is unavailable."))
+
+  suspend fun unstageFile(projectId: String, path: String): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Unstaging is unavailable."))
+
+  suspend fun discardFileChanges(projectId: String, path: String): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Discard changes is unavailable."))
+
+  suspend fun loadFileDiff(
+    projectId: String,
+    path: String,
+    staged: Boolean = false,
+  ): Result<String> = Result.success("")
+
+  suspend fun commitChanges(projectId: String, commitMessage: String): Result<String> =
+    Result.failure(UnsupportedOperationException("Local commit is unavailable."))
+
+  suspend fun pullChanges(projectId: String): Result<String> =
+    Result.failure(UnsupportedOperationException("Git pull is unavailable."))
+
+  suspend fun pushChanges(projectId: String, branch: String? = null): Result<String> =
+    Result.failure(UnsupportedOperationException("Git push is unavailable."))
+
+  suspend fun fetchRemote(projectId: String): Result<String> =
+    Result.failure(UnsupportedOperationException("Git fetch is unavailable."))
+
+  suspend fun checkoutBranch(
+    projectId: String,
+    branchName: String,
+    createIfMissing: Boolean = false,
+  ): Result<String> =
+    Result.failure(UnsupportedOperationException("Branch checkout is unavailable."))
 }
 
 data class LlmTurnResponse(
@@ -363,6 +425,8 @@ interface SandboxTransport {
 
   suspend fun sendInterrupt()
   fun clearTerminal()
+  fun setActiveProject(projectId: String) {}
+  fun clearWorkspaceState(projectId: String) {}
   fun currentEndpointUrl(): String? = null
   fun setActiveSandboxProvider(provider: SavedSandboxProviderConfig?) {}
   fun currentSessionStats(): Pair<Int, Long> = 0 to 0L
@@ -371,6 +435,10 @@ interface SandboxTransport {
   fun observeProotSetupProgress(): StateFlow<ProotSetupProgress> =
     MutableStateFlow(ProotSetupProgress())
   fun refreshProotEnvironment(): ProotEnvironmentSnapshot = ProotEnvironmentSnapshot()
+  suspend fun setupUbuntuBase(forceReinstall: Boolean = false): Result<Unit> =
+    setupProotEnvironment(forceReinstall)
+  suspend fun setupDeveloperPackages(forceReinstall: Boolean = false): Result<Unit> =
+    setupProotEnvironment(forceReinstall)
   suspend fun setupProotEnvironment(forceReinstall: Boolean = false): Result<Unit> =
     Result.failure(UnsupportedOperationException("On-device PRoot runtime requires Android Context."))
   suspend fun checkProotPackageUpdates(): Result<ProotPackageUpdateCheck> =

@@ -5,6 +5,7 @@ enum class WorkspaceTab(val label: String) {
   FILES("Files"),
   TERMINAL("Terminal"),
   IDE("IDE"),
+  GIT("Git"),
   BROWSER("Browser"),
   NOTES("Notes"),
 }
@@ -405,6 +406,29 @@ data class GitHubPullRequest(
   val isDraft: Boolean = false,
 )
 
+enum class GitFileChangeStatus(val badge: String) {
+  MODIFIED("M"),
+  ADDED("A"),
+  DELETED("D"),
+  RENAMED("R"),
+  UNTRACKED("?"),
+}
+
+data class GitFileChange(
+  val path: String,
+  val status: GitFileChangeStatus,
+  val staged: Boolean = false,
+  val unstaged: Boolean = true,
+)
+
+data class GitCommitSummary(
+  val hash: String,
+  val shortHash: String,
+  val author: String,
+  val relativeDate: String,
+  val message: String,
+)
+
 data class GitWorkspaceSyncState(
   val boundRepoFullName: String? = null,
   val branch: String = "main",
@@ -416,6 +440,19 @@ data class GitWorkspaceSyncState(
   val pullRequests: List<GitHubPullRequest> = emptyList(),
   val isLoadingBranches: Boolean = false,
   val isLoadingPulls: Boolean = false,
+  val isGitRepoInitialized: Boolean = false,
+  val isLocalGitAvailable: Boolean = false,
+  val remoteName: String? = null,
+  val remoteUrl: String? = null,
+  val aheadCount: Int = 0,
+  val behindCount: Int = 0,
+  val changes: List<GitFileChange> = emptyList(),
+  val localBranches: List<String> = emptyList(),
+  val commits: List<GitCommitSummary> = emptyList(),
+  val selectedDiffPath: String? = null,
+  val selectedDiffText: String? = null,
+  val isLoadingDiff: Boolean = false,
+  val lastOperationError: String? = null,
 )
 
 /**

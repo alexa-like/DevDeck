@@ -138,6 +138,10 @@ data class MainUiState(
   val isLoadingRepos: Boolean = false,
   val gitSyncState: GitWorkspaceSyncState = GitWorkspaceSyncState(),
   val isGitRepoSheetOpen: Boolean = false,
+  val isGitHubWorkspaceHubOpen: Boolean = false,
+  val gitHubWorkspaceHubInitialTab: Int = 0,
+  val isCreatingGitHubRepo: Boolean = false,
+  val isCloningRepo: Boolean = false,
   val isBranchPrSheetOpen: Boolean = false,
   val isDraftingPrWithAi: Boolean = false,
   val lastAiPrDraft: Pair<String, String>? = null,
@@ -256,7 +260,12 @@ sealed interface MainUiEvent {
   data class SetProjectSwitcherOpen(val open: Boolean) : MainUiEvent
   data class SelectProject(val project: ProjectContext) : MainUiEvent
   data class SelectChat(val chatId: String) : MainUiEvent
-  data class CreateProject(val name: String, val branch: String, val sandboxImage: String) : MainUiEvent
+  data class CreateProject(
+    val name: String = "",
+    val branch: String = "main",
+    val sandboxImage: String = "node:22-alpine",
+  ) : MainUiEvent
+  data object CreateUntitledWorkspace : MainUiEvent
   data class RenameProject(val projectId: String, val newName: String) : MainUiEvent
   data class DeleteProject(val projectId: String) : MainUiEvent
   data object ClearConversation : MainUiEvent
@@ -398,6 +407,20 @@ sealed interface MainUiEvent {
   data object SignOutGitHub : MainUiEvent
   data object RefreshGitHubRepos : MainUiEvent
   data class SetGitRepoSheetOpen(val open: Boolean) : MainUiEvent
+  data class SetGitHubWorkspaceHubOpen(val open: Boolean, val initialTab: Int = 0) : MainUiEvent
+  data class CreateGitHubRepository(
+    val name: String,
+    val description: String = "",
+    val isPrivate: Boolean = false,
+    val autoInit: Boolean = true,
+    val cloneIntoWorkspace: Boolean = true,
+    val createNewWorkspace: Boolean = false,
+  ) : MainUiEvent
+  data class CloneGitHubRepository(
+    val repoUrlOrSlug: String,
+    val branch: String? = null,
+    val createNewWorkspace: Boolean = false,
+  ) : MainUiEvent
   data class PullGitHubRepo(val repoFullName: String, val branch: String) : MainUiEvent
   data object RefreshGitStatus : MainUiEvent
   data class RequestGitPushApproval(val commitMessage: String) : MainUiEvent
@@ -413,6 +436,28 @@ sealed interface MainUiEvent {
     val isDraft: Boolean = false,
   ) : MainUiEvent
   data class DraftPrWithAi(val headBranch: String, val baseBranch: String) : MainUiEvent
+  data class GitInitRepository(val defaultBranch: String = "main") : MainUiEvent
+  data class GitConfigureRemote(
+    val remoteUrl: String,
+    val remoteName: String = "origin",
+  ) : MainUiEvent
+  data class GitSelectDiffFile(val path: String, val staged: Boolean = false) : MainUiEvent
+  data object GitClearDiffSelection : MainUiEvent
+  data class GitStageFile(val path: String) : MainUiEvent
+  data object GitStageAll : MainUiEvent
+  data class GitUnstageFile(val path: String) : MainUiEvent
+  data class GitDiscardFile(val path: String) : MainUiEvent
+  data class GitCommitChanges(
+    val message: String,
+    val pushAfterCommit: Boolean = false,
+  ) : MainUiEvent
+  data object GitPullChanges : MainUiEvent
+  data class GitPushChanges(val branch: String? = null) : MainUiEvent
+  data object GitFetchRemote : MainUiEvent
+  data class GitCheckoutBranch(
+    val branchName: String,
+    val createIfMissing: Boolean = false,
+  ) : MainUiEvent
   data class OpenSettings(val section: SettingsSection? = null) : MainUiEvent
   data object CloseSettings : MainUiEvent
   data class SelectSettingsSection(val section: SettingsSection?) : MainUiEvent
@@ -451,6 +496,8 @@ sealed interface MainUiEvent {
   data object RefreshProotEnvironment : MainUiEvent
   data object CheckProotPackageUpdates : MainUiEvent
   data object UpdateProotPackages : MainUiEvent
+  data class InstallUbuntuBase(val forceReinstall: Boolean = false) : MainUiEvent
+  data class InstallDeveloperPackages(val forceReinstall: Boolean = false) : MainUiEvent
   data class StartProotProvisioning(val forceReinstall: Boolean = false) : MainUiEvent
   data object PauseProotProvisioning : MainUiEvent
   data object ResumeProotProvisioning : MainUiEvent

@@ -4,6 +4,7 @@ import com.shellpilot.app.domain.model.CommandExecutionResult
 import com.shellpilot.app.domain.model.ProotPackageUpdateCheck
 import com.shellpilot.app.domain.model.ProotProvisionStage
 import com.shellpilot.app.domain.model.ProotSetupProgress
+import com.shellpilot.app.domain.model.ProotSetupTarget
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -62,6 +63,214 @@ class UbuntuProvisioner(
     }
   }
 
+  suspend fun installUbuntuBase(
+    rootfsDir: File,
+    cacheDir: File,
+    hasProotBinaries: Boolean,
+    forceReinstall: Boolean = false,
+    resolveRootfsUrls: ((OkHttpClient, (String) -> Unit) -> List<String>)? = null,
+    runInProot: suspend (
+      command: String,
+      workingDir: String,
+      timeoutMs: Long,
+      onLine: (isStderr: Boolean, line: String) -> Unit,
+    ) -> CommandExecutionResult,
+  ): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      if (!setupMutex.tryLock()) {
+        return@withContext Result.failure(
+          IllegalStateException("Ubuntu setup is already running.")
+        )
+      }
+      pauseRequested.value = false
+      try {
+        _progress.value =
+          ProotSetupProgress(
+            stage = ProotProvisionStage.CHECKING_BINARIES,
+            activeTarget = ProotSetupTarget.UBUNTU,
+            progressFraction = 0.04f,
+            statusMessage = "Checking runtime environment...",
+            isRunning = true,
+          )
+
+        if (!hasProotBinaries) {
+          val msg =
+            "Missing ARM64 native binaries: libproot.so and/or libproot-loader.so not found in nativeLibraryDir. Place compiled ARM64 binaries under app/src/main/jniLibs/arm64-v8a/."
+          failProgress(msg)
+          return@withContext Result.failure(IllegalStateException(msg))
+        }
+
+        if (forceReinstall || !hasUsableRootfs(rootfsDir)) {
+          downloadAndExtractRootfs(
+            rootfsDir = rootfsDir,
+            cacheDir = cacheDir,
+            resolveRootfsUrls = resolveRootfsUrls,
+            downloadRangeStart = 0.08f,
+            downloadRangeEnd = 0.58f,
+            extractRangeStart = 0.60f,
+            extractRangeEnd = 0.92f,
+            target = ProotSetupTarget.UBUNTU,
+          )
+        } else {
+          updateProgress(
+            stage = ProotProvisionStage.EXTRACTING_ROOTFS,
+            fraction = 0.90f,
+            status = "Verifying Ubuntu base system...",
+            target = ProotSetupTarget.UBUNTU,
+          )
+        }
+
+        ensureRootfsBaselineConfig(rootfsDir)
+        awaitPauseBoundary()
+
+        updateProgress(
+          stage = ProotProvisionStage.VERIFYING_PACKAGES,
+          fraction = 0.95f,
+          status = "Verifying Ubuntu shell...",
+          target = ProotSetupTarget.UBUNTU,
+        )
+        val shellCheck = runInProot("uname -m", "/root", 30_000L) { _, _ -> }
+        if (shellCheck.exitCode != 0) {
+          val detail = shellCheck.stderr.ifBlank { "exit code ${shellCheck.exitCode}" }
+          val message = "Ubuntu verification failed: $detail"
+          failProgress(message)
+          return@withContext Result.failure(IllegalStateException(message))
+        }
+
+        updateProgress(
+          stage = ProotProvisionStage.READY,
+          fraction = 1.0f,
+          status = "Install complete",
+          isRunning = false,
+          target = ProotSetupTarget.UBUNTU,
+        )
+        Result.success(Unit)
+      } catch (cancelled: CancellationException) {
+        _progress.update {
+          it.copy(
+            stage = ProotProvisionStage.IDLE,
+            activeTarget = ProotSetupTarget.UBUNTU,
+            statusMessage = "Ubuntu setup stopped safely.",
+            errorMessage = null,
+            isRunning = false,
+            isPaused = false,
+            pauseRequested = false,
+          )
+        }
+        throw cancelled
+      } catch (t: Throwable) {
+        val msg = t.message ?: t.javaClass.simpleName
+        failProgress(msg)
+        Result.failure(t)
+      } finally {
+        pauseRequested.value = false
+        setupMutex.unlock()
+      }
+    }
+
+  suspend fun installDeveloperPackages(
+    rootfsDir: File,
+    hasProotBinaries: Boolean,
+    forceReinstall: Boolean = false,
+    runInProot: suspend (
+      command: String,
+      workingDir: String,
+      timeoutMs: Long,
+      onLine: (isStderr: Boolean, line: String) -> Unit,
+    ) -> CommandExecutionResult,
+  ): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      if (!setupMutex.tryLock()) {
+        return@withContext Result.failure(
+          IllegalStateException("Another Ubuntu package operation is already running.")
+        )
+      }
+      pauseRequested.value = false
+      try {
+        _progress.value =
+          ProotSetupProgress(
+            stage = ProotProvisionStage.CHECKING_BINARIES,
+            activeTarget = ProotSetupTarget.PACKAGES,
+            progressFraction = 0.04f,
+            statusMessage = "Checking Ubuntu environment...",
+            isRunning = true,
+          )
+
+        if (!hasProotBinaries) {
+          val msg = "Missing PRoot binaries; developer packages cannot be installed."
+          failProgress(msg)
+          return@withContext Result.failure(IllegalStateException(msg))
+        }
+        if (!hasUsableRootfs(rootfsDir)) {
+          val msg = "Install Ubuntu 24.04 first before downloading developer packages."
+          failProgress(msg)
+          return@withContext Result.failure(IllegalStateException(msg))
+        }
+
+        ensureRootfsBaselineConfig(rootfsDir)
+        awaitPauseBoundary()
+
+        var alreadyVerified = false
+        if (!forceReinstall && hasAptToolsReady(rootfsDir)) {
+          updateProgress(
+            stage = ProotProvisionStage.VERIFYING_PACKAGES,
+            fraction = 0.85f,
+            status = "Checking Node.js version...",
+            target = ProotSetupTarget.PACKAGES,
+          )
+          val quickCheck = runInProot(TOOL_VERSION_CHECK_COMMAND, "/root", 45_000L) { _, _ -> }
+          if (quickCheck.exitCode == 0) {
+            alreadyVerified = true
+          }
+        }
+
+        if (!alreadyVerified) {
+          installAptDeveloperTools(
+            activeTarget = ProotSetupTarget.PACKAGES,
+            progressStart = 0.08f,
+            progressEnd = 0.90f,
+            runInProot = runInProot,
+          ).getOrElse { err ->
+            return@withContext Result.failure(err)
+          }
+
+          awaitPauseBoundary()
+          verifyDeveloperToolVersions(runInProot).getOrElse { err ->
+            return@withContext Result.failure(err)
+          }
+        }
+
+        updateProgress(
+          stage = ProotProvisionStage.READY,
+          fraction = 1.0f,
+          status = "Install complete",
+          isRunning = false,
+          target = ProotSetupTarget.PACKAGES,
+        )
+        Result.success(Unit)
+      } catch (cancelled: CancellationException) {
+        _progress.update {
+          it.copy(
+            stage = ProotProvisionStage.IDLE,
+            activeTarget = ProotSetupTarget.PACKAGES,
+            statusMessage = "Package installation stopped safely. Downloaded archives remain cached.",
+            errorMessage = null,
+            isRunning = false,
+            isPaused = false,
+            pauseRequested = false,
+          )
+        }
+        throw cancelled
+      } catch (t: Throwable) {
+        val msg = t.message ?: t.javaClass.simpleName
+        failProgress(msg)
+        Result.failure(t)
+      } finally {
+        pauseRequested.value = false
+        setupMutex.unlock()
+      }
+    }
+
   suspend fun provisionEnvironment(
     rootfsDir: File,
     cacheDir: File,
@@ -86,8 +295,9 @@ class UbuntuProvisioner(
         _progress.value =
           ProotSetupProgress(
             stage = ProotProvisionStage.CHECKING_BINARIES,
+            activeTarget = ProotSetupTarget.UBUNTU,
             progressFraction = 0.04f,
-            statusMessage = "Checking native PRoot binaries & environment...",
+            statusMessage = "Checking runtime environment...",
             logLines = listOf("[init] inspecting nativeLibraryDir & cacheDir..."),
             isRunning = true,
           )
@@ -100,7 +310,16 @@ class UbuntuProvisioner(
         }
 
         if (forceReinstall || !hasUsableRootfs(rootfsDir)) {
-          downloadAndExtractRootfs(rootfsDir, cacheDir, resolveRootfsUrls)
+          downloadAndExtractRootfs(
+            rootfsDir = rootfsDir,
+            cacheDir = cacheDir,
+            resolveRootfsUrls = resolveRootfsUrls,
+            downloadRangeStart = 0.08f,
+            downloadRangeEnd = 0.28f,
+            extractRangeStart = 0.30f,
+            extractRangeEnd = 0.44f,
+            target = ProotSetupTarget.UBUNTU,
+          )
         } else {
           appendLog("[rootfs] Ubuntu 24.04 ARM64 rootfs already extracted at ${rootfsDir.absolutePath}")
         }
@@ -111,162 +330,22 @@ class UbuntuProvisioner(
         if (!forceReinstall && hasAptToolsReady(rootfsDir)) {
           appendLog("[apt] Developer tools already installed; skipping apt-get.")
         } else {
-          updateProgress(
-            stage = ProotProvisionStage.UPDATING_PACKAGE_LISTS,
-            fraction = 0.45f,
-            status = "Preparing Ubuntu's package list. This uses network data not included in the package estimate.",
-          )
-          appendLog("[apt] refreshing package lists with a 3-minute package-manager lock wait")
-          val updateResult =
-            runInProot(APT_UPDATE_COMMAND, "/root", 900_000L) { isErr, line ->
-              appendLog(if (isErr) "[apt:err] $line" else "[apt] $line")
-            }
-          if (updateResult.exitCode != 0) {
-            return@withContext failApt("Package list update", updateResult)
-          }
-          awaitPauseBoundary()
-
-          updateProgress(
-            stage = ProotProvisionStage.PLANNING_PACKAGE_DOWNLOAD,
-            fraction = 0.50f,
-            status = "Calculating the package downloads before using mobile data...",
-          )
-          val planResult =
-            runInProot(APT_PRINT_URIS_COMMAND, "/root", 120_000L) { isErr, line ->
-              appendLog(if (isErr) "[apt:err] $line" else "[apt:plan] $line")
-            }
-          if (planResult.exitCode != 0) {
-            return@withContext failApt("Package download estimate", planResult)
-          }
-          val planText = planResult.stdout + "\n" + planResult.stderr
-          val plan = parseAptDownloadPlan(planText)
-          _progress.update {
-            it.copy(
-              packageDownloadBytes = plan?.first,
-              packageArchiveCount = plan?.second,
-              statusMessage =
-                plan?.let { (bytes, count) ->
-                  "8 requested tools; apt needs ${formatMegabytes(bytes)} MB across $count package archives. Package-list data is additional."
-                } ?: "8 requested tools; apt could not estimate the archive size. Package-list data is additional.",
-            )
-          }
-          appendLog(
-            plan?.let { "[apt:plan] ${it.second} archives, ${it.first} bytes" }
-              ?: "[apt:plan] archive size unavailable from apt output"
-          )
-          awaitPauseBoundary()
-
-          updateProgress(
-            stage = ProotProvisionStage.DOWNLOADING_PACKAGES,
-            fraction = 0.55f,
-            status =
-              plan?.let { "Downloading package archives: 0 / ${formatMegabytes(it.first)} MB..." }
-                ?: "Downloading the required package archives...",
-          )
-          var downloadedBytes = 0L
-          val downloadResult =
-            runInProot(APT_DOWNLOAD_COMMAND, "/root", 900_000L) { isErr, line ->
-              appendLog(if (isErr) "[apt:err] $line" else "[apt:download] $line")
-              val clean = line.trim()
-              if (clean.startsWith("Get:")) {
-                downloadedBytes += parseAptGetSizeBytes(clean) ?: 0L
-                val totalBytes = plan?.first
-                val stepFraction =
-                  if (totalBytes != null && totalBytes > 0) {
-                    (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
-                  } else {
-                    0f
-                  }
-                _progress.update {
-                  it.copy(
-                    progressFraction = 0.55f + stepFraction * 0.22f,
-                    packageDownloadedBytes = downloadedBytes,
-                    statusMessage =
-                      if (totalBytes != null) {
-                        "Downloading package archives: ${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)} MB..."
-                      } else {
-                        "Downloading package archives (${clean.substringAfter("Get:").take(50)})..."
-                      },
-                  )
-                }
-              }
-            }
-          if (downloadResult.exitCode != 0) {
-            return@withContext failApt("Package download", downloadResult)
-          }
-          _progress.update {
-            it.copy(
-              packageDownloadedBytes = downloadedBytes,
-              progressFraction = 0.77f,
-              statusMessage =
-                "Package archives are ready in apt's cache; about ${formatMegabytes(downloadedBytes)} MB fetched this run.",
-            )
-          }
-          awaitPauseBoundary()
-
-          updateProgress(
-            stage = ProotProvisionStage.CONFIGURING_PACKAGES,
-            fraction = 0.80f,
-            status = "Setting up packages. Existing package-manager activity will be waited on safely.",
-          )
-          val configureResult =
-            runInProot(APT_CONFIGURE_COMMAND, "/root", 900_000L) { isErr, line ->
-              appendLog(if (isErr) "[apt:err] $line" else "[apt] $line")
-              when {
-                line.trim().startsWith("Unpacking") ->
-                  updateProgress(
-                    ProotProvisionStage.CONFIGURING_PACKAGES,
-                    0.84f,
-                    "Unpacking ${line.trim().removePrefix("Unpacking").trim().take(48)}...",
-                  )
-                line.trim().startsWith("Setting up") ->
-                  updateProgress(
-                    ProotProvisionStage.CONFIGURING_PACKAGES,
-                    0.89f,
-                    "Setting up ${line.trim().removePrefix("Setting up").trim().take(48)}...",
-                  )
-                line.trim().startsWith("Processing triggers") ->
-                  updateProgress(
-                    ProotProvisionStage.CONFIGURING_PACKAGES,
-                    0.92f,
-                    "Finishing package setup...",
-                  )
-              }
-            }
-          if (configureResult.exitCode != 0) {
-            return@withContext failApt("Package setup", configureResult)
-          }
-          awaitPauseBoundary()
-
-          updateProgress(
-            stage = ProotProvisionStage.VERIFYING_PACKAGES,
-            fraction = 0.95f,
-            status = "Verifying that every requested package is installed...",
-          )
-          val verifyResult =
-            runInProot(APT_VERIFY_COMMAND, "/root", 120_000L) { isErr, line ->
-              appendLog(if (isErr) "[verify:err] $line" else "[verify] $line")
-            }
-          val installedPackages = parseVerifiedPackages(verifyResult.stdout + "\n" + verifyResult.stderr)
-          val missingPackages = REQUIRED_APT_PACKAGES - installedPackages
-          if (verifyResult.exitCode != 0 || missingPackages.isNotEmpty()) {
-            val detail =
-              if (missingPackages.isNotEmpty()) {
-                "Package verification could not confirm: ${missingPackages.joinToString()}."
-              } else {
-                verifyResult.stderr.ifBlank { "Verification exited with code ${verifyResult.exitCode}." }
-              }
-            val message = "Ubuntu package verification failed: $detail"
-            failProgress(message)
-            return@withContext Result.failure(IllegalStateException(message))
+          installAptDeveloperTools(
+            activeTarget = ProotSetupTarget.PACKAGES,
+            progressStart = 0.45f,
+            progressEnd = 0.96f,
+            runInProot = runInProot,
+          ).getOrElse { err ->
+            return@withContext Result.failure(err)
           }
         }
 
         updateProgress(
           stage = ProotProvisionStage.READY,
           fraction = 1.0f,
-          status = "Ubuntu 24.04 ARM64 and developer tools ready in /root/projects.",
+          status = "Install complete",
           isRunning = false,
+          target = ProotSetupTarget.PACKAGES,
         )
         appendLog("[done] environment ready! Run diagnostic check to verify.")
         Result.success(Unit)
@@ -291,6 +370,241 @@ class UbuntuProvisioner(
         setupMutex.unlock()
       }
     }
+
+  private suspend fun installAptDeveloperTools(
+    activeTarget: ProotSetupTarget,
+    progressStart: Float,
+    progressEnd: Float,
+    runInProot: suspend (
+      command: String,
+      workingDir: String,
+      timeoutMs: Long,
+      onLine: (isStderr: Boolean, line: String) -> Unit,
+    ) -> CommandExecutionResult,
+  ): Result<Unit> {
+    val span = (progressEnd - progressStart).coerceAtLeast(0.1f)
+    fun mapFraction(local: Float): Float =
+      (progressStart + span * local.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+
+    updateProgress(
+      stage = ProotProvisionStage.UPDATING_PACKAGE_LISTS,
+      fraction = mapFraction(0.0f),
+      status = "Preparing package list...",
+      target = activeTarget,
+    )
+    appendLog("[apt] refreshing package lists with a 3-minute package-manager lock wait")
+    val updateResult =
+      runInProot(APT_UPDATE_COMMAND, "/root", 900_000L) { isErr, line ->
+        appendLog(if (isErr) "[apt:err] $line" else "[apt] $line")
+      }
+    if (updateResult.exitCode != 0) {
+      return failApt("Package list update", updateResult)
+    }
+    awaitPauseBoundary()
+
+    updateProgress(
+      stage = ProotProvisionStage.PLANNING_PACKAGE_DOWNLOAD,
+      fraction = mapFraction(0.10f),
+      status = "Checking required developer packages...",
+      target = activeTarget,
+    )
+    val planResult =
+      runInProot(APT_PRINT_URIS_COMMAND, "/root", 120_000L) { isErr, line ->
+        appendLog(if (isErr) "[apt:err] $line" else "[apt:plan] $line")
+      }
+    if (planResult.exitCode != 0) {
+      return failApt("Package download estimate", planResult)
+    }
+    val planText = planResult.stdout + "\n" + planResult.stderr
+    val plan = parseAptDownloadPlan(planText)
+    _progress.update {
+      it.copy(
+        activeTarget = activeTarget,
+        packageDownloadBytes = plan?.first,
+        packageArchiveCount = plan?.second,
+        statusMessage =
+          plan?.let { (bytes, count) ->
+            "Ready to download developer tools (${formatMegabytes(bytes)} MB across $count archives)..."
+          } ?: "Preparing developer package downloads...",
+      )
+    }
+    appendLog(
+      plan?.let { "[apt:plan] ${it.second} archives, ${it.first} bytes" }
+        ?: "[apt:plan] archive size unavailable from apt output"
+    )
+    awaitPauseBoundary()
+
+    updateProgress(
+      stage = ProotProvisionStage.DOWNLOADING_PACKAGES,
+      fraction = mapFraction(0.20f),
+      status =
+        plan?.let { "Downloading developer packages (0 / ${formatMegabytes(it.first)} MB)..." }
+          ?: "Downloading developer packages...",
+      target = activeTarget,
+    )
+    var downloadedBytes = 0L
+    val downloadResult =
+      runInProot(APT_DOWNLOAD_COMMAND, "/root", 900_000L) { isErr, line ->
+        appendLog(if (isErr) "[apt:err] $line" else "[apt:download] $line")
+        val clean = line.trim()
+        if (clean.startsWith("Get:")) {
+          downloadedBytes += parseAptGetSizeBytes(clean) ?: 0L
+          val totalBytes = plan?.first
+          val stepFraction =
+            if (totalBytes != null && totalBytes > 0) {
+              (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
+            } else {
+              0f
+            }
+          val pkgLabel = friendlyPackageFromAptGetLine(clean)
+          _progress.update {
+            it.copy(
+              activeTarget = activeTarget,
+              progressFraction = mapFraction(0.20f + stepFraction * 0.40f),
+              packageDownloadedBytes = downloadedBytes,
+              statusMessage =
+                if (totalBytes != null) {
+                  "Downloading $pkgLabel (${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)} MB)..."
+                } else {
+                  "Downloading $pkgLabel..."
+                },
+            )
+          }
+        }
+      }
+    if (downloadResult.exitCode != 0) {
+      return failApt("Package download", downloadResult)
+    }
+    _progress.update {
+      it.copy(
+        activeTarget = activeTarget,
+        packageDownloadedBytes = downloadedBytes,
+        progressFraction = mapFraction(0.62f),
+        statusMessage = "Downloads complete. Preparing installation...",
+      )
+    }
+    awaitPauseBoundary()
+
+    updateProgress(
+      stage = ProotProvisionStage.CONFIGURING_PACKAGES,
+      fraction = mapFraction(0.66f),
+      status = "Installing developer packages...",
+      target = activeTarget,
+    )
+    val configureResult =
+      runInProot(APT_CONFIGURE_COMMAND, "/root", 900_000L) { isErr, line ->
+        appendLog(if (isErr) "[apt:err] $line" else "[apt] $line")
+        val clean = line.trim()
+        when {
+          clean.startsWith("Unpacking") -> {
+            val friendly = friendlyPackageName(clean.removePrefix("Unpacking").trim())
+            updateProgress(
+              ProotProvisionStage.CONFIGURING_PACKAGES,
+              mapFraction(0.75f),
+              "Installing $friendly...",
+              target = activeTarget,
+            )
+          }
+          clean.startsWith("Setting up") -> {
+            val friendly = friendlyPackageName(clean.removePrefix("Setting up").trim())
+            updateProgress(
+              ProotProvisionStage.CONFIGURING_PACKAGES,
+              mapFraction(0.86f),
+              "Setting up $friendly...",
+              target = activeTarget,
+            )
+          }
+          clean.startsWith("Processing triggers") ->
+            updateProgress(
+              ProotProvisionStage.CONFIGURING_PACKAGES,
+              mapFraction(0.92f),
+              "Finishing package setup...",
+              target = activeTarget,
+            )
+        }
+      }
+    if (configureResult.exitCode != 0) {
+      return failApt("Package setup", configureResult)
+    }
+    awaitPauseBoundary()
+
+    updateProgress(
+      stage = ProotProvisionStage.VERIFYING_PACKAGES,
+      fraction = mapFraction(0.96f),
+      status = "Verifying installed packages...",
+      target = activeTarget,
+    )
+    val verifyResult =
+      runInProot(APT_VERIFY_COMMAND, "/root", 120_000L) { isErr, line ->
+        appendLog(if (isErr) "[verify:err] $line" else "[verify] $line")
+      }
+    val installedPackages = parseVerifiedPackages(verifyResult.stdout + "\n" + verifyResult.stderr)
+    val missingPackages = REQUIRED_APT_PACKAGES - installedPackages
+    if (verifyResult.exitCode != 0 || missingPackages.isNotEmpty()) {
+      val detail =
+        if (missingPackages.isNotEmpty()) {
+          "Package verification could not confirm: ${missingPackages.joinToString()}."
+        } else {
+          verifyResult.stderr.ifBlank { "Verification exited with code ${verifyResult.exitCode}." }
+        }
+      val message = "Ubuntu package verification failed: $detail"
+      failProgress(message)
+      return Result.failure(IllegalStateException(message))
+    }
+    return Result.success(Unit)
+  }
+
+  private suspend fun verifyDeveloperToolVersions(
+    runInProot: suspend (
+      command: String,
+      workingDir: String,
+      timeoutMs: Long,
+      onLine: (isStderr: Boolean, line: String) -> Unit,
+    ) -> CommandExecutionResult,
+  ): Result<Unit> {
+    updateProgress(
+      stage = ProotProvisionStage.VERIFYING_PACKAGES,
+      fraction = 0.94f,
+      status = "Checking Node.js version...",
+      target = ProotSetupTarget.PACKAGES,
+    )
+    val versionResult =
+      runInProot(TOOL_VERSION_CHECK_COMMAND, "/root", 45_000L) { _, line ->
+        val clean = line.trim()
+        when {
+          clean.startsWith("v") ->
+            updateProgress(
+              ProotProvisionStage.VERIFYING_PACKAGES,
+              0.95f,
+              "Checking Node.js version ($clean)...",
+              target = ProotSetupTarget.PACKAGES,
+            )
+          clean.startsWith("Python", ignoreCase = true) ->
+            updateProgress(
+              ProotProvisionStage.VERIFYING_PACKAGES,
+              0.97f,
+              "Checking Python 3 version ($clean)...",
+              target = ProotSetupTarget.PACKAGES,
+            )
+          clean.startsWith("git version", ignoreCase = true) ->
+            updateProgress(
+              ProotProvisionStage.VERIFYING_PACKAGES,
+              0.99f,
+              "Checking Git version ($clean)...",
+              target = ProotSetupTarget.PACKAGES,
+            )
+        }
+      }
+    if (versionResult.exitCode != 0) {
+      val detail =
+        versionResult.stderr.ifBlank { versionResult.stdout }
+          .ifBlank { "exit code ${versionResult.exitCode}" }
+      val message = "Developer tool version check failed: $detail"
+      failProgress(message)
+      return Result.failure(IllegalStateException(message))
+    }
+    return Result.success(Unit)
+  }
 
   suspend fun checkPackageUpdates(
     rootfsDir: File,
@@ -322,8 +636,9 @@ class UbuntuProvisioner(
         _progress.value =
           ProotSetupProgress(
             stage = ProotProvisionStage.CHECKING_PACKAGE_UPDATES,
+            activeTarget = ProotSetupTarget.UPDATES,
             progressFraction = 0.05f,
-            statusMessage = "Refreshing Ubuntu's package list to check for updates...",
+            statusMessage = "Checking for Ubuntu package updates...",
             logLines = listOf("[updates] checking installed Ubuntu packages"),
             isRunning = true,
           )
@@ -340,6 +655,7 @@ class UbuntuProvisioner(
           stage = ProotProvisionStage.CHECKING_PACKAGE_UPDATES,
           fraction = 0.65f,
           status = "Checking which installed packages have newer versions...",
+          target = ProotSetupTarget.UPDATES,
         )
         val listResult =
           runInProot(APT_LIST_UPGRADABLE_COMMAND, "/root", 120_000L) { isErr, line ->
@@ -357,7 +673,8 @@ class UbuntuProvisioner(
             updateProgress(
               stage = ProotProvisionStage.CHECKING_PACKAGE_UPDATES,
               fraction = 0.82f,
-              status = "Estimating package downloads before you choose to update...",
+              status = "Calculating update download size...",
+              target = ProotSetupTarget.UPDATES,
             )
             val planResult =
               runInProot(APT_PRINT_UPGRADES_COMMAND, "/root", 120_000L) { isErr, line ->
@@ -383,6 +700,7 @@ class UbuntuProvisioner(
           fraction = 1f,
           status = summary,
           isRunning = false,
+          target = ProotSetupTarget.UPDATES,
         )
         appendLog("[updates] $summary")
         Result.success(result)
@@ -438,8 +756,9 @@ class UbuntuProvisioner(
         _progress.value =
           ProotSetupProgress(
             stage = ProotProvisionStage.UPDATING_PACKAGES,
+            activeTarget = ProotSetupTarget.UPDATES,
             progressFraction = 0.05f,
-            statusMessage = "Downloading Ubuntu package updates. Package lists are not refreshed again.",
+            statusMessage = "Downloading Ubuntu package updates...",
             logLines = listOf("[updates] downloading available package upgrades"),
             isRunning = true,
           )
@@ -449,12 +768,14 @@ class UbuntuProvisioner(
             val clean = line.trim()
             if (clean.startsWith("Get:")) {
               val bytes = parseAptGetSizeBytes(clean) ?: 0L
+              val pkgLabel = friendlyPackageFromAptGetLine(clean)
               _progress.update {
                 it.copy(
+                  activeTarget = ProotSetupTarget.UPDATES,
                   packageDownloadedBytes = it.packageDownloadedBytes + bytes,
                   progressFraction = (it.progressFraction + 0.01f).coerceAtMost(0.7f),
                   statusMessage =
-                    "Downloading Ubuntu package updates (${formatMegabytes(it.packageDownloadedBytes + bytes)} MB fetched)...",
+                    "Downloading $pkgLabel update (${formatMegabytes(it.packageDownloadedBytes + bytes)} MB)...",
                 )
               }
             }
@@ -467,7 +788,8 @@ class UbuntuProvisioner(
         updateProgress(
           stage = ProotProvisionStage.UPDATING_PACKAGES,
           fraction = 0.72f,
-          status = "Installing downloaded updates without removing packages...",
+          status = "Installing package updates...",
+          target = ProotSetupTarget.UPDATES,
         )
         val installResult =
           runInProot(APT_INSTALL_UPGRADES_COMMAND, "/root", 900_000L) { isErr, line ->
@@ -478,13 +800,15 @@ class UbuntuProvisioner(
                 updateProgress(
                   ProotProvisionStage.UPDATING_PACKAGES,
                   0.82f,
-                  "Installing ${clean.removePrefix("Unpacking").trim().take(48)}...",
+                  "Installing ${friendlyPackageName(clean.removePrefix("Unpacking").trim())}...",
+                  target = ProotSetupTarget.UPDATES,
                 )
               clean.startsWith("Setting up") ->
                 updateProgress(
                   ProotProvisionStage.UPDATING_PACKAGES,
                   0.9f,
-                  "Setting up ${clean.removePrefix("Setting up").trim().take(48)}...",
+                  "Setting up ${friendlyPackageName(clean.removePrefix("Setting up").trim())}...",
+                  target = ProotSetupTarget.UPDATES,
                 )
             }
           }
@@ -495,7 +819,8 @@ class UbuntuProvisioner(
         updateProgress(
           stage = ProotProvisionStage.UPDATING_PACKAGES,
           fraction = 0.96f,
-          status = "Verifying Ubuntu package dependencies...",
+          status = "Verifying updated packages...",
+          target = ProotSetupTarget.UPDATES,
         )
         val verifyResult =
           runInProot(APT_VERIFY_UPGRADES_COMMAND, "/root", 120_000L) { isErr, line ->
@@ -514,6 +839,7 @@ class UbuntuProvisioner(
           fraction = 1f,
           status = "Ubuntu packages are up to date.",
           isRunning = false,
+          target = ProotSetupTarget.UPDATES,
         )
         appendLog("[updates] package upgrades installed and verified")
         Result.success(Unit)
@@ -585,6 +911,11 @@ class UbuntuProvisioner(
     rootfsDir: File,
     cacheDir: File,
     resolveRootfsUrls: ((OkHttpClient, (String) -> Unit) -> List<String>)? = null,
+    downloadRangeStart: Float = 0.08f,
+    downloadRangeEnd: Float = 0.28f,
+    extractRangeStart: Float = 0.30f,
+    extractRangeEnd: Float = 0.44f,
+    target: ProotSetupTarget = ProotSetupTarget.UBUNTU,
   ) {
     if (!cacheDir.exists()) cacheDir.mkdirs()
     val archiveFile = File(cacheDir, "ubuntu-base-24.04-arm64.tar.gz")
@@ -602,8 +933,9 @@ class UbuntuProvisioner(
 
     updateProgress(
       stage = ProotProvisionStage.DOWNLOADING_ROOTFS,
-      fraction = 0.08f,
-      status = "Downloading Ubuntu 24.04 ARM64 base rootfs...",
+      fraction = downloadRangeStart,
+      status = "Downloading Ubuntu 24.04 rootfs...",
+      target = target,
     )
 
     try {
@@ -647,6 +979,9 @@ class UbuntuProvisioner(
             archiveFile = archiveFile,
             partialArchiveFile = partialArchiveFile,
             partialMetadataFile = partialMetadataFile,
+            downloadRangeStart = downloadRangeStart,
+            downloadRangeEnd = downloadRangeEnd,
+            target = target,
           )
         }
         if (attempt.isSuccess) {
@@ -667,21 +1002,24 @@ class UbuntuProvisioner(
 
       updateProgress(
         stage = ProotProvisionStage.EXTRACTING_ROOTFS,
-        fraction = 0.30f,
-        status = "Extracting Ubuntu 24.04 ARM64 rootfs into app storage...",
+        fraction = extractRangeStart,
+        status = "Extracting Ubuntu rootfs...",
+        target = target,
       )
       if (!stagingDir.mkdirs() && !stagingDir.isDirectory) {
         throw IllegalStateException("Could not create rootfs staging directory.")
       }
 
+      val extractSpan = (extractRangeEnd - extractRangeStart).coerceAtLeast(0.05f)
       val stats =
         archiveFile.inputStream().use { fis ->
           TarGzExtractor.extract(fis, stagingDir) { entries, bytes ->
             val mb = bytes / (1024.0 * 1024.0)
             updateProgress(
               stage = ProotProvisionStage.EXTRACTING_ROOTFS,
-              fraction = (0.30f + (entries.coerceAtMost(4000) / 4000f) * 0.14f).coerceAtMost(0.44f),
-              status = "Extracting rootfs ($entries entries, ${"%.1f".format(mb)} MB)...",
+              fraction = (extractRangeStart + (entries.coerceAtMost(4000) / 4000f) * extractSpan).coerceAtMost(extractRangeEnd),
+              status = "Setting up Ubuntu system (${"%.1f".format(mb)} MB extracted)...",
+              target = target,
             )
           }
         }
@@ -719,6 +1057,12 @@ class UbuntuProvisioner(
         .writeText("extracted_at=${System.currentTimeMillis()}\n")
 
       replaceRootfsDirectory(rootfsDir, stagingDir, backupDir)
+      updateProgress(
+        stage = ProotProvisionStage.EXTRACTING_ROOTFS,
+        fraction = extractRangeEnd,
+        status = "Ubuntu system files ready",
+        target = target,
+      )
       appendLog(
         "[extract] completed: ${stats.filesExtracted} files, ${stats.directoriesCreated} dirs, ${stats.symlinksCreated} symlinks; existing projects preserved"
       )
@@ -742,6 +1086,9 @@ class UbuntuProvisioner(
     archiveFile: File,
     partialArchiveFile: File,
     partialMetadataFile: File,
+    downloadRangeStart: Float = 0.08f,
+    downloadRangeEnd: Float = 0.28f,
+    target: ProotSetupTarget = ProotSetupTarget.UBUNTU,
   ) {
     val metadata = Properties()
     if (partialMetadataFile.exists()) {
@@ -782,6 +1129,9 @@ class UbuntuProvisioner(
           archiveFile,
           partialArchiveFile,
           partialMetadataFile,
+          downloadRangeStart,
+          downloadRangeEnd,
+          target,
         )
         return
       }
@@ -829,6 +1179,7 @@ class UbuntuProvisioner(
 
       var receivedBytes = 0L
       var lastReportedPct = -1
+      val downloadSpan = (downloadRangeEnd - downloadRangeStart).coerceAtLeast(0.05f)
       body.byteStream().use { input ->
         FileOutputStream(partialArchiveFile, isPartialResponse).use { output ->
           val buffer = ByteArray(32 * 1024)
@@ -847,9 +1198,10 @@ class UbuntuProvisioner(
                 val mbTotal = totalBytes / (1024.0 * 1024.0)
                 updateProgress(
                   stage = ProotProvisionStage.DOWNLOADING_ROOTFS,
-                  fraction = 0.08f + (0.20f * (pct / 100f)),
+                  fraction = downloadRangeStart + (downloadSpan * (pct / 100f)),
                   status =
-                    "Downloading rootfs: ${"%.1f".format(mbDone)} / ${"%.1f".format(mbTotal)} MB ($pct%)",
+                    "Downloading Ubuntu rootfs: ${"%.1f".format(mbDone)} / ${"%.1f".format(mbTotal)} MB ($pct%)",
+                  target = target,
                 )
               }
             }
@@ -1236,6 +1588,149 @@ class UbuntuProvisioner(
     ptyScript.writeText(PTY_BRIDGE_SCRIPT_CONTENT)
     ptyScript.setReadable(true, false)
     ptyScript.setExecutable(true, false)
+
+    // 7. Ensure /root and npm directories exist with full read/write/execute permissions
+    val rootDir = File(rootfsDir, "root").apply {
+      mkdirs()
+      setReadable(true, false)
+      setWritable(true, false)
+      setExecutable(true, false)
+    }
+    File(rootDir, ".npm").apply {
+      mkdirs()
+      setReadable(true, false)
+      setWritable(true, false)
+      setExecutable(true, false)
+    }
+    File(rootDir, ".npm/_logs").apply {
+      mkdirs()
+      setReadable(true, false)
+      setWritable(true, false)
+      setExecutable(true, false)
+    }
+    val npmGlobal = File(rootDir, ".npm-global").apply {
+      mkdirs()
+      setReadable(true, false)
+      setWritable(true, false)
+      setExecutable(true, false)
+    }
+    File(npmGlobal, "bin").apply {
+      mkdirs()
+      setReadable(true, false)
+      setWritable(true, false)
+      setExecutable(true, false)
+    }
+    File(npmGlobal, "lib/node_modules").apply {
+      mkdirs()
+      setReadable(true, false)
+      setWritable(true, false)
+      setExecutable(true, false)
+    }
+    File(rootDir, ".cache").apply {
+      mkdirs()
+      setReadable(true, false)
+      setWritable(true, false)
+      setExecutable(true, false)
+    }
+    File(rootDir, ".local/bin").apply {
+      mkdirs()
+      setReadable(true, false)
+      setWritable(true, false)
+      setExecutable(true, false)
+    }
+    File(rootfsDir, "dev/shm").apply {
+      mkdirs()
+      setReadable(true, false)
+      setWritable(true, false)
+      setExecutable(true, false)
+    }
+    File(rootfsDir, "tmp").apply {
+      mkdirs()
+      setReadable(true, false)
+      setWritable(true, false)
+      setExecutable(true, false)
+    }
+    File(rootfsDir, "usr/local/bin").apply {
+      mkdirs()
+      setReadable(true, false)
+      setWritable(true, false)
+      setExecutable(true, false)
+    }
+    File(rootfsDir, "usr/local/lib/node_modules").apply {
+      mkdirs()
+      setReadable(true, false)
+      setWritable(true, false)
+      setExecutable(true, false)
+    }
+
+    // 8. Configure npm to install global packages into /root/.npm-global avoiding /usr permission issues
+    runCatching {
+      File(rootDir, ".npm").walkTopDown().forEach {
+        it.setReadable(true, false)
+        it.setWritable(true, false)
+        if (it.isDirectory) it.setExecutable(true, false)
+      }
+      npmGlobal.walkTopDown().forEach {
+        it.setReadable(true, false)
+        it.setWritable(true, false)
+        if (it.isDirectory) it.setExecutable(true, false)
+      }
+    }
+    val npmrcContent = "prefix=/root/.npm-global\ncache=/root/.npm\n"
+    File(rootDir, ".npmrc").apply {
+      writeText(npmrcContent)
+      setReadable(true, false)
+      setWritable(true, false)
+    }
+    File(etcDir, "npmrc").apply {
+      writeText(npmrcContent)
+      setReadable(true, false)
+      setWritable(true, false)
+    }
+    runCatching {
+      File(rootfsDir, "usr/etc").apply { mkdirs() }
+      File(rootfsDir, "usr/etc/npmrc").apply {
+        writeText(npmrcContent)
+        setReadable(true, false)
+        setWritable(true, false)
+      }
+      File(rootfsDir, "usr/local/etc").apply { mkdirs() }
+      File(rootfsDir, "usr/local/etc/npmrc").apply {
+        writeText(npmrcContent)
+        setReadable(true, false)
+        setWritable(true, false)
+      }
+      val shareNpmrc = File(rootfsDir, "usr/share/nodejs/npm/npmrc")
+      if (shareNpmrc.parentFile?.exists() == true) {
+        shareNpmrc.writeText(npmrcContent)
+      }
+      val libNpmrc = File(rootfsDir, "usr/lib/node_modules/npm/npmrc")
+      if (libNpmrc.parentFile?.exists() == true) {
+        libNpmrc.writeText(npmrcContent)
+      }
+    }
+
+    // 9. Shell profiles for interactive and login shells
+    val bashrcSnippet =
+      """
+      # ShellPilot Environment
+      export PATH="/root/projects/node_modules/.bin:/root/.npm-global/bin:/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${'$'}PATH"
+      export NODE_PATH="/root/projects/node_modules:/usr/local/lib/node_modules:/root/.npm-global/lib/node_modules:${'$'}NODE_PATH"
+      export npm_config_prefix="/root/.npm-global"
+      export npm_config_cache="/root/.npm"
+      export NPM_CONFIG_PREFIX="/root/.npm-global"
+      export NPM_CONFIG_CACHE="/root/.npm"
+      export NPM_CONFIG_USERCONFIG="/root/.npmrc"
+      """.trimIndent() + "\n"
+
+    val bashrcFile = File(rootDir, ".bashrc")
+    if (!bashrcFile.exists() || !bashrcFile.readText().contains("npm_config_prefix")) {
+      bashrcFile.appendText("\n$bashrcSnippet")
+    }
+    val etcBashrc = File(etcDir, "bash.bashrc")
+    if (!etcBashrc.exists() || !etcBashrc.readText().contains("npm_config_prefix")) {
+      etcBashrc.appendText("\n$bashrcSnippet")
+    }
   }
 
   internal fun hasAptToolsReady(rootfsDir: File): Boolean =
@@ -1250,10 +1745,12 @@ class UbuntuProvisioner(
     fraction: Float,
     status: String,
     isRunning: Boolean = true,
+    target: ProotSetupTarget? = null,
   ) {
     _progress.update {
       it.copy(
         stage = stage,
+        activeTarget = target ?: it.activeTarget,
         progressFraction = fraction.coerceIn(0f, 1f),
         statusMessage = status,
         errorMessage = null,
@@ -1280,6 +1777,43 @@ class UbuntuProvisioner(
         isPaused = false,
         pauseRequested = false,
       )
+    }
+  }
+
+  internal fun friendlyPackageName(rawPackage: String): String {
+    val token =
+      rawPackage.trim()
+        .substringBefore(' ')
+        .substringBefore('(')
+        .substringBefore(':')
+        .trim()
+        .lowercase()
+    return when {
+      token == "nodejs" || token.startsWith("libnode") || token == "nodejs-doc" -> "Node.js"
+      token == "npm" || token.startsWith("node-") -> "npm"
+      token == "python3-pip" || token == "python3-venv" || token == "python3-setuptools" || token == "python3-wheel" -> "pip3"
+      token == "python3" || token.startsWith("python3.") || token.startsWith("libpython3") -> "Python 3"
+      token == "git" || token == "git-man" -> "Git"
+      token == "curl" || token.startsWith("libcurl") -> "cURL"
+      token == "ca-certificates" || token == "openssl" -> "SSL certificates"
+      token == "build-essential" || token.startsWith("gcc") || token.startsWith("g++") ||
+        token == "make" || token == "dpkg-dev" || token == "libc6-dev" || token == "binutils" -> "build tools"
+      else -> "essential packages"
+    }
+  }
+
+  internal fun friendlyPackageFromAptGetLine(cleanLine: String): String {
+    val lower = cleanLine.lowercase()
+    return when {
+      "nodejs" in lower || "libnode" in lower -> "Node.js"
+      " npm" in lower || "/npm" in lower -> "npm"
+      "python3-pip" in lower -> "pip3"
+      "python3" in lower -> "Python 3"
+      " git" in lower || "/git" in lower -> "Git"
+      " curl" in lower || "/curl" in lower -> "cURL"
+      "ca-certificates" in lower -> "SSL certificates"
+      "build-essential" in lower || "gcc" in lower || "g++" in lower || " make" in lower -> "build tools"
+      else -> "developer packages"
     }
   }
 
@@ -1356,25 +1890,27 @@ class UbuntuProvisioner(
     private val REQUIRED_APT_PACKAGES =
       setOf("curl", "git", "ca-certificates", "build-essential", "python3", "python3-pip", "nodejs", "npm")
     private const val APT_ENV =
-      "DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 "
+      "DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 APT_LISTCHANGES_FRONTEND=none UCF_FORCE_CONFFOLD=1 "
+    private const val APT_FIX_COMMAND = "(${APT_ENV}dpkg --configure -a --force-confdef --force-confold || true)"
     private const val APT_LOCK_OPTIONS = "-o DPkg::Lock::Timeout=180"
     private const val APT_PACKAGE_LIST = "curl git ca-certificates build-essential python3 python3-pip nodejs npm"
-    const val APT_UPDATE_COMMAND = "${APT_ENV}apt-get ${APT_LOCK_OPTIONS} update"
+    const val TOOL_VERSION_CHECK_COMMAND = "node -v && npm -v && python3 --version && git --version"
+    const val APT_UPDATE_COMMAND = "$APT_FIX_COMMAND && ${APT_ENV}apt-get ${APT_LOCK_OPTIONS} update"
     const val APT_LIST_UPGRADABLE_COMMAND = "apt list --upgradable"
     const val APT_PRINT_UPGRADES_COMMAND =
-      "${APT_ENV}apt-get ${APT_LOCK_OPTIONS} --print-uris --yes upgrade"
+      "$APT_FIX_COMMAND && ${APT_ENV}apt-get ${APT_LOCK_OPTIONS} --print-uris --yes upgrade"
     const val APT_DOWNLOAD_UPGRADES_COMMAND =
-      "${APT_ENV}apt-get ${APT_LOCK_OPTIONS} --download-only --yes upgrade"
+      "$APT_FIX_COMMAND && ${APT_ENV}apt-get ${APT_LOCK_OPTIONS} --download-only --yes upgrade"
     const val APT_INSTALL_UPGRADES_COMMAND =
-      "${APT_ENV}apt-get ${APT_LOCK_OPTIONS} --no-download --yes upgrade"
+      "$APT_FIX_COMMAND && ${APT_ENV}apt-get ${APT_LOCK_OPTIONS} --no-download --yes upgrade"
     const val APT_VERIFY_UPGRADES_COMMAND =
-      "${APT_ENV}apt-get ${APT_LOCK_OPTIONS} check"
+      "$APT_FIX_COMMAND && ${APT_ENV}apt-get ${APT_LOCK_OPTIONS} check"
     const val APT_PRINT_URIS_COMMAND =
-      "${APT_ENV}apt-get ${APT_LOCK_OPTIONS} --print-uris --yes --no-install-recommends --no-upgrade install $APT_PACKAGE_LIST"
+      "$APT_FIX_COMMAND && ${APT_ENV}apt-get ${APT_LOCK_OPTIONS} --print-uris --yes --no-install-recommends --no-upgrade install $APT_PACKAGE_LIST"
     const val APT_DOWNLOAD_COMMAND =
-      "${APT_ENV}apt-get ${APT_LOCK_OPTIONS} --download-only --yes --no-install-recommends --no-upgrade install $APT_PACKAGE_LIST"
+      "$APT_FIX_COMMAND && ${APT_ENV}apt-get ${APT_LOCK_OPTIONS} --download-only --yes --no-install-recommends --no-upgrade install $APT_PACKAGE_LIST"
     const val APT_CONFIGURE_COMMAND =
-      "${APT_ENV}apt-get ${APT_LOCK_OPTIONS} --no-download --yes --no-install-recommends --no-upgrade install $APT_PACKAGE_LIST"
+      "$APT_FIX_COMMAND && ${APT_ENV}apt-get ${APT_LOCK_OPTIONS} --no-download --yes --no-install-recommends --no-upgrade install $APT_PACKAGE_LIST"
     val APT_VERIFY_COMMAND =
       "dpkg-query -W -f='\${db:Status-Status} \${binary:Package}\\n' $APT_PACKAGE_LIST"
 

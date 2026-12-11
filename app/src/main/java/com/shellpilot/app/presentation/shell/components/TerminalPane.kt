@@ -28,8 +28,8 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -92,12 +92,12 @@ fun TerminalPane(
   modifier: Modifier = Modifier,
 ) {
   var commandText by remember(project.id) { mutableStateOf("") }
-  var historyIndex by remember(commandHistory.size) { mutableIntStateOf(-1) }
-  var isCtrlSticky by remember { mutableStateOf(false) }
+  var historyIndex by remember(project.id, commandHistory.size) { mutableIntStateOf(-1) }
+  var isCtrlSticky by remember(project.id) { mutableStateOf(false) }
   var ptyStartRequested by remember(project.id) { mutableStateOf(false) }
   var hasTappedTerminal by remember(project.id) { mutableStateOf(false) }
-  val listState = rememberLazyListState()
-  val focusRequester = remember { FocusRequester() }
+  val listState = remember(project.id) { LazyListState() }
+  val focusRequester = remember(project.id) { FocusRequester() }
   val keyboardController = LocalSoftwareKeyboardController.current
   val isDark = ShellTheme.isDark
   val isProotReady = prootEnvironment.isRootfsReady && prootEnvironment.hasProotBinary
@@ -201,7 +201,7 @@ fun TerminalPane(
                   modifier = Modifier.fillMaxWidth().testTag("terminal_welcome_title"),
                 )
                 Text(
-                  text = "$appName · ${project.name}",
+                  text = "$appName · ${project.name} (${project.remotePath})",
                   style = terminalTextStyle,
                   color = ShellTheme.colors.secondaryText,
                   modifier = Modifier.fillMaxWidth().testTag("terminal_welcome_subtitle"),

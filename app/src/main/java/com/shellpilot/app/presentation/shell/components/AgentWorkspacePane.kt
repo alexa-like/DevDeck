@@ -25,6 +25,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -130,6 +132,8 @@ fun AgentWorkspacePane(
   onQuickSetupInstallConnector: (String) -> Unit = {},
   onQuickSetupSaveConnectorEnv: (String, Map<String, String>) -> Unit = { _, _ -> },
   onOpenConnectorsSettings: () -> Unit = {},
+  onOpenGitHubHub: ((Int) -> Unit)? = null,
+  onCreateUntitledWorkspace: (() -> Unit)? = null,
   projectName: String = "Project",
   projectBranch: String = "main",
   userName: String = "Developer",
@@ -212,6 +216,7 @@ fun AgentWorkspacePane(
             userName = userName,
             projectName = projectName,
             projectBranch = projectBranch,
+            onOpenGitHubHub = onOpenGitHubHub,
             onSelectPrompt = { prompt -> onSubmitPrompt(prompt, webSearchEnabled) },
             modifier = Modifier.fillMaxSize(),
           )
@@ -368,6 +373,8 @@ fun AgentWorkspacePane(
         onAbortAgent = onAbortAgent,
         onOpenSandboxSettings = onOpenSandboxSettings,
         onOpenFilesWorkspace = onOpenFilesWorkspace,
+        onOpenGitHubHub = onOpenGitHubHub,
+        onCreateUntitledWorkspace = onCreateUntitledWorkspace,
         onSubmitPrompt = onSubmitPrompt,
       )
     }
@@ -425,6 +432,7 @@ private fun EmptyWelcomeState(
   userName: String = "Developer",
   projectName: String = "Project",
   projectBranch: String = "main",
+  onOpenGitHubHub: ((Int) -> Unit)? = null,
   onSelectPrompt: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
@@ -486,6 +494,81 @@ private fun EmptyWelcomeState(
       )
 
       Spacer(modifier = Modifier.height(4.dp))
+
+      if (onOpenGitHubHub != null) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Surface(
+            onClick = { onOpenGitHubHub(0) },
+            shape = RoundedCornerShape(12.dp),
+            color = ShellTheme.appTheme.surface.copy(alpha = 0.85f),
+            border = BorderStroke(1.dp, ShellTheme.appTheme.accent.copy(alpha = 0.5f)),
+            modifier = Modifier.weight(1f).testTag("welcome_clone_github_button"),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.CloudDownload,
+                contentDescription = null,
+                tint = ShellTheme.appTheme.accent,
+                modifier = Modifier.size(18.dp),
+              )
+              Column {
+                Text(
+                  text = "Clone GitHub",
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = ShellTheme.appTheme.textPrimary,
+                )
+                Text(
+                  text = "Pull remote code",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = ShellTheme.colors.secondaryText,
+                )
+              }
+            }
+          }
+
+          Surface(
+            onClick = { onOpenGitHubHub(2) },
+            shape = RoundedCornerShape(12.dp),
+            color = ShellTheme.appTheme.surface.copy(alpha = 0.85f),
+            border = BorderStroke(1.dp, ShellTheme.appTheme.border),
+            modifier = Modifier.weight(1f).testTag("welcome_create_github_button"),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Add,
+                contentDescription = null,
+                tint = ShellTheme.appTheme.accent,
+                modifier = Modifier.size(18.dp),
+              )
+              Column {
+                Text(
+                  text = "Create Repo",
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = ShellTheme.appTheme.textPrimary,
+                )
+                Text(
+                  text = "New remote",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = ShellTheme.colors.secondaryText,
+                )
+              }
+            }
+          }
+        }
+      }
 
       Column(
         modifier = Modifier.fillMaxWidth(),

@@ -18,6 +18,13 @@ enum class ProotProvisionStage(val label: String) {
   ERROR("Provisioning Error"),
 }
 
+enum class ProotSetupTarget {
+  NONE,
+  UBUNTU,
+  PACKAGES,
+  UPDATES,
+}
+
 data class ProotEnvironmentSnapshot(
   val hasProotBinary: Boolean = false,
   val hasProotLoaderBinary: Boolean = false,
@@ -27,6 +34,13 @@ data class ProotEnvironmentSnapshot(
   val rootfsDirPath: String = "",
   val projectsDirPath: String = "/root/projects",
   val isRootfsReady: Boolean = false,
+  val areDevPackagesReady: Boolean = false,
+  val hasGit: Boolean = false,
+  val hasCurl: Boolean = false,
+  val hasPython3: Boolean = false,
+  val hasNode: Boolean = false,
+  val hasNpm: Boolean = false,
+  val hasBuildTools: Boolean = false,
   val rootfsSizeMb: Long = 0L,
   val supportedAbis: String = "arm64-v8a",
 ) {
@@ -36,8 +50,9 @@ data class ProotEnvironmentSnapshot(
 
 data class ProotSetupProgress(
   val stage: ProotProvisionStage = ProotProvisionStage.IDLE,
+  val activeTarget: ProotSetupTarget = ProotSetupTarget.NONE,
   val progressFraction: Float = 0f,
-  val statusMessage: String = "Tap Install to download Ubuntu 24.04 ARM64 and developer tools.",
+  val statusMessage: String = "Tap Install to download Ubuntu 24.04 ARM64.",
   val logLines: List<String> = emptyList(),
   val errorMessage: String? = null,
   val isRunning: Boolean = false,

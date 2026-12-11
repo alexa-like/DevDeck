@@ -9,6 +9,7 @@ import com.shellpilot.app.domain.model.ProotDiagnosticReport
 import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
 import com.shellpilot.app.domain.model.ProotPackageUpdateCheck
 import com.shellpilot.app.domain.model.ProotSetupProgress
+import com.shellpilot.app.domain.model.ProotSetupTarget
 import com.shellpilot.app.domain.model.SandboxConnectionState
 import java.io.BufferedWriter
 import java.io.File
@@ -20,9 +21,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -56,6 +59,9 @@ class ProotLinuxManager(
   private val _environmentSnapshot = MutableStateFlow(ProotEnvironmentSnapshot())
   val environmentSnapshot: StateFlow<ProotEnvironmentSnapshot> = _environmentSnapshot.asStateFlow()
 
+  private val downloadNotifier: RuntimeDownloadNotifier? =
+    runCatching { RuntimeDownloadNotifier(context) }.getOrNull()
+
   val setupProgress: StateFlow<ProotSetupProgress>
     get() = ubuntuProvisioner.progress
 
@@ -85,13 +91,15 @@ class ProotLinuxManager(
         File(rootfs, "lib").mkdirs()
         File(rootfs, "proc").mkdirs()
         File(rootfs, "sys").mkdirs()
-        File(rootfs, "dev").mkdirs()
+        File(rootfs, "dev/shm").mkdirs()
         File(rootfs, "tmp").mkdirs()
         File(rootfs, "root/projects").mkdirs()
       } else {
+        File(rootfs, "dev/shm").mkdirs()
         File(rootfs, "root/projects").mkdirs()
       }
       ensureProotRuntimeLibs()
+      ubuntuProvisioner.ensureRootfsBaselineConfig(rootfs)
     } catch (e: Exception) {
       Log.e(TAG, "Failed to initialize rootfs structure", e)
     }
@@ -283,6 +291,20 @@ class ProotLinuxManager(
   fun refreshEnvironmentSnapshot(): ProotEnvironmentSnapshot {
     val rootfs = rootfsDir
     val isRootfsExtracted = isRootfsReady()
+    val hasGit = isRootfsExtracted && rootfs != null && File(rootfs, "usr/bin/git").exists()
+    val hasCurl = isRootfsExtracted && rootfs != null && File(rootfs, "usr/bin/curl").exists()
+    val hasPython3 = isRootfsExtracted && rootfs != null && File(rootfs, "usr/bin/python3").exists()
+    val hasNode =
+      isRootfsExtracted &&
+        rootfs != null &&
+        (File(rootfs, "usr/bin/node").exists() || File(rootfs, "usr/bin/nodejs").exists())
+    val hasNpm = isRootfsExtracted && rootfs != null && File(rootfs, "usr/bin/npm").exists()
+    val hasBuildTools =
+      isRootfsExtracted &&
+        rootfs != null &&
+        (File(rootfs, "usr/bin/gcc").exists() || File(rootfs, "usr/bin/make").exists())
+    val arePackagesReady =
+      isRootfsExtracted && rootfs != null && ubuntuProvisioner.hasAptToolsReady(rootfs)
     val abis =
       runCatching { Build.SUPPORTED_ABIS?.joinToString(", ").orEmpty() }
         .getOrDefault("arm64-v8a")
@@ -298,11 +320,81 @@ class ProotLinuxManager(
         rootfsDirPath = rootfs?.absolutePath ?: "filesDir/ubuntu-rootfs",
         projectsDirPath = "/root/projects",
         isRootfsReady = isRootfsExtracted,
+        areDevPackagesReady = arePackagesReady,
+        hasGit = hasGit,
+        hasCurl = hasCurl,
+        hasPython3 = hasPython3,
+        hasNode = hasNode,
+        hasNpm = hasNpm,
+        hasBuildTools = hasBuildTools,
         rootfsSizeMb = if (isRootfsExtracted && rootfs != null) computeDirectoryMb(rootfs) else 0L,
         supportedAbis = abis,
       )
     _environmentSnapshot.value = snapshot
     return snapshot
+  }
+
+  /**
+   * Downloads/extracts only the Ubuntu 24.04 ARM64 base container.
+   */
+  suspend fun setupUbuntuBase(forceReinstall: Boolean = false): Result<Unit> {
+    ensureProotRuntimeLibs()
+    val rootfs =
+      rootfsDir
+        ?: return Result.failure(IllegalStateException("App files directory unavailable."))
+    val tmpCache =
+      cacheDir
+        ?: File(filesDir ?: File("/tmp"), "cache").also { it.mkdirs() }
+
+    val result =
+      withObservedProgress(ProotSetupTarget.UBUNTU) {
+        ubuntuProvisioner.installUbuntuBase(
+          rootfsDir = rootfs,
+          cacheDir = tmpCache,
+          hasProotBinaries = isProotAvailable() && isLoaderAvailable(),
+          forceReinstall = forceReinstall,
+          resolveRootfsUrls = { client, onLog ->
+            resolveUbuntuArm64RootfsUrls(okHttpClient = client, onLog = onLog)
+          },
+        ) { cmd, cwd, timeoutMs, onLine ->
+          executeCommand(
+            command = cmd,
+            workingDir = cwd,
+            timeoutMs = timeoutMs,
+            onOutputLine = onLine,
+          )
+        }
+      }
+    refreshEnvironmentSnapshot()
+    return result
+  }
+
+  /**
+   * Downloads, installs, and verifies developer packages inside the installed Ubuntu container.
+   */
+  suspend fun setupDeveloperPackages(forceReinstall: Boolean = false): Result<Unit> {
+    ensureProotRuntimeLibs()
+    val rootfs =
+      rootfsDir
+        ?: return Result.failure(IllegalStateException("App files directory unavailable."))
+
+    val result =
+      withObservedProgress(ProotSetupTarget.PACKAGES) {
+        ubuntuProvisioner.installDeveloperPackages(
+          rootfsDir = rootfs,
+          hasProotBinaries = isProotAvailable() && isLoaderAvailable(),
+          forceReinstall = forceReinstall,
+        ) { cmd, cwd, timeoutMs, onLine ->
+          executeCommand(
+            command = cmd,
+            workingDir = cwd,
+            timeoutMs = timeoutMs,
+            onOutputLine = onLine,
+          )
+        }
+      }
+    refreshEnvironmentSnapshot()
+    return result
   }
 
   /**
@@ -318,21 +410,23 @@ class ProotLinuxManager(
         ?: File(filesDir ?: File("/tmp"), "cache").also { it.mkdirs() }
 
     val result =
-      ubuntuProvisioner.provisionEnvironment(
-        rootfsDir = rootfs,
-        cacheDir = tmpCache,
-        hasProotBinaries = isProotAvailable() && isLoaderAvailable(),
-        forceReinstall = forceReinstall,
-        resolveRootfsUrls = { client, onLog ->
-          resolveUbuntuArm64RootfsUrls(okHttpClient = client, onLog = onLog)
-        },
-      ) { cmd, cwd, timeoutMs, onLine ->
-        executeCommand(
-          command = cmd,
-          workingDir = cwd,
-          timeoutMs = timeoutMs,
-          onOutputLine = onLine,
-        )
+      withObservedProgress(ProotSetupTarget.PACKAGES) {
+        ubuntuProvisioner.provisionEnvironment(
+          rootfsDir = rootfs,
+          cacheDir = tmpCache,
+          hasProotBinaries = isProotAvailable() && isLoaderAvailable(),
+          forceReinstall = forceReinstall,
+          resolveRootfsUrls = { client, onLog ->
+            resolveUbuntuArm64RootfsUrls(okHttpClient = client, onLog = onLog)
+          },
+        ) { cmd, cwd, timeoutMs, onLine ->
+          executeCommand(
+            command = cmd,
+            workingDir = cwd,
+            timeoutMs = timeoutMs,
+            onOutputLine = onLine,
+          )
+        }
       }
     refreshEnvironmentSnapshot()
     return result
@@ -359,18 +453,53 @@ class ProotLinuxManager(
     val rootfs =
       rootfsDir
         ?: return Result.failure(IllegalStateException("App files directory unavailable."))
-    return ubuntuProvisioner.updatePackages(
-      rootfsDir = rootfs,
-      hasProotBinaries = isProotAvailable() && isLoaderAvailable(),
-    ) { cmd, cwd, timeoutMs, onLine ->
-      executeCommand(
-        command = cmd,
-        workingDir = cwd,
-        timeoutMs = timeoutMs,
-        onOutputLine = onLine,
-      )
+    return withObservedProgress(ProotSetupTarget.UPDATES) {
+      ubuntuProvisioner.updatePackages(
+        rootfsDir = rootfs,
+        hasProotBinaries = isProotAvailable() && isLoaderAvailable(),
+      ) { cmd, cwd, timeoutMs, onLine ->
+        executeCommand(
+          command = cmd,
+          workingDir = cwd,
+          timeoutMs = timeoutMs,
+          onOutputLine = onLine,
+        )
+      }
     }.also {
       refreshEnvironmentSnapshot()
+    }
+  }
+
+  private suspend fun <T> withObservedProgress(
+    completionTarget: ProotSetupTarget,
+    block: suspend () -> Result<T>,
+  ): Result<T> = coroutineScope {
+    val observerJob =
+      launch {
+        ubuntuProvisioner.progress.collect { progress ->
+          downloadNotifier?.onProgressUpdate(progress)
+        }
+      }
+    try {
+      val result = block()
+      result.fold(
+        onSuccess = {
+          downloadNotifier?.onOperationFinished(
+            target = completionTarget,
+            success = true,
+          )
+        },
+        onFailure = { error ->
+          downloadNotifier?.onOperationFinished(
+            target = completionTarget,
+            success = false,
+            detailMessage = error.message,
+          )
+        },
+      )
+      result
+    } finally {
+      observerJob.cancel()
     }
   }
 
@@ -446,12 +575,19 @@ class ProotLinuxManager(
     extraEnv: Map<String, String> = emptyMap(),
   ) {
     val tmpDirHost = File(resolvedProotTmpDirPath()).also { it.mkdirs() }
+    val rootfs = rootfsDir?.canonicalFile ?: rootfsDir
+    val l2sDir = rootfs?.let { File(it, ".l2s") }?.also { it.mkdirs() }
     val guestPath = buildGuestPathEnv(projectId)
     val guestNodePath = buildGuestNodePathEnv(projectId)
     pb.environment()["PROOT_LOADER"] = resolvedProotLoaderPath()
     prootLoader32Bin?.takeIf { it.exists() }?.let {
       pb.environment()["PROOT_LOADER_32"] = it.absolutePath
     }
+    l2sDir?.let {
+      pb.environment()["PROOT_L2S_DIR"] = it.absolutePath
+    }
+    pb.environment()["PROOT_NO_SECCOMP"] = "1"
+    pb.environment()["UV_USE_IO_URING"] = "0"
     val ldPaths =
       listOfNotNull(
         prootLibDir?.absolutePath,
@@ -469,6 +605,12 @@ class ProotLinuxManager(
     pb.environment()["COLORTERM"] = "truecolor"
     pb.environment()["PATH"] = guestPath
     pb.environment()["NODE_PATH"] = guestNodePath
+    pb.environment()["npm_config_prefix"] = "/root/.npm-global"
+    pb.environment()["npm_config_cache"] = "/root/.npm"
+    pb.environment()["NPM_CONFIG_PREFIX"] = "/root/.npm-global"
+    pb.environment()["NPM_CONFIG_CACHE"] = "/root/.npm"
+    pb.environment()["npm_config_userconfig"] = "/root/.npmrc"
+    pb.environment()["NPM_CONFIG_USERCONFIG"] = "/root/.npmrc"
     pb.environment()["DEBIAN_FRONTEND"] = "noninteractive"
     pb.environment()["DEBCONF_NONINTERACTIVE_SEEN"] = "true"
     pb.environment()["NEEDRESTART_MODE"] = "a"
@@ -485,9 +627,11 @@ class ProotLinuxManager(
     extraEnv: Map<String, String> = emptyMap(),
   ): ProcessBuilder {
     ensureProotRuntimeLibs()
+    rootfsDir?.let { ubuntuProvisioner.ensureRootfsBaselineConfig(it) }
     val actualProot = resolvedProotBin()
-    val rootfs = rootfsDir
-    val filesBase = filesDir?.absolutePath ?: "/tmp"
+    val rootfs = rootfsDir?.canonicalFile ?: rootfsDir
+    val l2sDir = rootfs?.let { File(it, ".l2s") }?.also { it.mkdirs() }
+    val filesBase = filesDir?.canonicalFile?.absolutePath ?: (filesDir?.absolutePath ?: "/tmp")
     val containerCwd = resolveGuestWorkingDir(workingDir, projectId)
     val guestPath = buildGuestPathEnv(projectId)
     val guestNodePath = buildGuestNodePathEnv(projectId)
@@ -507,8 +651,15 @@ class ProotLinuxManager(
             add("TERM=xterm-256color")
             add("COLORTERM=truecolor")
             add("LANG=C.UTF-8")
+            add("UV_USE_IO_URING=0")
             add("PATH=$guestPath")
             add("NODE_PATH=$guestNodePath")
+            add("npm_config_prefix=/root/.npm-global")
+            add("npm_config_cache=/root/.npm")
+            add("NPM_CONFIG_PREFIX=/root/.npm-global")
+            add("NPM_CONFIG_CACHE=/root/.npm")
+            add("npm_config_userconfig=/root/.npmrc")
+            add("NPM_CONFIG_USERCONFIG=/root/.npmrc")
             add("DEBIAN_FRONTEND=noninteractive")
             add("DEBCONF_NONINTERACTIVE_SEEN=true")
             add("NEEDRESTART_MODE=a")
@@ -530,10 +681,19 @@ class ProotLinuxManager(
             add("/proc")
             add("-b")
             add("/sys")
+            val shmFile = File("/dev/shm")
+            if (shmFile.exists() || runCatching { shmFile.mkdirs() }.getOrDefault(false)) {
+              add("-b")
+              add("/dev/shm")
+            }
             add("-b")
             add("$filesBase:/mnt/app_files")
             add("-w")
             add(containerCwd)
+            l2sDir?.let {
+              add("-b")
+              add("${it.absolutePath}:/root/.l2s")
+            }
             addAll(envArgs)
             add(shellBin)
             add("-c")
@@ -561,8 +721,9 @@ class ProotLinuxManager(
     ensureProotRuntimeLibs()
     rootfsDir?.let { ubuntuProvisioner.ensureRootfsBaselineConfig(it) }
     val actualProot = resolvedProotBin()
-    val rootfs = rootfsDir
-    val filesBase = filesDir?.absolutePath ?: "/tmp"
+    val rootfs = rootfsDir?.canonicalFile ?: rootfsDir
+    val l2sDir = rootfs?.let { File(it, ".l2s") }?.also { it.mkdirs() }
+    val filesBase = filesDir?.canonicalFile?.absolutePath ?: (filesDir?.absolutePath ?: "/tmp")
     val containerCwd = resolveGuestWorkingDir(workingDir, projectId)
     val guestPath = buildGuestPathEnv(projectId)
     val guestNodePath = buildGuestNodePathEnv(projectId)
@@ -614,10 +775,19 @@ class ProotLinuxManager(
             add("/proc")
             add("-b")
             add("/sys")
+            val shmFile = File("/dev/shm")
+            if (shmFile.exists() || runCatching { shmFile.mkdirs() }.getOrDefault(false)) {
+              add("-b")
+              add("/dev/shm")
+            }
             add("-b")
             add("$filesBase:/mnt/app_files")
             add("-w")
             add(containerCwd)
+            l2sDir?.let {
+              add("-b")
+              add("${it.absolutePath}:/root/.l2s")
+            }
             add("/usr/bin/env")
             add("-i")
             add("HOME=/root")
@@ -625,11 +795,18 @@ class ProotLinuxManager(
             add("TERM=xterm-256color")
             add("COLORTERM=truecolor")
             add("LANG=C.UTF-8")
+            add("UV_USE_IO_URING=0")
             add("COLUMNS=${cols.coerceIn(20, 300)}")
             add("LINES=${rows.coerceIn(8, 120)}")
             add("PS1=\u001B[1;36m\\W\u001B[0m> ")
             add("PATH=$guestPath")
             add("NODE_PATH=$guestNodePath")
+            add("npm_config_prefix=/root/.npm-global")
+            add("npm_config_cache=/root/.npm")
+            add("NPM_CONFIG_PREFIX=/root/.npm-global")
+            add("NPM_CONFIG_CACHE=/root/.npm")
+            add("npm_config_userconfig=/root/.npmrc")
+            add("NPM_CONFIG_USERCONFIG=/root/.npmrc")
             extraEnv.forEach { (k, v) -> add("$k=$v") }
             addAll(guestLaunchArgs)
           }

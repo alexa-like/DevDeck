@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Search
@@ -246,6 +247,8 @@ internal fun AgentComposerBar(
   onAbortAgent: () -> Unit,
   onOpenSandboxSettings: () -> Unit,
   onOpenFilesWorkspace: () -> Unit,
+  onOpenGitHubHub: ((Int) -> Unit)? = null,
+  onCreateUntitledWorkspace: (() -> Unit)? = null,
   isSearchingWeb: Boolean,
   webSearchEnabled: Boolean,
   onToggleWebSearch: (Boolean) -> Unit,
@@ -404,6 +407,40 @@ internal fun AgentComposerBar(
                 expanded = attachMenuExpanded,
                 onDismissRequest = { attachMenuExpanded = false },
               ) {
+                if (onOpenGitHubHub != null) {
+                  DropdownMenuItem(
+                    text = { Text("Clone or Create GitHub Repo") },
+                    leadingIcon = {
+                      Icon(
+                        imageVector = Icons.Outlined.CloudDownload,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                      )
+                    },
+                    onClick = {
+                      attachMenuExpanded = false
+                      onOpenGitHubHub(0)
+                    },
+                    modifier = Modifier.testTag("composer_menu_github_hub"),
+                  )
+                }
+                if (onCreateUntitledWorkspace != null) {
+                  DropdownMenuItem(
+                    text = { Text("New Workspace") },
+                    leadingIcon = {
+                      Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                      )
+                    },
+                    onClick = {
+                      attachMenuExpanded = false
+                      onCreateUntitledWorkspace()
+                    },
+                    modifier = Modifier.testTag("composer_menu_new_workspace"),
+                  )
+                }
                 DropdownMenuItem(
                   text = { Text("Browse Workspace Files") },
                   leadingIcon = {

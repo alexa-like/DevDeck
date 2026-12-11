@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -28,9 +29,11 @@ import com.shellpilot.app.domain.model.ProotEnvironmentSnapshot
 import com.shellpilot.app.domain.model.ProotPackageUpdateState
 import com.shellpilot.app.domain.model.ProotProvisionStage
 import com.shellpilot.app.domain.model.ProotSetupProgress
+import com.shellpilot.app.domain.model.ProotSetupTarget
 import com.shellpilot.app.domain.model.SandboxConnectionState
 import com.shellpilot.app.presentation.shell.components.LinuxRuntimeDiagnosticPane
 import com.shellpilot.app.ui.theme.ShellPilotTheme
+import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -1277,6 +1280,14 @@ class ProotRuntimeAndProvisionerTest {
     assertTrue(cmd.contains("LINES=32"))
     assertTrue(cmd.any { it.startsWith("PATH=/root/projects/proj-api/node_modules/.bin:") })
     assertTrue(cmd.any { it.startsWith("NODE_PATH=/root/projects/proj-api/node_modules:") })
+    assertTrue(cmd.contains("npm_config_prefix=/root/.npm-global"))
+    assertTrue(cmd.contains("npm_config_cache=/root/.npm"))
+    assertTrue(cmd.contains("npm_config_userconfig=/root/.npmrc"))
+    assertTrue(File(rootfs, "root/.npm/_logs").isDirectory)
+    assertTrue(File(rootfs, "root/.npm-global/bin").isDirectory)
+    assertTrue(File(rootfs, "root/.npm-global/lib/node_modules").isDirectory)
+    assertTrue(File(rootfs, "root/.npmrc").readText().contains("prefix=/root/.npm-global"))
+    assertTrue(File(rootfs, "etc/npmrc").readText().contains("prefix=/root/.npm-global"))
   }
 
   @Test
@@ -1444,5 +1455,248 @@ class ProotRuntimeAndProvisionerTest {
 
     composeRule.onNodeWithTag("terminal_viewport").performClick()
     assertTrue(toggledPty)
+  }
+
+  @Test
+  fun `installUbuntuBase provisions Ubuntu rootfs independently without installing apt packages`() =
+    runTest {
+      val files = tempFolder.newFolder("files_ubuntu_only")
+      val cache = tempFolder.newFolder("cache_ubuntu_only")
+      val rootfsDir = File(files, "ubuntu-rootfs")
+
+      val rootfsTarGz =
+        buildTarGzBytes(
+          listOf(
+            Triple("bin/", ByteArray(0), 493),
+            Triple("bin/sh", "#!/bin/sh\n".toByteArray(), 493),
+            Triple("usr/bin/", ByteArray(0), 493),
+            Triple("usr/bin/apt-get", "#!/bin/sh\n".toByteArray(), 493),
+          )
+        )
+
+      val server = MockWebServer()
+      server.enqueue(checksumResponse("ubuntu-base.tar.gz", rootfsTarGz))
+      server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(rootfsTarGz)))
+      server.start()
+
+      try {
+        val provisioner =
+          UbuntuProvisioner(rootfsUrls = listOf(server.url("/ubuntu-base.tar.gz").toString()))
+        val observedStatuses = mutableListOf<String>()
+        val collectJob =
+          launch {
+            provisioner.progress.collect { observedStatuses += it.statusMessage }
+          }
+        val commands = mutableListOf<String>()
+
+        val result =
+          provisioner.installUbuntuBase(
+            rootfsDir = rootfsDir,
+            cacheDir = cache,
+            hasProotBinaries = true,
+            forceReinstall = true,
+          ) { cmd, _, _, _ ->
+            commands += cmd
+            CommandExecutionResult(
+              command = cmd,
+              exitCode = 0,
+              stdout = "aarch64",
+              stderr = "",
+              durationMs = 2L,
+              sandboxMode = SandboxConnectionState.CONNECTED,
+            )
+          }
+        collectJob.cancel()
+
+        assertTrue(result.isSuccess)
+        assertEquals(listOf("uname -m"), commands)
+        assertTrue(File(rootfsDir, "dev/shm").isDirectory)
+        assertTrue(File(rootfsDir, UbuntuProvisioner.MARKER_ROOTFS_READY).exists())
+        assertEquals(ProotSetupTarget.UBUNTU, provisioner.progress.value.activeTarget)
+        assertEquals(ProotProvisionStage.READY, provisioner.progress.value.stage)
+        assertEquals("Install complete", provisioner.progress.value.statusMessage)
+      } finally {
+        server.shutdown()
+      }
+    }
+
+  @Test
+  fun `installDeveloperPackages emits clean package messages and checks tool versions`() =
+    runTest {
+      val files = tempFolder.newFolder("files_packages_only")
+      val rootfsDir = File(files, "ubuntu-rootfs").apply { mkdirs() }
+      File(rootfsDir, "bin/sh").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+      File(rootfsDir, "usr/bin/apt-get").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+
+      val provisioner = UbuntuProvisioner()
+      val statusHistory = java.util.Collections.synchronizedList(mutableListOf<String>())
+      val collectJob =
+        launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+          provisioner.progress.collect { statusHistory += it.statusMessage }
+        }
+      val executedCommands = mutableListOf<String>()
+
+      val result =
+        provisioner.installDeveloperPackages(
+          rootfsDir = rootfsDir,
+          hasProotBinaries = true,
+          forceReinstall = false,
+        ) { cmd, _, _, onLine ->
+          executedCommands += cmd
+          when (cmd) {
+            UbuntuProvisioner.APT_DOWNLOAD_COMMAND -> {
+              onLine(false, "Get:1 http://ports.ubuntu.com noble/main arm64 nodejs arm64 [30.0 MB]")
+              onLine(false, "Get:2 http://ports.ubuntu.com noble/main arm64 python3 arm64 [5.0 MB]")
+            }
+            UbuntuProvisioner.APT_CONFIGURE_COMMAND -> {
+              onLine(false, "Unpacking nodejs (20.11.0-1) ...")
+              onLine(false, "Setting up nodejs (20.11.0-1) ...")
+              onLine(false, "Unpacking python3 (3.12.3-0ubuntu2) ...")
+              onLine(false, "Setting up python3 (3.12.3-0ubuntu2) ...")
+            }
+            UbuntuProvisioner.TOOL_VERSION_CHECK_COMMAND -> {
+              onLine(false, "v20.11.0")
+              onLine(false, "10.2.4")
+              onLine(false, "Python 3.12.3")
+              onLine(false, "git version 2.43.0")
+            }
+          }
+          CommandExecutionResult(
+            command = cmd,
+            exitCode = 0,
+            stdout =
+              if (cmd == UbuntuProvisioner.TOOL_VERSION_CHECK_COMMAND) "v20.11.0\n10.2.4\nPython 3.12.3\ngit version 2.43.0"
+              else successfulAptOutput(cmd),
+            stderr = "",
+            durationMs = 5L,
+            sandboxMode = SandboxConnectionState.CONNECTED,
+          )
+        }
+      collectJob.cancel()
+
+      assertTrue(result.isSuccess)
+      assertTrue(executedCommands.contains(UbuntuProvisioner.APT_UPDATE_COMMAND))
+      assertTrue(executedCommands.contains(UbuntuProvisioner.APT_CONFIGURE_COMMAND))
+      assertTrue(executedCommands.contains(UbuntuProvisioner.TOOL_VERSION_CHECK_COMMAND))
+      assertTrue(statusHistory.any { it.contains("Downloading Node.js") })
+      assertTrue(statusHistory.contains("Installing Node.js..."))
+      assertTrue(statusHistory.contains("Setting up Node.js..."))
+      assertTrue(statusHistory.contains("Installing Python 3..."))
+      assertTrue(statusHistory.contains("Setting up Python 3..."))
+      assertTrue(statusHistory.any { it.startsWith("Checking Node.js version") })
+      assertTrue(statusHistory.any { it.startsWith("Checking Python 3 version") })
+      assertEquals(ProotSetupTarget.PACKAGES, provisioner.progress.value.activeTarget)
+      assertEquals("Install complete", provisioner.progress.value.statusMessage)
+    }
+
+  @Test
+  fun `apt commands safely repair interrupted dpkg without deleting lock files`() {
+    listOf(
+      UbuntuProvisioner.APT_UPDATE_COMMAND,
+      UbuntuProvisioner.APT_PRINT_URIS_COMMAND,
+      UbuntuProvisioner.APT_DOWNLOAD_COMMAND,
+      UbuntuProvisioner.APT_CONFIGURE_COMMAND,
+    ).forEach { command ->
+      assertTrue(command.contains("dpkg --configure -a --force-confdef --force-confold"))
+      assertTrue(command.contains("DPkg::Lock::Timeout=180"))
+      assertFalse(command.contains("rm -f /var/lib/dpkg/lock"))
+    }
+  }
+
+  @Test
+  fun `prootLinuxManager snapshot tracks individual dev packages cleanly`() {
+    val files = tempFolder.newFolder("files_pkg_snap")
+    val cache = tempFolder.newFolder("cache_pkg_snap")
+    val nativeLib = tempFolder.newFolder("native_pkg_snap")
+    File(nativeLib, "libproot.so").writeText("elf")
+    File(nativeLib, "libproot-loader.so").writeText("loader")
+
+    val rootfs = File(files, "ubuntu-rootfs").apply { mkdirs() }
+    File(rootfs, "bin/sh").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+    File(rootfs, "usr/bin/apt-get").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+
+    val manager = ProotLinuxManager(createTestContext(files, cache, nativeLib))
+    val baseOnlySnap = manager.refreshEnvironmentSnapshot()
+    assertTrue(baseOnlySnap.isRootfsReady)
+    assertFalse(baseOnlySnap.areDevPackagesReady)
+    assertFalse(baseOnlySnap.hasNode)
+    assertFalse(baseOnlySnap.hasPython3)
+    assertTrue(File(rootfs, "dev/shm").isDirectory)
+
+    listOf("git", "curl", "python3", "node", "npm", "gcc").forEach { tool ->
+      File(rootfs, "usr/bin/$tool").writeText("#!/bin/sh\n")
+    }
+    val readySnap = manager.refreshEnvironmentSnapshot()
+    assertTrue(readySnap.areDevPackagesReady)
+    assertTrue(readySnap.hasGit)
+    assertTrue(readySnap.hasCurl)
+    assertTrue(readySnap.hasPython3)
+    assertTrue(readySnap.hasNode)
+    assertTrue(readySnap.hasNpm)
+    assertTrue(readySnap.hasBuildTools)
+
+    val pbCmd = manager.buildProcessBuilder("echo ok", "/root/projects").command()
+    if (!File("/dev/shm").exists()) {
+      assertFalse(pbCmd.contains("/dev/shm"))
+    }
+  }
+
+  @Test
+  fun `runtimeDiagnosticPane separates Ubuntu and Packages cards, hides raw logs, and enables Install Packages when Ubuntu is ready`() {
+    var ubuntuInstallClicked = false
+    var packageInstallClicked = false
+    val progressState =
+      mutableStateOf(
+        ProotSetupProgress(
+          stage = ProotProvisionStage.CONFIGURING_PACKAGES,
+          activeTarget = ProotSetupTarget.PACKAGES,
+          progressFraction = 0.55f,
+          statusMessage = "Installing Node.js...",
+          logLines = listOf("[apt] raw_internal_apt_log_should_not_appear"),
+          isRunning = true,
+        )
+      )
+
+    composeRule.setContent {
+      ShellPilotTheme {
+        LinuxRuntimeDiagnosticPane(
+          environment =
+            ProotEnvironmentSnapshot(
+              hasProotBinary = true,
+              hasProotLoaderBinary = true,
+              isRootfsReady = true,
+              areDevPackagesReady = false,
+            ),
+          setupProgress = progressState.value,
+          diagnosticReport = ProotDiagnosticReport(),
+          onRefreshEnvironment = {},
+          onStartProvisioning = {},
+          onStartUbuntuInstall = { ubuntuInstallClicked = true },
+          onStartPackageInstall = { packageInstallClicked = true },
+          onRunDiagnostic = {},
+        )
+      }
+    }
+
+    composeRule
+      .onNodeWithTag("linux_runtime_diagnostic_pane")
+      .performScrollToNode(hasTestTag("ubuntu_base_card"))
+    composeRule.onNodeWithTag("ubuntu_base_card").assertIsDisplayed()
+    composeRule.onNodeWithText("Ubuntu already installed").performScrollTo().assertIsDisplayed()
+
+    composeRule
+      .onNodeWithTag("linux_runtime_diagnostic_pane")
+      .performScrollToNode(hasTestTag("ubuntu_packages_card"))
+    composeRule.onNodeWithTag("ubuntu_packages_card").assertIsDisplayed()
+    composeRule.onNodeWithText("Installing Node.js...").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("[apt] raw_internal_apt_log_should_not_appear").assertDoesNotExist()
+
+    composeRule.runOnUiThread {
+      progressState.value = ProotSetupProgress()
+    }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("install_packages_button").performScrollTo().assertIsEnabled().performClick()
+    assertTrue(packageInstallClicked)
+    assertFalse(ubuntuInstallClicked)
   }
 }

@@ -1,9 +1,11 @@
 package com.shellpilot.app.presentation.shell
 
 import android.util.Log
+import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.GitSyncAction
+import com.shellpilot.app.domain.model.GitWorkspaceSyncState
 import com.shellpilot.app.domain.model.NoteStylePreset
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.RecentEditorFile
@@ -30,10 +32,35 @@ internal fun MainViewModel.handleWorkspaceAndGitEvent(event: MainUiEvent): Boole
       hasUserSelectedProject = true
       viewModelScopeLaunch {
         startupReady.await()
+        val projectName =
+          if (event.name.isNotBlank()) {
+            event.name.trim()
+          } else {
+            val existing = _uiState.value.projects.map { it.name }
+            nextUntitledWorkspaceName(existing)
+          }
         workspaceRepository
-          .createProject(event.name, event.branch, event.sandboxImage)
+          .createProject(projectName, event.branch, event.sandboxImage)
           .onSuccess { created ->
-            _uiState.update { it.copy(activeTab = WorkspaceTab.AGENT) }
+            _uiState.update { it.copy(activeTab = WorkspaceTab.AGENT, isProjectSwitcherOpen = false) }
+            switchToProject(created)
+          }
+          .onFailure { err ->
+            _uiState.update { it.copy(fileActionError = err.message) }
+          }
+      }
+    }
+
+    is MainUiEvent.CreateUntitledWorkspace -> {
+      hasUserSelectedProject = true
+      viewModelScopeLaunch {
+        startupReady.await()
+        val existing = _uiState.value.projects.map { it.name }
+        val projectName = nextUntitledWorkspaceName(existing)
+        workspaceRepository
+          .createProject(projectName, "main", "node:22-alpine")
+          .onSuccess { created ->
+            _uiState.update { it.copy(activeTab = WorkspaceTab.AGENT, isProjectSwitcherOpen = false) }
             switchToProject(created)
           }
           .onFailure { err ->
@@ -60,6 +87,7 @@ internal fun MainViewModel.handleWorkspaceAndGitEvent(event: MainUiEvent): Boole
         workspaceRepository
           .deleteProject(event.projectId)
           .onSuccess {
+            sandboxTransport.clearWorkspaceState(event.projectId)
             if (event.projectId == currentActiveId) {
               val fallback = workspaceRepository.observeProjects().first().firstOrNull()
               if (fallback != null) {
@@ -422,6 +450,166 @@ internal fun MainViewModel.handleWorkspaceAndGitEvent(event: MainUiEvent): Boole
       }
     }
 
+    is MainUiEvent.SetGitHubWorkspaceHubOpen -> {
+      _uiState.update {
+        it.copy(
+          isGitHubWorkspaceHubOpen = event.open,
+          gitHubWorkspaceHubInitialTab = event.initialTab,
+        )
+      }
+      if (event.open && _uiState.value.gitHubRepos.isEmpty()) {
+        viewModelScopeLaunch { refreshGitHubReposInternal() }
+      }
+    }
+
+    is MainUiEvent.CreateGitHubRepository -> {
+      _uiState.update { it.copy(isCreatingGitHubRepo = true) }
+      viewModelScopeLaunch {
+        gitSyncPort
+          .createRepository(
+            name = event.name,
+            description = event.description,
+            isPrivate = event.isPrivate,
+            autoInit = event.autoInit,
+          )
+          .onSuccess { repoSummary ->
+            val cleanName = repoSummary.name.ifBlank { event.name.trim() }
+            if (event.createNewWorkspace) {
+              val createdProj =
+                workspaceRepository
+                  .createProject(cleanName, repoSummary.defaultBranch, "node:22-alpine")
+                  .getOrNull()
+              if (createdProj != null) {
+                switchToProject(createdProj)
+                val cloneTargetUrl = repoSummary.htmlUrl.ifBlank { "https://github.com/${repoSummary.fullName}.git" }
+                gitSyncPort.cloneRepository(createdProj.id, cloneTargetUrl, repoSummary.defaultBranch)
+                fileRepository.refreshFileTree(createdProj.id)
+                refreshGitStatusInternal(createdProj.id)
+              }
+            } else if (event.cloneIntoWorkspace) {
+              val current = _uiState.value.activeProject
+              if (current.name.startsWith("Untitled", ignoreCase = true)) {
+                workspaceRepository.renameProject(current.id, cleanName)
+              }
+              val cloneTargetUrl = repoSummary.htmlUrl.ifBlank { "https://github.com/${repoSummary.fullName}.git" }
+              gitSyncPort.cloneRepository(current.id, cloneTargetUrl, repoSummary.defaultBranch)
+              fileRepository.refreshFileTree(current.id)
+              refreshGitStatusInternal(current.id)
+            }
+            refreshGitHubReposInternal()
+            _uiState.update {
+              it.copy(
+                isCreatingGitHubRepo = false,
+                isGitHubWorkspaceHubOpen = false,
+                activeNotification =
+                  nextNotification("Created repository ${repoSummary.fullName}", NotificationTone.SUCCESS)
+                    ?: it.activeNotification,
+              )
+            }
+          }
+          .onFailure { error ->
+            _uiState.update {
+              it.copy(
+                isCreatingGitHubRepo = false,
+                fileActionError = "Failed to create repo: ${error.message}",
+                activeNotification =
+                  nextNotification("Repository creation failed: ${error.message}", NotificationTone.ERROR)
+                    ?: it.activeNotification,
+              )
+            }
+          }
+      }
+    }
+
+    is MainUiEvent.CloneGitHubRepository -> {
+      _uiState.update { it.copy(isCloningRepo = true) }
+      viewModelScopeLaunch {
+        val repoSlugOrUrl = event.repoUrlOrSlug.trim()
+        val inferredName =
+          repoSlugOrUrl
+            .removeSuffix(".git")
+            .substringAfterLast('/')
+            .ifBlank { "repo-${System.currentTimeMillis().toString().takeLast(4)}" }
+
+        if (event.createNewWorkspace) {
+          val branch = event.branch?.takeIf { it.isNotBlank() } ?: "main"
+          val createdProj =
+            workspaceRepository
+              .createProject(inferredName, branch, "node:22-alpine")
+              .getOrNull()
+          if (createdProj != null) {
+            switchToProject(createdProj)
+            gitSyncPort
+              .cloneRepository(createdProj.id, repoSlugOrUrl, event.branch)
+              .onSuccess {
+                fileRepository.refreshFileTree(createdProj.id)
+                refreshGitStatusInternal(createdProj.id)
+                livePreviewManager.onWorkspaceFilesChangedAsync(createdProj, listOf(inferredName))
+                _uiState.update {
+                  it.copy(
+                    isCloningRepo = false,
+                    isGitHubWorkspaceHubOpen = false,
+                    activeNotification =
+                      nextNotification("Cloned $inferredName into new workspace", NotificationTone.SUCCESS)
+                        ?: it.activeNotification,
+                  )
+                }
+              }
+              .onFailure { error ->
+                _uiState.update {
+                  it.copy(
+                    isCloningRepo = false,
+                    fileActionError = "Clone failed: ${error.message}",
+                    activeNotification =
+                      nextNotification("Clone failed: ${error.message}", NotificationTone.ERROR)
+                        ?: it.activeNotification,
+                  )
+                }
+              }
+          } else {
+            _uiState.update {
+              it.copy(
+                isCloningRepo = false,
+                fileActionError = "Failed to create workspace for clone.",
+              )
+            }
+          }
+        } else {
+          val current = _uiState.value.activeProject
+          if (current.name.startsWith("Untitled", ignoreCase = true)) {
+            workspaceRepository.renameProject(current.id, inferredName)
+          }
+          gitSyncPort
+            .cloneRepository(current.id, repoSlugOrUrl, event.branch)
+            .onSuccess {
+              fileRepository.refreshFileTree(current.id)
+              refreshGitStatusInternal(current.id)
+              livePreviewManager.onWorkspaceFilesChangedAsync(current, listOf(inferredName))
+              _uiState.update {
+                it.copy(
+                  isCloningRepo = false,
+                  isGitHubWorkspaceHubOpen = false,
+                  activeNotification =
+                    nextNotification("Cloned $inferredName into ${current.name}", NotificationTone.SUCCESS)
+                      ?: it.activeNotification,
+                )
+              }
+            }
+            .onFailure { error ->
+              _uiState.update {
+                it.copy(
+                  isCloningRepo = false,
+                  fileActionError = "Clone failed: ${error.message}",
+                  activeNotification =
+                    nextNotification("Clone failed: ${error.message}", NotificationTone.ERROR)
+                      ?: it.activeNotification,
+                )
+              }
+            }
+        }
+      }
+    }
+
     is MainUiEvent.PullGitHubRepo -> {
       val projectId = _uiState.value.activeProject.id
       _uiState.update {
@@ -592,22 +780,181 @@ internal fun MainViewModel.handleWorkspaceAndGitEvent(event: MainUiEvent): Boole
       viewModelScopeLaunch { draftPrWithAiInternal(event.headBranch, event.baseBranch) }
     }
 
+    is MainUiEvent.GitInitRepository -> {
+      val projectId = _uiState.value.activeProject.id
+      runWorkspaceGitOperation(projectId) {
+        gitSyncPort.initRepository(projectId, event.defaultBranch)
+      }
+    }
+
+    is MainUiEvent.GitConfigureRemote -> {
+      val projectId = _uiState.value.activeProject.id
+      runWorkspaceGitOperation(projectId) {
+        gitSyncPort.configureRemote(projectId, event.remoteUrl, event.remoteName)
+      }
+    }
+
+    is MainUiEvent.GitSelectDiffFile -> {
+      val projectId = _uiState.value.activeProject.id
+      _uiState.update {
+        it.copy(
+          gitSyncState = it.gitSyncState.copy(
+            selectedDiffPath = event.path,
+            isLoadingDiff = true,
+            lastOperationError = null,
+          )
+        )
+      }
+      viewModelScopeLaunch {
+        gitSyncPort
+          .loadFileDiff(projectId, event.path, event.staged)
+          .onSuccess { diffText ->
+            _uiState.update { state ->
+              if (state.activeProject.id == projectId && state.gitSyncState.selectedDiffPath == event.path) {
+                state.copy(
+                  gitSyncState = state.gitSyncState.copy(
+                    selectedDiffText = diffText.ifBlank { "No textual diff available for ${event.path}." },
+                    isLoadingDiff = false,
+                  )
+                )
+              } else {
+                state
+              }
+            }
+          }
+          .onFailure { err ->
+            _uiState.update { state ->
+              if (state.activeProject.id == projectId) {
+                state.copy(
+                  gitSyncState = state.gitSyncState.copy(
+                    isLoadingDiff = false,
+                    lastOperationError = err.message ?: "Could not load diff.",
+                  )
+                )
+              } else {
+                state
+              }
+            }
+          }
+      }
+    }
+
+    is MainUiEvent.GitClearDiffSelection -> {
+      _uiState.update {
+        it.copy(
+          gitSyncState = it.gitSyncState.copy(
+            selectedDiffPath = null,
+            selectedDiffText = null,
+            isLoadingDiff = false,
+          )
+        )
+      }
+    }
+
+    is MainUiEvent.GitStageFile -> {
+      val projectId = _uiState.value.activeProject.id
+      runWorkspaceGitOperation(projectId, silentSuccess = true) {
+        gitSyncPort.stageFile(projectId, event.path).map { "Staged ${event.path}" }
+      }
+    }
+
+    is MainUiEvent.GitStageAll -> {
+      val projectId = _uiState.value.activeProject.id
+      runWorkspaceGitOperation(projectId, silentSuccess = true) {
+        gitSyncPort.stageAll(projectId).map { "Staged all workspace changes." }
+      }
+    }
+
+    is MainUiEvent.GitUnstageFile -> {
+      val projectId = _uiState.value.activeProject.id
+      runWorkspaceGitOperation(projectId, silentSuccess = true) {
+        gitSyncPort.unstageFile(projectId, event.path).map { "Unstaged ${event.path}" }
+      }
+    }
+
+    is MainUiEvent.GitDiscardFile -> {
+      val projectId = _uiState.value.activeProject.id
+      runWorkspaceGitOperation(projectId) {
+        gitSyncPort.discardFileChanges(projectId, event.path).map {
+          "Discarded local changes in ${event.path}."
+        }
+      }
+    }
+
+    is MainUiEvent.GitCommitChanges -> {
+      val projectId = _uiState.value.activeProject.id
+      runWorkspaceGitOperation(projectId) {
+        val commitRes = gitSyncPort.commitChanges(projectId, event.message)
+        if (commitRes.isSuccess && event.pushAfterCommit) {
+          val commitMsg = commitRes.getOrThrow()
+          gitSyncPort.pushChanges(projectId).map { pushMsg -> "$commitMsg · $pushMsg" }
+        } else {
+          commitRes
+        }
+      }
+    }
+
+    is MainUiEvent.GitPullChanges -> {
+      val projectId = _uiState.value.activeProject.id
+      runWorkspaceGitOperation(projectId, refreshPreview = true) {
+        gitSyncPort.pullChanges(projectId)
+      }
+    }
+
+    is MainUiEvent.GitPushChanges -> {
+      val projectId = _uiState.value.activeProject.id
+      runWorkspaceGitOperation(projectId) {
+        gitSyncPort.pushChanges(projectId, event.branch)
+      }
+    }
+
+    is MainUiEvent.GitFetchRemote -> {
+      val projectId = _uiState.value.activeProject.id
+      runWorkspaceGitOperation(projectId) {
+        gitSyncPort.fetchRemote(projectId)
+      }
+    }
+
+    is MainUiEvent.GitCheckoutBranch -> {
+      val projectId = _uiState.value.activeProject.id
+      runWorkspaceGitOperation(projectId, refreshPreview = true) {
+        gitSyncPort.checkoutBranch(projectId, event.branchName, event.createIfMissing)
+      }
+    }
+
     else -> return false
   }
   return true
 }
 
 internal fun MainViewModel.switchToProject(project: ProjectContext) {
+  if (_uiState.value.isAgentRunning) {
+    cliProviderRegistry?.cancelActiveExecutions()
+    orchestrator.abort()
+  }
   orchestrator.resetSessionAutoAllow()
   livePreviewManager.stopPreviewAsync("Switched project to ${project.name}")
   loadedMessagesChatId = null
   activeChatIdFlow.value = null
-  _uiState.update {
-    it.copy(
+  orchestrator.replaceMessages(emptyList())
+  sandboxTransport.setActiveProject(project.id)
+  _uiState.update { state ->
+    // Workspace-scoped state is reset/isolated immediately; global Browser & Notes are preserved.
+    state.copy(
       activeProject = project,
+      loopState = AgentLoopState.Idle,
       chats = emptyList(),
       activeChatId = null,
       messages = emptyList(),
+      latestCheckpoint = null,
+      recentIdeFiles = emptyList(),
+      gitSyncState =
+        GitWorkspaceSyncState(
+          branch = project.branch,
+          boundRepoFullName = project.boundRepoFullName,
+          isLocalGitAvailable = state.gitSyncState.isLocalGitAvailable,
+        ),
+      lastAiPrDraft = null,
       isProjectSwitcherOpen = false,
       isPreviewViewerOpen = false,
       expandedDirectories = emptySet(),
@@ -652,6 +999,9 @@ internal fun MainViewModel.switchToProject(project: ProjectContext) {
       } else {
         state
       }
+    }
+    if (_uiState.value.activeTab == WorkspaceTab.IDE) {
+      openMostRecentIdeFileIfNeeded()
     }
     refreshGitStatusInternal(project.id)
     refreshRecentChatsInternal(_uiState.value.projects)
@@ -849,16 +1199,88 @@ internal suspend fun MainViewModel.refreshGitHubReposInternal() {
     }
 }
 
+internal fun MainViewModel.runWorkspaceGitOperation(
+  projectId: String,
+  refreshPreview: Boolean = false,
+  silentSuccess: Boolean = false,
+  operation: suspend () -> Result<String>,
+) {
+  _uiState.update {
+    it.copy(
+      gitSyncState = it.gitSyncState.copy(isSyncing = true, lastOperationError = null),
+    )
+  }
+  viewModelScopeLaunch {
+    operation()
+      .onSuccess { message ->
+        fileRepository.refreshFileTree(projectId)
+        refreshGitStatusInternal(projectId)
+        if (refreshPreview && _uiState.value.activeProject.id == projectId) {
+          livePreviewManager.onWorkspaceFilesChangedAsync(
+            _uiState.value.activeProject,
+            listOf("git"),
+          )
+        }
+        _uiState.update { state ->
+          if (state.activeProject.id != projectId) state
+          else {
+            state.copy(
+              gitSyncState = state.gitSyncState.copy(
+                isSyncing = false,
+                lastSyncMessage = message.ifBlank { state.gitSyncState.lastSyncMessage },
+                lastOperationError = null,
+              ),
+              activeNotification =
+                if (silentSuccess) state.activeNotification
+                else nextNotification(message, NotificationTone.SUCCESS) ?: state.activeNotification,
+            )
+          }
+        }
+      }
+      .onFailure { err ->
+        val errMsg = err.message ?: "Git operation failed."
+        _uiState.update { state ->
+          if (state.activeProject.id != projectId) state
+          else {
+            state.copy(
+              gitSyncState = state.gitSyncState.copy(
+                isSyncing = false,
+                lastOperationError = errMsg,
+              ),
+              activeNotification = nextNotification(errMsg, NotificationTone.ERROR) ?: state.activeNotification,
+            )
+          }
+        }
+      }
+  }
+}
+
 internal suspend fun MainViewModel.refreshGitStatusInternal(projectId: String) {
   gitSyncPort.inspectWorkspaceStatus(projectId).onSuccess { status ->
     _uiState.update { current ->
+      if (current.activeProject.id != projectId) return@update current
+      val previous = current.gitSyncState
+      val keepDiffPath =
+        previous.selectedDiffPath?.takeIf { path ->
+          status.changes.any { it.path == path }
+        }
       current.copy(
+        activeProject =
+          if (status.branch.isNotBlank() && status.branch != current.activeProject.branch && status.isGitRepoInitialized) {
+            current.activeProject.copy(branch = status.branch)
+          } else {
+            current.activeProject
+          },
         gitSyncState = status.copy(
-          branches = current.gitSyncState.branches,
-          pullRequests = current.gitSyncState.pullRequests,
-          isLoadingBranches = current.gitSyncState.isLoadingBranches,
-          isLoadingPulls = current.gitSyncState.isLoadingPulls,
-        )
+          branches = previous.branches,
+          pullRequests = previous.pullRequests,
+          isLoadingBranches = previous.isLoadingBranches,
+          isLoadingPulls = previous.isLoadingPulls,
+          selectedDiffPath = keepDiffPath,
+          selectedDiffText = if (keepDiffPath != null) previous.selectedDiffText else null,
+          isLoadingDiff = if (keepDiffPath != null) previous.isLoadingDiff else false,
+          lastOperationError = previous.lastOperationError,
+        ),
       )
     }
   }
@@ -1039,4 +1461,15 @@ internal suspend fun MainViewModel.persistMessagesSnapshot(chatId: String, messa
   } catch (error: Exception) {
     Log.e("MainViewModel", "Could not persist chat messages for chat $chatId.", error)
   }
+}
+
+internal fun nextUntitledWorkspaceName(existingNames: List<String>): String {
+  if (!existingNames.any { it.equals("Untitled", ignoreCase = true) }) {
+    return "Untitled"
+  }
+  var index = 2
+  while (existingNames.any { it.equals("Untitled $index", ignoreCase = true) }) {
+    index++
+  }
+  return "Untitled $index"
 }

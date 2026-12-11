@@ -187,6 +187,7 @@ class NavigationAndSettingsTest {
     composeRule.onNodeWithTag("page_card_terminal").assertIsDisplayed()
     composeRule.onNodeWithTag("page_card_files").assertIsDisplayed()
     composeRule.onNodeWithTag("page_card_ide").assertIsDisplayed()
+    composeRule.onNodeWithTag("page_card_git").assertIsDisplayed()
     composeRule.onNodeWithTag("page_card_browser").assertIsDisplayed()
     composeRule.onNodeWithTag("page_card_notes").assertIsDisplayed()
     composeRule.onNodeWithTag("page_card_private_space").assertIsDisplayed()
@@ -516,6 +517,7 @@ class NavigationAndSettingsTest {
       com.shellpilot.app.domain.model.WorkspaceTab.FILES,
       com.shellpilot.app.domain.model.WorkspaceTab.TERMINAL,
       com.shellpilot.app.domain.model.WorkspaceTab.IDE,
+      com.shellpilot.app.domain.model.WorkspaceTab.GIT,
       com.shellpilot.app.domain.model.WorkspaceTab.BROWSER,
       com.shellpilot.app.domain.model.WorkspaceTab.NOTES,
     ).forEach { tab ->

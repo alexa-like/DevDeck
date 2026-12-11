@@ -195,3 +195,67 @@ test("optional Vercel OAuth start/callback/exchange handles unconfigured and PKC
   assert.equal(exRes.statusCode, 200);
   assert.equal(exRes.json().access_token, "vcp_user_token");
 });
+
+test("telemetry store records chronological history with rolling latency and uptime metrics and supports KV hydration", async () => {
+  let tick = 1_700_000_000_000;
+  const kvWrites = [];
+  const store = new TelemetryStore({
+    nowMs: () => tick,
+    env: { KV_REST_API_URL: "https://kv.example.com", KV_REST_API_TOKEN: "tok_123" },
+    fetchImpl: async (url, init) => {
+      if (init && init.method === "POST") {
+        kvWrites.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ result: "OK" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ result: null }), { status: 200 });
+    },
+  });
+
+  const events = [
+    { providerId: "pollinations", modelId: "openai", ok: true, httpStatus: 200, latencyMs: 200 },
+    { providerId: "pollinations", modelId: "openai", ok: true, httpStatus: 200, latencyMs: 400 },
+    { providerId: "kilo-gateway-free", modelId: "qwen", ok: false, httpStatus: 503, latencyMs: 1200 },
+    { providerId: "pollinations", modelId: "openai", ok: true, httpStatus: 200, latencyMs: 300 },
+  ];
+
+  for (const body of events) {
+    tick += 10_000;
+    const res = await store.record(body, "127.0.0.1");
+    assert.equal(res.status, 202);
+  }
+
+  const snap = await store.snapshot();
+  assert.equal(snap.history.length, 4);
+  assert.equal(snap.history[0].latencyMs, 200);
+  assert.equal(snap.history[0].rollingUptimePercent, 100);
+  assert.equal(snap.history[2].ok, false);
+  assert.equal(snap.history[2].uptimePercent, 0);
+  assert.equal(snap.history[2].rollingUptimePercent, 66.7);
+  assert.equal(snap.history[3].rollingUptimePercent, 75);
+  assert.equal(snap.history[3].rollingAvgLatencyMs, 525);
+  assert.equal(kvWrites.length, 4);
+
+  const persistedBlob = kvWrites[kvWrites.length - 1];
+  const hydratedStore = new TelemetryStore({
+    nowMs: () => tick,
+    env: { KV_REST_API_URL: "https://kv.example.com", KV_REST_API_TOKEN: "tok_123" },
+    fetchImpl: async () => new Response(JSON.stringify({ result: persistedBlob }), { status: 200 }),
+  });
+  const hydratedSnap = await hydratedStore.snapshot();
+  assert.equal(hydratedSnap.modelCount, 2);
+  assert.equal(hydratedSnap.history.length, 4);
+  assert.equal(hydratedSnap.history[3].rollingUptimePercent, 75);
+});
+
+test("status dashboard HTML in public/ and vercel-backend/public/ stay identical and integrate Recharts", async () => {
+  const fs = await import("node:fs/promises");
+  const rootHtml = await fs.readFile(new URL("../../public/index.html", import.meta.url), "utf8");
+  const pkgHtml = await fs.readFile(new URL("../public/index.html", import.meta.url), "utf8");
+
+  assert.equal(rootHtml, pkgHtml);
+  assert.ok(rootHtml.includes("recharts@2.12.7/umd/Recharts.js"));
+  assert.ok(rootHtml.includes("Historical API Latency &amp; Uptime Trends"));
+  assert.ok(rootHtml.includes("ComposedChart"));
+  assert.ok(rootHtml.includes("shellpilot_backend_probe_history_v1"));
+});
+

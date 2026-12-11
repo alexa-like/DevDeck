@@ -56,6 +56,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.DrawerValue
@@ -118,6 +119,7 @@ import com.shellpilot.app.presentation.shell.components.BrowserPane
 import com.shellpilot.app.presentation.shell.components.DiffApprovalSheet
 import com.shellpilot.app.presentation.shell.components.ChatInputSandboxSelector
 import com.shellpilot.app.presentation.shell.components.FileEditorScreen
+import com.shellpilot.app.presentation.shell.components.GitWorkspacePane
 import com.shellpilot.app.presentation.shell.components.IdeWorkspacePane
 import com.shellpilot.app.presentation.shell.components.NotesPane
 import com.shellpilot.app.presentation.shell.components.ThemesScreen
@@ -126,6 +128,7 @@ import com.shellpilot.app.presentation.shell.components.FileExplorerPane
 import com.shellpilot.app.presentation.shell.components.FilesBreadcrumbHeader
 import com.shellpilot.app.presentation.shell.components.GitHubBranchPrSheet
 import com.shellpilot.app.presentation.shell.components.GitHubRepoPickerSheet
+import com.shellpilot.app.presentation.shell.components.GitHubWorkspaceHubSheet
 import com.shellpilot.app.presentation.shell.components.DraggableJarvisFloatingHud
 import com.shellpilot.app.presentation.shell.components.JarvisChatOverlay
 import com.shellpilot.app.presentation.shell.components.KeySlotEditorSheet
@@ -527,6 +530,12 @@ fun MainScreen(
                         onOpenConnectorsSettings = {
                           onEvent(MainUiEvent.OpenSettings(SettingsSection.CONNECTORS))
                         },
+                        onOpenGitHubHub = { initialTab ->
+                          onEvent(MainUiEvent.SetGitHubWorkspaceHubOpen(open = true, initialTab = initialTab))
+                        },
+                        onCreateUntitledWorkspace = {
+                          onEvent(MainUiEvent.CreateUntitledWorkspace)
+                        },
                         projectName = uiState.activeProject.name,
                         projectBranch = uiState.activeProject.branch,
                         userName = uiState.accountProfile.username.takeIf { it.isNotBlank() } ?: "Developer",
@@ -641,6 +650,39 @@ fun MainScreen(
                         browserController = browserController,
                       )
 
+                    WorkspaceTab.GIT ->
+                      GitWorkspacePane(
+                        project = uiState.activeProject,
+                        gitSyncState = uiState.gitSyncState,
+                        gitHubAuthState = uiState.gitHubAuthState,
+                        onRefreshStatus = { onEvent(MainUiEvent.RefreshGitStatus) },
+                        onInitRepo = { defaultBranch ->
+                          onEvent(MainUiEvent.GitInitRepository(defaultBranch))
+                        },
+                        onConfigureRemote = { remoteUrl ->
+                          onEvent(MainUiEvent.GitConfigureRemote(remoteUrl))
+                        },
+                        onSelectDiff = { path, staged ->
+                          onEvent(MainUiEvent.GitSelectDiffFile(path, staged))
+                        },
+                        onClearDiff = { onEvent(MainUiEvent.GitClearDiffSelection) },
+                        onStageFile = { path -> onEvent(MainUiEvent.GitStageFile(path)) },
+                        onStageAll = { onEvent(MainUiEvent.GitStageAll) },
+                        onUnstageFile = { path -> onEvent(MainUiEvent.GitUnstageFile(path)) },
+                        onDiscardFile = { path -> onEvent(MainUiEvent.GitDiscardFile(path)) },
+                        onCommitChanges = { message, pushAfterCommit ->
+                          onEvent(MainUiEvent.GitCommitChanges(message, pushAfterCommit))
+                        },
+                        onPullChanges = { onEvent(MainUiEvent.GitPullChanges) },
+                        onPushChanges = { onEvent(MainUiEvent.GitPushChanges()) },
+                        onFetchRemote = { onEvent(MainUiEvent.GitFetchRemote) },
+                        onCheckoutBranch = { branchName, createIfMissing ->
+                          onEvent(MainUiEvent.GitCheckoutBranch(branchName, createIfMissing))
+                        },
+                        onOpenGitHubRepoPicker = { onEvent(MainUiEvent.SetGitRepoSheetOpen(true)) },
+                        onOpenBranchPrSheet = { onEvent(MainUiEvent.SetBranchPrSheetOpen(true)) },
+                      )
+
                     WorkspaceTab.NOTES ->
                       NotesPane(
                         notes = uiState.notes,
@@ -669,6 +711,8 @@ fun MainScreen(
 
         if (!isPagesSwitcherOpen) {
           DraggableFloatingPagesSwitcherButton(
+            activeTab = uiState.activeTab,
+            hasGitChanges = uiState.gitSyncState.changes.isNotEmpty(),
             xFraction = uiState.floatingSwitcherXFraction,
             yFraction = uiState.floatingSwitcherYFraction,
             containerWidthPx = containerWidthPx,
@@ -778,10 +822,27 @@ fun MainScreen(
       onRenameProject = { id, newName -> onEvent(MainUiEvent.RenameProject(id, newName)) },
       onDeleteProject = { id -> onEvent(MainUiEvent.DeleteProject(id)) },
       allowCreateProject = allowWorkspaceCreationInSwitcher,
+      onOpenGitHubHub = {
+        onEvent(MainUiEvent.SetGitHubWorkspaceHubOpen(open = true, initialTab = 0))
+      },
       onDismiss = {
         allowWorkspaceCreationInSwitcher = false
         onEvent(MainUiEvent.SetProjectSwitcherOpen(false))
       },
+    )
+  }
+
+  if (uiState.isGitHubWorkspaceHubOpen) {
+    GitHubWorkspaceHubSheet(
+      gitHubAuthState = uiState.gitHubAuthState,
+      repos = uiState.gitHubRepos,
+      isLoadingRepos = uiState.isLoadingRepos,
+      isCreatingRepo = uiState.isCreatingGitHubRepo,
+      isCloningRepo = uiState.isCloningRepo,
+      activeProject = uiState.activeProject,
+      initialTab = uiState.gitHubWorkspaceHubInitialTab,
+      onEvent = onEvent,
+      onDismiss = { onEvent(MainUiEvent.SetGitHubWorkspaceHubOpen(false)) },
     )
   }
 
@@ -1103,6 +1164,8 @@ private fun MarketTelemetryStrip(
 
 @Composable
 private fun DraggableFloatingPagesSwitcherButton(
+  activeTab: WorkspaceTab,
+  hasGitChanges: Boolean,
   xFraction: Float,
   yFraction: Float,
   containerWidthPx: Float,
@@ -1112,7 +1175,7 @@ private fun DraggableFloatingPagesSwitcherButton(
   modifier: Modifier = Modifier,
 ) {
   val density = LocalDensity.current
-  val buttonSizeDp = 44.dp
+  val buttonSizeDp = 48.dp
   val buttonSizePx = with(density) { buttonSizeDp.toPx() }
   val marginPx = with(density) { 12.dp.toPx() }
   val topInsetPx = WindowInsets.statusBars.getTop(density).toFloat()
@@ -1138,10 +1201,16 @@ private fun DraggableFloatingPagesSwitcherButton(
   val activeTheme = ShellTheme.appTheme
 
   Surface(
-    shape = RoundedCornerShape(14.dp),
-    color = activeTheme.surfaceSolid.copy(alpha = 0.94f),
-    border = BorderStroke(1.dp, activeTheme.border),
-    tonalElevation = 0.dp,
+    shape = RoundedCornerShape(15.dp),
+    color = activeTheme.surfaceSolid.copy(alpha = 0.96f),
+    border =
+      BorderStroke(
+        width = 1.25.dp,
+        color =
+          if (isDragging) MaterialTheme.colorScheme.primary
+          else MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
+      ),
+    tonalElevation = 2.dp,
     shadowElevation = 6.dp,
     modifier =
       modifier
@@ -1192,13 +1261,34 @@ private fun DraggableFloatingPagesSwitcherButton(
         }
         .testTag("pages_switcher_fab"),
   ) {
-    Box(contentAlignment = Alignment.Center) {
-      Icon(
-        imageVector = Icons.Outlined.GridView,
-        contentDescription = cdOpenPages,
-        tint = activeTheme.textPrimary,
-        modifier = Modifier.size(20.dp),
-      )
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+      Box(
+        modifier =
+          Modifier.size(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.Layers,
+          contentDescription = cdOpenPages,
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(21.dp),
+        )
+      }
+      if (hasGitChanges || activeTab != WorkspaceTab.AGENT) {
+        Box(
+          modifier =
+            Modifier.align(Alignment.TopEnd)
+              .padding(top = 6.dp, end = 6.dp)
+              .size(7.dp)
+              .clip(CircleShape)
+              .background(
+                if (hasGitChanges) ShellTheme.colors.diffAddedText
+                else MaterialTheme.colorScheme.primary
+              ),
+        )
+      }
     }
   }
 }
@@ -1224,6 +1314,7 @@ private fun ShellNavigationRail(
           WorkspaceTab.TERMINAL ->
             if (selected) Icons.Filled.Terminal else Icons.Outlined.Terminal
           WorkspaceTab.IDE -> if (selected) Icons.Filled.Code else Icons.Outlined.Code
+          WorkspaceTab.GIT -> Icons.AutoMirrored.Outlined.CallSplit
           WorkspaceTab.BROWSER ->
             if (selected) Icons.Filled.Language else Icons.Outlined.Language
           WorkspaceTab.NOTES ->

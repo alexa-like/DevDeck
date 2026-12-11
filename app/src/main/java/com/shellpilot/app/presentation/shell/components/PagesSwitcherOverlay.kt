@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.Close
@@ -82,6 +83,7 @@ enum class SwitcherPageId(
   TERMINAL("terminal", "Terminal", WorkspaceTab.TERMINAL),
   FILES("files", "Files", WorkspaceTab.FILES),
   IDE("ide", "IDE", WorkspaceTab.IDE),
+  GIT("git", "Git", WorkspaceTab.GIT),
   BROWSER("browser", "Browser", WorkspaceTab.BROWSER),
   NOTES("notes", "Notes", WorkspaceTab.NOTES),
   PRIVATE_SPACE("private_space", "Private Space", null),
@@ -128,7 +130,7 @@ fun PagesSwitcherOverlay(
       // Header
       Row(
         modifier =
-          Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
+          Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
@@ -140,9 +142,11 @@ fun PagesSwitcherOverlay(
           )
           Spacer(modifier = Modifier.height(2.dp))
           Text(
-            text = stringResource(R.string.pages_subtitle),
+            text = "${uiState.activeProject.name} · ${stringResource(R.string.pages_subtitle)}",
             style = MaterialTheme.typography.bodySmall,
             color = ShellTheme.colors.secondaryText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
         }
 
@@ -192,9 +196,9 @@ fun PagesSwitcherOverlay(
 
       LazyVerticalGrid(
         columns = GridCells.Fixed(if (isGridView) 2 else 1),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.weight(1f).fillMaxWidth().testTag("pages_switcher_grid"),
       ) {
         itemsIndexed(
@@ -308,6 +312,7 @@ private fun PagePreviewCard(
       SwitcherPageId.TERMINAL -> Icons.Outlined.Terminal
       SwitcherPageId.FILES -> Icons.Outlined.Folder
       SwitcherPageId.IDE -> Icons.Outlined.Code
+      SwitcherPageId.GIT -> Icons.AutoMirrored.Outlined.CallSplit
       SwitcherPageId.BROWSER -> Icons.Outlined.Language
       SwitcherPageId.NOTES -> Icons.Outlined.Description
       SwitcherPageId.PRIVATE_SPACE -> Icons.Outlined.Lock
@@ -321,10 +326,10 @@ private fun PagePreviewCard(
       else -> ShellTheme.colors.border
     }
 
-  val cardHeight = if (isGridView) 172.dp else 104.dp
+  val cardHeight = if (isGridView) 132.dp else 98.dp
 
   Surface(
-    shape = RoundedCornerShape(18.dp),
+    shape = RoundedCornerShape(16.dp),
     color =
       if (isAvailable) MaterialTheme.colorScheme.surface
       else ShellTheme.colors.surfaceSubtle.copy(alpha = 0.65f),
@@ -336,12 +341,12 @@ private fun PagePreviewCard(
         .fillMaxWidth()
         .height(cardHeight)
         .alpha(if (isAvailable) 1f else 0.56f)
-        .clip(RoundedCornerShape(18.dp))
+        .clip(RoundedCornerShape(16.dp))
         .clickable(onClick = onClick)
         .testTag("page_card_${page.tagSuffix}"),
   ) {
     Column(
-      modifier = Modifier.fillMaxSize().padding(14.dp),
+      modifier = Modifier.fillMaxSize().padding(if (isGridView) 10.dp else 14.dp),
       verticalArrangement = Arrangement.SpaceBetween,
     ) {
       // Card Header
@@ -557,9 +562,48 @@ private fun PageCardPreviewBody(
             text = latest?.path ?: "Open file in syntax editor",
             style = ShellCodeTextStyles.codeSnippet,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = if (isGridView) 2 else 1,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+          )
+        }
+      }
+    }
+
+    SwitcherPageId.GIT -> {
+      val git = uiState.gitSyncState
+      val statusLabel =
+        if (git.isGitRepoInitialized) {
+          "${git.branch} · ${git.changes.size} change(s)"
+        } else {
+          git.boundRepoFullName ?: "${uiState.activeProject.name} · Git"
+        }
+      val detailLine =
+        git.changes.firstOrNull()?.path
+          ?: git.commits.firstOrNull()?.message
+          ?: if (git.isGitRepoInitialized) "Clean working tree" else "Initialize or pull repo"
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+          text = statusLabel,
+          style = ShellCodeTextStyles.toolBadge,
+          color =
+            if (git.changes.isNotEmpty()) MaterialTheme.colorScheme.primary
+            else ShellTheme.colors.diffAddedText,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = ShellTheme.colors.surfaceSubtle,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text = detailLine,
+            style = ShellCodeTextStyles.codeSnippet,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
           )
         }
       }
@@ -573,7 +617,7 @@ private fun PageCardPreviewBody(
         else uiState.browserState.currentUrl
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-          text = "$tabCount ${if (tabCount == 1) "tab" else "tabs"} · $tabLabel",
+          text = "Shared · $tabCount ${if (tabCount == 1) "tab" else "tabs"} · $tabLabel",
           style = ShellCodeTextStyles.toolBadge,
           color = MaterialTheme.colorScheme.primary,
           maxLines = 1,
@@ -588,9 +632,9 @@ private fun PageCardPreviewBody(
             text = urlLabel,
             style = ShellCodeTextStyles.codeSnippet,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = if (isGridView) 2 else 1,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
           )
         }
       }
@@ -601,8 +645,8 @@ private fun PageCardPreviewBody(
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
           text =
-            if (latestNote != null) "${uiState.notes.size} notes · ${latestNote.topic}"
-            else "Workspace Notepad",
+            if (latestNote != null) "Shared · ${uiState.notes.size} notes · ${latestNote.topic}"
+            else "Shared Notepad",
           style = ShellCodeTextStyles.toolBadge,
           color =
             if (latestNote != null) MaterialTheme.colorScheme.primary
@@ -619,9 +663,9 @@ private fun PageCardPreviewBody(
             text = latestNote?.title?.ifBlank { "Untitled Note" } ?: "Write formatted notes & topics",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = if (isGridView) 2 else 1,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
           )
         }
       }

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
@@ -72,6 +73,7 @@ fun ProjectSwitcherSheet(
   onRenameProject: (projectId: String, newName: String) -> Unit,
   onDeleteProject: (projectId: String) -> Unit,
   allowCreateProject: Boolean = true,
+  onOpenGitHubHub: (() -> Unit)? = null,
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -107,12 +109,36 @@ fun ProjectSwitcherSheet(
           style = ShellCodeTextStyles.toolBadge,
           color = MaterialTheme.colorScheme.onSurface,
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          if (allowCreateProject) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          if (onOpenGitHubHub != null) {
             OutlinedButton(
-              onClick = { showCreateForm = !showCreateForm },
+              onClick = {
+                onDismiss()
+                onOpenGitHubHub()
+              },
               shape = MaterialTheme.shapes.extraSmall,
               border = BorderStroke(1.dp, ShellTheme.colors.border),
+              modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.CloudDownload,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text("GitHub", style = MaterialTheme.typography.labelSmall)
+            }
+          }
+          if (allowCreateProject) {
+            Button(
+              onClick = {
+                onCreateProject("", "main", "node:22-alpine")
+                onDismiss()
+              },
+              shape = MaterialTheme.shapes.extraSmall,
               modifier =
                 Modifier.heightIn(min = 48.dp).testTag("toggle_create_project_button"),
             ) {
@@ -125,7 +151,6 @@ fun ProjectSwitcherSheet(
               Text("New Workspace", style = MaterialTheme.typography.labelSmall)
             }
           }
-          Spacer(modifier = Modifier.width(4.dp))
           IconButton(onClick = onDismiss) {
             Icon(
               imageVector = Icons.Outlined.Close,
