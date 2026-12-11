@@ -636,8 +636,8 @@ class OpenCodeKiloCliAdapter(
               val display = obj.optString("name").trim().ifBlank { fullId }
               val costObj = obj.optJSONObject("cost")
               val hasCost = costObj != null && costObj.has("input") && costObj.has("output")
-              val inputCost = if (hasCost) costObj!!.optDouble("input").takeIf { !it.isNaN() } else null
-              val outputCost = if (hasCost) costObj!!.optDouble("output").takeIf { !it.isNaN() } else null
+              val inputCost = if (hasCost) costObj.optDouble("input").takeIf { !it.isNaN() } else null
+              val outputCost = if (hasCost) costObj.optDouble("output").takeIf { !it.isNaN() } else null
               val isFree =
                 (inputCost != null && outputCost != null && inputCost == 0.0 && outputCost == 0.0) ||
                   fullId.lowercase(Locale.US).contains(":free") ||

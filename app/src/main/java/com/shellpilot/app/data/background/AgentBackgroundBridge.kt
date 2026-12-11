@@ -494,7 +494,7 @@ object AgentBackgroundBridge {
       is AgentToolCall.RunCommand ->
         "Run in ${toolCall.workingDir}: ${toolCall.command}"
       is AgentToolCall.GitSync ->
-        "Git ${toolCall.action.name.lowercase()}: ${toolCall.commitMessage?.takeIf { it.isNotBlank() } ?: toolCall.repoFullName}"
+        "Git ${toolCall.action.name.lowercase()}: ${toolCall.commitMessage.takeIf { it.isNotBlank() } ?: toolCall.repoFullName}"
       is AgentToolCall.Extension ->
         "${toolCall.toolName}: ${fallbackDetail.ifBlank { toolCall.argumentsJson }}"
       else -> fallbackDetail.ifBlank { toolCall.toolName }
