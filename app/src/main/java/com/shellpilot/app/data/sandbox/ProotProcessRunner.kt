@@ -20,6 +20,17 @@ class ProotProcessRunner(
   val linuxManager: ProotLinuxManager = ProotLinuxManager(context),
 ) {
 
+  val runtimeManager: LinuxRuntimeManager = LinuxRuntimeManager(context, linuxManager)
+
+  fun sessionManager(): LinuxSessionManager = runtimeManager.sessionManager
+
+  fun performHealthCheck(): LinuxRuntimeHealthReport = runtimeManager.performHealthCheck()
+
+  fun resetRuntimeKeepingProjects(): Result<Unit> = runtimeManager.resetRuntimeKeepingProjects()
+
+  suspend fun installToolchain(tool: String, onLog: (String) -> Unit): Result<String> =
+    runtimeManager.installToolchainPackage(tool, onLog)
+
   fun initializeIfNeeded() = linuxManager.initializeIfNeeded()
 
   fun isAvailable(): Boolean = linuxManager.isProotAvailable()

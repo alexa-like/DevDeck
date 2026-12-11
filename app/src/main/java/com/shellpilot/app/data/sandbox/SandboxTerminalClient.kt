@@ -274,6 +274,35 @@ class SandboxTerminalClient(
     return res
   }
 
+  override suspend fun installToolchain(tool: String): Result<String> {
+    val runner =
+      prootRunner
+        ?: return Result.failure(IllegalStateException("On-device PRoot runner unavailable."))
+    appendLine(TerminalStreamKind.SYSTEM, "\u001B[36m[runtime] installing $tool...\u001B[0m")
+    val res = runner.installToolchain(tool) { line ->
+      appendLine(TerminalStreamKind.STDOUT, line)
+    }
+    res.onSuccess {
+      appendLine(TerminalStreamKind.SYSTEM, "\u001B[32m[runtime] $it\u001B[0m")
+    }.onFailure { err ->
+      appendLine(TerminalStreamKind.STDERR, "\u001B[31m[runtime] ${err.message}\u001B[0m")
+    }
+    return res
+  }
+
+  override fun resetRuntimeKeepingProjects(): Result<Unit> {
+    val runner =
+      prootRunner
+        ?: return Result.failure(IllegalStateException("On-device PRoot runner unavailable."))
+    val res = runner.resetRuntimeKeepingProjects()
+    res.onSuccess {
+      appendLine(TerminalStreamKind.SYSTEM, "\u001B[32m[runtime] Reset complete. User projects preserved.\u001B[0m")
+    }.onFailure { err ->
+      appendLine(TerminalStreamKind.STDERR, "\u001B[31m[runtime reset failed] ${err.message}\u001B[0m")
+    }
+    return res
+  }
+
   override suspend fun connectRemote(
     endpointWss: String,
     sessionToken: String,

@@ -383,6 +383,10 @@ interface SandboxTransport {
     command: String = ProotDiagnosticReport.DEFAULT_DIAGNOSTIC_COMMAND,
   ): Result<CommandExecutionResult> =
     Result.failure(UnsupportedOperationException("On-device PRoot runtime requires Android Context."))
+  suspend fun installToolchain(tool: String): Result<String> =
+    Result.failure(UnsupportedOperationException("Toolchain installation unavailable."))
+  fun resetRuntimeKeepingProjects(): Result<Unit> =
+    Result.failure(UnsupportedOperationException("Reset runtime unavailable."))
 
   fun observePtyActive(): StateFlow<Boolean> = MutableStateFlow(false)
   fun isLocalProotReady(): Boolean = false

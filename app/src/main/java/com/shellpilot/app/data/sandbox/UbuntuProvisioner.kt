@@ -1141,6 +1141,29 @@ class UbuntuProvisioner(
     }
   }
 
+  fun resetRuntimeKeepingProjects(rootfsDir: File): Result<Unit> {
+    return runCatching {
+      val projectsDir = File(rootfsDir, "root/projects")
+      val backupProjects = File(rootfsDir.parentFile, "projects_preserve_backup")
+      if (projectsDir.exists() && projectsDir.isDirectory) {
+        if (backupProjects.exists()) backupProjects.deleteRecursively()
+        backupProjects.mkdirs()
+        projectsDir.listFiles()?.forEach { project ->
+          copyProjectEntry(project, File(backupProjects, project.name))
+        }
+      }
+      File(rootfsDir, "tmp").deleteRecursively()
+      File(rootfsDir, "var/cache").deleteRecursively()
+      if (backupProjects.exists()) {
+        projectsDir.mkdirs()
+        backupProjects.listFiles()?.forEach { project ->
+          mergeProjectEntryIfMissing(project, File(projectsDir, project.name))
+        }
+        backupProjects.deleteRecursively()
+      }
+    }
+  }
+
   fun ensureRootfsBaselineConfig(rootfsDir: File) {
     val etcDir = File(rootfsDir, "etc").apply { mkdirs() }
     val resolv = File(etcDir, "resolv.conf")

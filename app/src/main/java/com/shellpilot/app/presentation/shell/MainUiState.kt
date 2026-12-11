@@ -457,6 +457,8 @@ sealed interface MainUiEvent {
   data class RunProotDiagnostic(
     val command: String = ProotDiagnosticReport.DEFAULT_DIAGNOSTIC_COMMAND,
   ) : MainUiEvent
+  data class InstallToolchainPackage(val toolName: String) : MainUiEvent
+  data object ResetRuntimePreservingProjects : MainUiEvent
   data object CheckForAppUpdates : MainUiEvent
   data object DownloadAppUpdate : MainUiEvent
   data class UpdateFloatingButtonPosition(val xFraction: Float, val yFraction: Float) : MainUiEvent

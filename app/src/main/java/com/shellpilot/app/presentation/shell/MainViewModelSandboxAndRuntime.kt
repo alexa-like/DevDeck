@@ -664,6 +664,22 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
       }
     }
 
+    is MainUiEvent.InstallToolchainPackage -> {
+      viewModelScopeLaunch {
+        sandboxTransport.installToolchain(event.toolName)
+        val snapshot = sandboxTransport.refreshProotEnvironment()
+        _uiState.update { it.copy(prootEnvironment = snapshot) }
+      }
+    }
+
+    is MainUiEvent.ResetRuntimePreservingProjects -> {
+      viewModelScopeLaunch {
+        sandboxTransport.resetRuntimeKeepingProjects()
+        val snapshot = sandboxTransport.refreshProotEnvironment()
+        _uiState.update { it.copy(prootEnvironment = snapshot) }
+      }
+    }
+
     is MainUiEvent.RefreshCliProviders -> {
       viewModelScopeLaunch { refreshCliProvidersInternal() }
     }
