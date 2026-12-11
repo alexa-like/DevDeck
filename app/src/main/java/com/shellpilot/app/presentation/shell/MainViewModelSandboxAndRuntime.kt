@@ -11,6 +11,7 @@ import com.shellpilot.app.domain.model.SandboxUsageSnapshot
 import com.shellpilot.app.domain.model.SavedSandboxProviderConfig
 import com.shellpilot.app.domain.model.WorkspaceTab
 import com.shellpilot.app.presentation.shell.components.CUSTOM_SANDBOX_SELECTION_ID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.update
 
 internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boolean {
@@ -922,6 +923,11 @@ internal suspend fun MainViewModel.refreshCliProvidersInternal() {
   _uiState.update { it.copy(isRefreshingCliProviders = true) }
   try {
     registry.refreshAll()
+  } catch (ce: CancellationException) {
+    throw ce
+  } catch (t: Throwable) {
+    val msg = (t.message?.takeIf { it.isNotBlank() } ?: "Failed to refresh CLI providers.").take(240)
+    _uiState.update { it.copy(activeNotification = nextNotification(msg, NotificationTone.ERROR)) }
   } finally {
     _uiState.update { it.copy(isRefreshingCliProviders = false) }
   }

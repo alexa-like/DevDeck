@@ -78,6 +78,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -202,6 +203,7 @@ class MainViewModel(
             ),
         connectorRepository = connectorRepository,
       )
+    val userPreferencesRepository = UserPreferencesRepository.create(application)
     val cliExecutor: CliProcessExecutor =
       (sandboxTransport as? SandboxTerminalClient)?.prootProcessRunnerOrNull()?.let { runner ->
         ProotCliProcessExecutor(runner)
@@ -225,7 +227,6 @@ class MainViewModel(
       )
     val keylessWebSearchClient = KeylessWebSearchClient()
     val workspaceRepository = PersistentWorkspaceRepository(workspaceDao, fileRepository)
-    val userPreferencesRepository = UserPreferencesRepository.create(application)
     val livePreviewManager =
       LivePreviewManager(
         fileRepository = fileRepository,
@@ -409,10 +410,27 @@ class MainViewModel(
     )
   val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
+  private val backgroundExceptionHandler =
+    CoroutineExceptionHandler { _, throwable ->
+      Log.e("MainViewModel", "Unhandled background coroutine error", throwable)
+      val errMsg = (throwable.message?.takeIf { it.isNotBlank() } ?: "Operation failed unexpectedly.").take(240)
+      _uiState.update { state ->
+        state.copy(
+          isRefreshingCliProviders = false,
+          activeNotification = nextNotification(errMsg, NotificationTone.ERROR),
+        )
+      }
+    }
+
   internal fun viewModelScopeLaunch(
     context: CoroutineContext = EmptyCoroutineContext,
     block: suspend CoroutineScope.() -> Unit,
-  ): Job = viewModelScope.launch(context = context, block = block)
+  ): Job {
+    val safeContext =
+      if (context[CoroutineExceptionHandler] != null) context
+      else backgroundExceptionHandler + context
+    return viewModelScope.launch(context = safeContext, block = block)
+  }
 
   internal fun <T> Flow<T>.launchInScope(vm: MainViewModel): Job =
     this.launchIn(vm.viewModelScope)
@@ -606,7 +624,7 @@ class MainViewModel(
         _uiState.update { it.copy(sharedBackendUrl = prefs.sharedBackendUrl) }
         val configuredBackend = effectiveBackendUrl(prefs.sharedBackendUrl)
         if (configuredBackend.isNotBlank()) {
-          viewModelScope.launch {
+          viewModelScopeLaunch {
             syncSharedBackendInternal(configuredBackend, silent = true)
           }
         }
@@ -619,7 +637,7 @@ class MainViewModel(
         if (enableStartupAutoProbe) {
           triggerAutoModelProbeSweep(notify = false)
           if (cliProviderRegistry != null) {
-            viewModelScope.launch { refreshCliProvidersInternal() }
+            viewModelScopeLaunch { refreshCliProvidersInternal() }
           }
         }
       }
@@ -1115,10 +1133,10 @@ class MainViewModel(
           )
         }
         if (event.section == SettingsSection.SANDBOX || event.section == null) {
-          viewModelScope.launch { refreshSandboxUsageInternal(fetchRemote = false) }
+          viewModelScopeLaunch { refreshSandboxUsageInternal(fetchRemote = false) }
         }
         if (event.section == SettingsSection.CLI_PROVIDERS) {
-          viewModelScope.launch { refreshCliProvidersInternal() }
+          viewModelScopeLaunch { refreshCliProvidersInternal() }
         }
       }
 
@@ -1145,10 +1163,10 @@ class MainViewModel(
           )
         }
         if (event.section == SettingsSection.SANDBOX) {
-          viewModelScope.launch { refreshSandboxUsageInternal(fetchRemote = false) }
+          viewModelScopeLaunch { refreshSandboxUsageInternal(fetchRemote = false) }
         }
         if (event.section == SettingsSection.CLI_PROVIDERS) {
-          viewModelScope.launch { refreshCliProvidersInternal() }
+          viewModelScopeLaunch { refreshCliProvidersInternal() }
         }
       }
 

@@ -5,6 +5,8 @@ import android.app.Application
 import android.os.Bundle
 import com.shellpilot.app.data.background.AgentBackgroundBridge
 import com.shellpilot.app.data.local.prefs.UserPreferencesRepository
+import android.util.Log
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,7 +15,14 @@ import kotlinx.coroutines.launch
 
 class ShellPilotApplication : Application() {
 
-  private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val appScope =
+    CoroutineScope(
+      SupervisorJob() +
+        Dispatchers.IO +
+        CoroutineExceptionHandler { _, t ->
+          Log.e("ShellPilotApplication", "Unhandled appScope error", t)
+        }
+    )
   private var startedActivityCount = 0
 
   override fun onCreate() {

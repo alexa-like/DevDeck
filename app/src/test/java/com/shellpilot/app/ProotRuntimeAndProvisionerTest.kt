@@ -898,6 +898,28 @@ class ProotRuntimeAndProvisionerTest {
   }
 
   @Test
+  fun `ubuntu baseline replaces loopback resolv conf and writes resilient npmrc`() {
+    val rootfs = tempFolder.newFolder("rootfs_loopback_resolv")
+    val resolv = File(rootfs, "etc/resolv.conf").apply {
+      parentFile?.mkdirs()
+      writeText("# systemd stub\nnameserver 127.0.0.53\noptions edns0 trust-ad\n")
+    }
+
+    UbuntuProvisioner().ensureRootfsBaselineConfig(rootfs, repairNpmPermissions = false)
+
+    val resolvText = resolv.readText()
+    assertTrue(resolvText.contains("nameserver 8.8.8.8"))
+    assertTrue(resolvText.contains("nameserver 1.1.1.1"))
+    assertFalse(resolvText.contains("127.0.0.53"))
+
+    val npmrcText = File(rootfs, "root/.npmrc").readText()
+    assertTrue(npmrcText.contains("prefix=/root/.npm-global"))
+    assertTrue(npmrcText.contains("fetch-retries=5"))
+    assertTrue(npmrcText.contains("maxsockets=3"))
+    assertTrue(npmrcText.contains("audit=false"))
+  }
+
+  @Test
   fun `default runtime diagnostic checks general developer tools only`() {
     val command = ProotDiagnosticReport.DEFAULT_DIAGNOSTIC_COMMAND
     assertTrue(command.contains("node -v"))

@@ -422,4 +422,19 @@ class MainViewModelTest {
       )
       assertEquals("global_auto", prefs.getString("llm_chat_model_selection", null))
     }
+
+  @Test
+  fun `viewModelScopeLaunch catches unexpected coroutine exceptions and posts error notification`() =
+    runBlocking {
+      val app = ApplicationProvider.getApplicationContext<Application>()
+      val vm = MainViewModel(app)
+      vm.viewModelScopeLaunch {
+        throw IllegalStateException("Unexpected install pipeline crash")
+      }.join()
+
+      val notification = vm.uiState.value.activeNotification
+      assertNotNull(notification)
+      assertTrue(notification!!.message.contains("Unexpected install pipeline crash"))
+      assertFalse(vm.uiState.value.isRefreshingCliProviders)
+    }
 }

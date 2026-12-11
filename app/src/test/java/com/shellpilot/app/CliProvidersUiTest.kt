@@ -255,4 +255,37 @@ class CliProvidersUiTest {
     composeRule.onNodeWithTag("provider_card_cli-opencode").assertDoesNotExist()
     composeRule.onNodeWithText("OpenCode CLI").assertDoesNotExist()
   }
+
+  @Test
+  fun `CliProvidersPane keeps install logs visible after install failure`() {
+    val state =
+      MainUiState(
+        activeProject = sampleProject,
+        projects = listOf(sampleProject),
+        activeSettingsSection = SettingsSection.CLI_PROVIDERS,
+        prootEnvironment = ProotEnvironmentSnapshot(hasProotBinary = true, hasProotLoaderBinary = true, isRootfsReady = true),
+        cliProviderStates =
+          mapOf(
+            "opencode" to
+              CliProviderRuntimeState(
+                definition = CliProviderCatalog.OPENCODE,
+                installStatus = CliInstallStatus.ERROR,
+                isInstalling = false,
+                installLogLines = listOf("npm http fetch GET 200", "npm error code ENOTEMPTY"),
+                lastError = "npm error code ENOTEMPTY",
+                lastErrorKind = com.shellpilot.app.domain.model.CliErrorKind.PROCESS_FAILED,
+              )
+          ),
+      )
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = false) {
+        CliProvidersPane(uiState = state, onEvent = {})
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("cli_error_opencode").assertIsDisplayed()
+    composeRule.onNodeWithTag("cli_install_log_opencode").assertIsDisplayed()
+  }
 }

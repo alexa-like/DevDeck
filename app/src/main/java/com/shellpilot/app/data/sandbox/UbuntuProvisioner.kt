@@ -120,7 +120,7 @@ class UbuntuProvisioner(
           )
         }
 
-        ensureRootfsBaselineConfig(rootfsDir)
+        ensureRootfsBaselineConfig(rootfsDir, repairNpmPermissions = true)
         awaitPauseBoundary()
 
         updateProgress(
@@ -207,7 +207,7 @@ class UbuntuProvisioner(
           return@withContext Result.failure(IllegalStateException(msg))
         }
 
-        ensureRootfsBaselineConfig(rootfsDir)
+        ensureRootfsBaselineConfig(rootfsDir, repairNpmPermissions = true)
         awaitPauseBoundary()
 
         var alreadyVerified = false
@@ -324,7 +324,7 @@ class UbuntuProvisioner(
           appendLog("[rootfs] Ubuntu 24.04 ARM64 rootfs already extracted at ${rootfsDir.absolutePath}")
         }
 
-        ensureRootfsBaselineConfig(rootfsDir)
+        ensureRootfsBaselineConfig(rootfsDir, repairNpmPermissions = true)
         awaitPauseBoundary()
 
         if (!forceReinstall && hasAptToolsReady(rootfsDir)) {
@@ -1052,7 +1052,7 @@ class UbuntuProvisioner(
         }
       }
 
-      ensureRootfsBaselineConfig(stagingDir)
+      ensureRootfsBaselineConfig(stagingDir, repairNpmPermissions = true)
       File(stagingDir, MARKER_ROOTFS_READY)
         .writeText("extracted_at=${System.currentTimeMillis()}\n")
 
@@ -1516,13 +1516,24 @@ class UbuntuProvisioner(
     }
   }
 
-  fun ensureRootfsBaselineConfig(rootfsDir: File) {
+  fun ensureRootfsBaselineConfig(
+    rootfsDir: File,
+    repairNpmPermissions: Boolean = false,
+  ) {
     val etcDir = File(rootfsDir, "etc").apply { mkdirs() }
     val resolv = File(etcDir, "resolv.conf")
     if (Files.isSymbolicLink(resolv.toPath())) {
       Files.delete(resolv.toPath())
     }
-    if (!resolv.exists() || resolv.readText().isBlank()) {
+    val hasRoutableNameserver =
+      resolv.exists() &&
+        runCatching { resolv.readLines() }
+          .getOrDefault(emptyList())
+          .map { it.trim() }
+          .filter { it.startsWith("nameserver") && !it.startsWith("#") }
+          .mapNotNull { line -> line.split(Regex("\\s+")).getOrNull(1) }
+          .any { addr -> addr.isNotBlank() && !addr.startsWith("127.") && addr != "::1" && addr != "0.0.0.0" }
+    if (!hasRoutableNameserver) {
       resolv.writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
     }
 
@@ -1664,19 +1675,34 @@ class UbuntuProvisioner(
     }
 
     // 8. Configure npm to install global packages into /root/.npm-global avoiding /usr permission issues
-    runCatching {
-      File(rootDir, ".npm").walkTopDown().forEach {
-        it.setReadable(true, false)
-        it.setWritable(true, false)
-        if (it.isDirectory) it.setExecutable(true, false)
-      }
-      npmGlobal.walkTopDown().forEach {
-        it.setReadable(true, false)
-        it.setWritable(true, false)
-        if (it.isDirectory) it.setExecutable(true, false)
+    if (repairNpmPermissions) {
+      runCatching {
+        File(rootDir, ".npm").walkTopDown().forEach {
+          it.setReadable(true, false)
+          it.setWritable(true, false)
+          if (it.isDirectory) it.setExecutable(true, false)
+        }
+        npmGlobal.walkTopDown().forEach {
+          it.setReadable(true, false)
+          it.setWritable(true, false)
+          if (it.isDirectory) it.setExecutable(true, false)
+        }
       }
     }
-    val npmrcContent = "prefix=/root/.npm-global\ncache=/root/.npm\n"
+    val npmrcContent =
+      """
+      prefix=/root/.npm-global
+      cache=/root/.npm
+      fund=false
+      audit=false
+      update-notifier=false
+      progress=false
+      fetch-retries=5
+      fetch-retry-mintimeout=2000
+      fetch-retry-maxtimeout=30000
+      fetch-timeout=120000
+      maxsockets=3
+      """.trimIndent() + "\n"
     File(rootDir, ".npmrc").apply {
       writeText(npmrcContent)
       setReadable(true, false)

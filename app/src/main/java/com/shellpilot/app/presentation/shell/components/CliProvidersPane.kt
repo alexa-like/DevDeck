@@ -398,7 +398,7 @@ private fun CliProviderCard(
           modifier = Modifier.fillMaxWidth().testTag("cli_error_$cliId"),
         ) {
           Text(
-            text = "${state.lastErrorKind.name}: ${state.lastError}",
+            text = "${state.lastErrorKind.name}: ${state.lastError.take(500)}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.padding(10.dp),
@@ -429,7 +429,12 @@ private fun CliProviderCard(
         }
       }
 
-      if (state.isInstalling && state.installLogLines.isNotEmpty()) {
+      val showInstallLogs =
+        state.installLogLines.isNotEmpty() &&
+          (state.isInstalling ||
+            state.installStatus == CliInstallStatus.ERROR ||
+            !state.lastError.isNullOrBlank())
+      if (showInstallLogs) {
         Surface(
           shape = MaterialTheme.shapes.extraSmall,
           color = ShellTheme.colors.surfaceSubtle,

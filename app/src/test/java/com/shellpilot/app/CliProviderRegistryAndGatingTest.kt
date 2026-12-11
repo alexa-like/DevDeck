@@ -492,6 +492,106 @@ class CliProviderRegistryAndGatingTest {
       )
     }
 
+  @Test
+  fun `installProvider extracts meaningful npm failure instead of log path and rejects broken npm`() =
+    runTest {
+      val vault = InMemoryKeyVaultRepository()
+      val fakeOpenCode = FakeCliAdapter(CliProviderCatalog.OPENCODE)
+      var npmCheckExitCode = 1
+      var npmCheckStderr = "/usr/bin/node: error while loading shared libraries: libatomic.so.1"
+      var recordedInstallCmd: String? = null
+      var recordedTimeoutMs: Long? = null
+
+      val executor =
+        object : CliProcessExecutor {
+          override fun checkEnvironment(): CliEnvironmentStatus = CliEnvironmentStatus(true)
+
+          override suspend fun runBuffered(spec: CliExecutionSpec): CliBufferedResult =
+            CliBufferedResult(npmCheckExitCode, "/usr/bin/npm\n", npmCheckStderr)
+
+          override suspend fun runStreaming(
+            spec: CliExecutionSpec,
+            onLine: suspend (isStderr: Boolean, line: String) -> Unit,
+          ): Int {
+            recordedInstallCmd = spec.command
+            recordedTimeoutMs = spec.timeoutMs
+            onLine(false, "\u001B[33mnpm warn\u001B[0m deprecated pkg@1.0.0\rnpm http fetch GET 200")
+            onLine(true, "npm error code ENOTEMPTY")
+            onLine(true, "npm error syscall rename")
+            onLine(true, "npm error A complete log of this run can be found in: /root/.npm/_logs/2026-debug-0.log")
+            return 1
+          }
+
+          override fun startInteractive(
+            command: String,
+            workingDir: String,
+            extraEnv: Map<String, String>,
+            onOutputChunk: (String) -> Unit,
+            onExit: (Int) -> Unit,
+          ): Result<CliInteractiveHandle> = Result.failure(UnsupportedOperationException())
+
+          override fun cancelAllActive() = Unit
+        }
+
+      val registry =
+        CliProviderRegistry(
+          executor = executor,
+          keyVault = vault,
+          adapters = mapOf("opencode" to fakeOpenCode),
+          ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+      val brokenNpmRes = registry.installProvider("opencode")
+      assertTrue(brokenNpmRes.isFailure)
+      val brokenState = registry.runtimeStates.value["opencode"]!!
+      assertFalse(brokenState.isInstalling)
+      assertTrue(brokenState.lastError?.contains("libatomic") == true)
+
+      npmCheckExitCode = 0
+      npmCheckStderr = ""
+      val failedInstallRes = registry.installProvider("opencode")
+      assertTrue(failedInstallRes.isFailure)
+      assertTrue(recordedInstallCmd?.contains("--no-audit --no-fund --progress=false") == true)
+      assertTrue(recordedInstallCmd?.contains("find \"\$HOME/.npm-global/lib/node_modules\"") == true)
+      assertTrue((recordedTimeoutMs ?: 0L) >= 480_000L)
+
+      val failedState = registry.runtimeStates.value["opencode"]!!
+      assertFalse(failedState.isInstalling)
+      assertEquals(CliInstallStatus.ERROR, failedState.installStatus)
+      assertTrue(failedState.lastError?.contains("ENOTEMPTY") == true)
+      assertFalse(failedState.lastError?.contains("complete log of this run") == true)
+      assertTrue(failedState.installLogLines.isNotEmpty())
+    }
+
+  @Test
+  fun `refreshAll catches unexpected adapter exceptions without crashing`() = runTest {
+    val vault = InMemoryKeyVaultRepository()
+    val throwingAdapter =
+      object : FakeCliAdapter(CliProviderCatalog.OPENCODE) {
+        override suspend fun detectBinaryAndVersion(
+          executor: CliProcessExecutor,
+          config: CliProviderConfig,
+        ): CliBinaryProbeResult {
+          throw IllegalStateException("Simulated unexpected probe crash")
+        }
+      }
+
+    val registry =
+      CliProviderRegistry(
+        executor = DummyExecutor(),
+        keyVault = vault,
+        adapters = mapOf("opencode" to throwingAdapter),
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+      )
+
+    val states = registry.refreshAll()
+    val state = states["opencode"]!!
+    assertFalse(state.isChecking)
+    assertEquals(CliInstallStatus.ERROR, state.installStatus)
+    assertEquals(CliErrorKind.PROCESS_FAILED, state.lastErrorKind)
+    assertTrue(state.lastError?.contains("Simulated unexpected probe crash") == true)
+  }
+
   private open class FakeCliAdapter(
     override val definition: CliProviderDefinition,
     var probe: CliBinaryProbeResult =

@@ -99,7 +99,7 @@ class ProotLinuxManager(
         File(rootfs, "root/projects").mkdirs()
       }
       ensureProotRuntimeLibs()
-      ubuntuProvisioner.ensureRootfsBaselineConfig(rootfs)
+      ubuntuProvisioner.ensureRootfsBaselineConfig(rootfs, repairNpmPermissions = true)
     } catch (e: Exception) {
       Log.e(TAG, "Failed to initialize rootfs structure", e)
     }
@@ -867,8 +867,6 @@ class ProotLinuxManager(
     onOutputLine: (isStderr: Boolean, line: String) -> Unit,
     onExit: (Int) -> Unit,
   ): Result<ProotBackgroundProcess> = runCatching {
-    ensureProotRuntimeLibs()
-    rootfsDir?.let { ubuntuProvisioner.ensureRootfsBaselineConfig(it) }
     val pb =
       buildProcessBuilder(
         command = command,
@@ -907,8 +905,6 @@ class ProotLinuxManager(
     onOutputLine: (isStderr: Boolean, line: String) -> Unit,
     onExit: (Int) -> Unit,
   ): Result<ProotBidirectionalProcess> = runCatching {
-    ensureProotRuntimeLibs()
-    rootfsDir?.let { ubuntuProvisioner.ensureRootfsBaselineConfig(it) }
     val pb =
       buildProcessBuilder(
         command = command,
@@ -938,8 +934,6 @@ class ProotLinuxManager(
       var exitCode = 1
 
       try {
-        ensureProotRuntimeLibs()
-        rootfsDir?.let { ubuntuProvisioner.ensureRootfsBaselineConfig(it) }
         val processBuilder = buildProcessBuilder(command, workingDir, projectId = projectId)
         val process = processBuilder.start()
         runCatching { process.outputStream.close() }
@@ -978,9 +972,11 @@ class ProotLinuxManager(
         val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
         if (!finished) {
           process.destroyForcibly()
+          runCatching { stdoutThread.join(250L) }
+          runCatching { stderrThread.join(250L) }
           val timeoutMsg = "Command timed out after ${timeoutMs}ms"
-          stderr.appendLine(timeoutMsg)
-          onOutputLine?.invoke(true, timeoutMsg)
+          synchronized(stderr) { stderr.appendLine(timeoutMsg) }
+          onOutputLine?.let { cb -> runCatching { cb(true, timeoutMsg) } }
           exitCode = 124
         } else {
           stdoutThread.join(1000L)
@@ -990,17 +986,19 @@ class ProotLinuxManager(
       } catch (e: Exception) {
         Log.e(TAG, "Error executing proot command", e)
         val errMsg = "Proot execution error: ${e.message ?: e.javaClass.simpleName}"
-        stderr.appendLine(errMsg)
-        onOutputLine?.invoke(true, errMsg)
+        synchronized(stderr) { stderr.appendLine(errMsg) }
+        onOutputLine?.let { cb -> runCatching { cb(true, errMsg) } }
         exitCode = 1
       }
 
       val duration = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+      val capturedStdout = synchronized(stdout) { stdout.toString().trimEnd() }
+      val capturedStderr = synchronized(stderr) { stderr.toString().trimEnd() }
       CommandExecutionResult(
         command = command,
         exitCode = exitCode,
-        stdout = stdout.toString().trimEnd(),
-        stderr = stderr.toString().trimEnd(),
+        stdout = capturedStdout,
+        stderr = capturedStderr,
         durationMs = duration,
         sandboxMode = SandboxConnectionState.LOCAL_PROOT,
       )
@@ -1200,7 +1198,7 @@ class ProotBackgroundProcess(
       runCatching { stdoutThread.join(2000L) }
       runCatching { stderrThread.join(2000L) }
       if (!stopped.get()) {
-        onExit(code)
+        runCatching { onExit(code) }
       }
     }.apply {
       isDaemon = true
@@ -1240,7 +1238,7 @@ class ProotBidirectionalProcess(
             var line: String? = null
             while (!stopped.get() && reader.readLine().also { line = it } != null) {
               val captured = line ?: continue
-              onOutputLine(false, captured)
+              runCatching { onOutputLine(false, captured) }
             }
           }
         } catch (_: Exception) {}
@@ -1257,7 +1255,7 @@ class ProotBidirectionalProcess(
             var line: String? = null
             while (!stopped.get() && reader.readLine().also { line = it } != null) {
               val captured = line ?: continue
-              onOutputLine(true, captured)
+              runCatching { onOutputLine(true, captured) }
             }
           }
         } catch (_: Exception) {}
@@ -1272,7 +1270,7 @@ class ProotBidirectionalProcess(
       runCatching { stdoutThread.join(2000L) }
       runCatching { stderrThread.join(2000L) }
       if (!stopped.get()) {
-        onExit(code)
+        runCatching { onExit(code) }
       }
     }.apply {
       name = "ProotBridgeWaiter"

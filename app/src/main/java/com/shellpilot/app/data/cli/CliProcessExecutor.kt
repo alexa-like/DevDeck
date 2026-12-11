@@ -260,9 +260,13 @@ class ProotCliProcessExecutor(
       activeProcesses.add(handle)
       val registration =
         currentCoroutineContext()[Job]?.invokeOnCompletion {
-          handle.stop()
-          exitDeferred.cancel()
-          lineChannel.close()
+          runCatching { exitDeferred.cancel() }
+          runCatching { lineChannel.close() }
+          Thread { runCatching { handle.stop() } }.apply {
+            name = "ProotCliCancelCleanup"
+            isDaemon = true
+            start()
+          }
         }
 
       try {
@@ -451,9 +455,13 @@ class HostCliProcessExecutor(
 
       val registration =
         currentCoroutineContext()[Job]?.invokeOnCompletion {
-          stopProcess()
-          exitDeferred.cancel()
-          lineChannel.close()
+          runCatching { exitDeferred.cancel() }
+          runCatching { lineChannel.close() }
+          Thread { runCatching { stopProcess() } }.apply {
+            name = "HostCliCancelCleanup"
+            isDaemon = true
+            start()
+          }
         }
 
       try {
