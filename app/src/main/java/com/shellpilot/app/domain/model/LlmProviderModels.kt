@@ -104,6 +104,38 @@ data class ProviderModelInfo(
       }
 }
 
+enum class ProviderFreeCategory(
+  val label: String,
+  val badgeLabel: String,
+  val description: String,
+) {
+  PERMANENT_FREE(
+    label = "Permanent Free",
+    badgeLabel = "PERMANENT FREE",
+    description = "Ongoing free rate-limited tier with no credit expiration",
+  ),
+  RENEWABLE_CREDITS(
+    label = "Renewable Credits",
+    badgeLabel = "RENEWABLE CREDITS",
+    description = "Recurring daily or monthly free credit or token allowance",
+  ),
+  ONE_TIME_TRIAL(
+    label = "One-Time Trial",
+    badgeLabel = "ONE-TIME TRIAL",
+    description = "Free starter credits on signup that deplete once used",
+  ),
+  PAID_BYOK(
+    label = "Paid / BYOK",
+    badgeLabel = "PAID BYOK",
+    description = "Pay-as-you-go Bring Your Own Key endpoint",
+  ),
+  CUSTOM(
+    label = "Custom",
+    badgeLabel = "CUSTOM",
+    description = "User-configured OpenAI, Anthropic, or Gemini endpoint",
+  ),
+}
+
 data class ProviderCatalogEntry(
   val id: String,
   val slug: String,
@@ -114,347 +146,15 @@ data class ProviderCatalogEntry(
   val keystoreAlias: String,
   val requiresApiKey: Boolean = true,
   val apiKeyPortalUrl: String? = null,
+  val freeCategory: ProviderFreeCategory = ProviderFreeCategory.PAID_BYOK,
+  val requiresCreditCard: Boolean = false,
+  val freeTierSummary: String = "",
+  val howToGetApiSteps: List<String> = emptyList(),
+  val endpointNote: String? = null,
+  val allowsCustomBaseUrl: Boolean = false,
   val defaultModels: List<ProviderModelInfo> = emptyList(),
 )
 
-val PRECONFIGURED_PROVIDERS: List<ProviderCatalogEntry> =
-  listOf(
-    ProviderCatalogEntry(
-      id = "openai",
-      slug = "openai",
-      displayName = "OpenAI",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.openai.com/v1",
-      defaultModel = "gpt-4o-mini",
-      keystoreAlias = "byok_openai_api_key",
-      apiKeyPortalUrl = "https://platform.openai.com/api-keys",
-    ),
-    ProviderCatalogEntry(
-      id = "anthropic",
-      slug = "anthropic",
-      displayName = "Anthropic",
-      protocol = LlmProviderType.ANTHROPIC,
-      defaultBaseUrl = "https://api.anthropic.com",
-      defaultModel = "claude-sonnet-4-20250514",
-      keystoreAlias = "byok_anthropic_api_key",
-      apiKeyPortalUrl = "https://console.anthropic.com/settings/keys",
-    ),
-    ProviderCatalogEntry(
-      id = "google",
-      slug = "google",
-      displayName = "Google Gemini",
-      protocol = LlmProviderType.GEMINI,
-      defaultBaseUrl = "https://generativelanguage.googleapis.com",
-      defaultModel = "gemini-2.5-flash",
-      keystoreAlias = "byok_gemini_api_key",
-      apiKeyPortalUrl = "https://aistudio.google.com/apikey",
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            id = "gemini-2.5-flash",
-            displayName = "Gemini 2.5 Flash (Free Tier)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Always Free",
-            contextWindowTokens = 1_000_000,
-            supportsToolCalling = true,
-            supportsVision = true,
-            isAlwaysFree = true,
-          )
-        ),
-    ),
-    ProviderCatalogEntry(
-      id = "groq",
-      slug = "groq",
-      displayName = "Groq",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.groq.com/openai/v1",
-      defaultModel = "llama-3.3-70b-versatile",
-      keystoreAlias = "byok_groq_api_key",
-      apiKeyPortalUrl = "https://console.groq.com/keys",
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            id = "llama-3.3-70b-versatile",
-            displayName = "Llama 3.3 70B Versatile",
-            tier = ModelTier.FREE,
-            pricingLabel = "Always Free",
-            contextWindowTokens = 128_000,
-            supportsToolCalling = true,
-            isAlwaysFree = true,
-          ),
-          ProviderModelInfo(
-            id = "llama-3.1-8b-instant",
-            displayName = "Llama 3.1 8B Instant",
-            tier = ModelTier.FREE,
-            pricingLabel = "Always Free",
-            contextWindowTokens = 128_000,
-            supportsToolCalling = true,
-            isAlwaysFree = true,
-          ),
-        ),
-    ),
-    ProviderCatalogEntry(
-      id = "openrouter",
-      slug = "openrouter",
-      displayName = "OpenRouter",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://openrouter.ai/api/v1",
-      defaultModel = "openai/gpt-4o-mini",
-      keystoreAlias = "byok_openrouter_api_key",
-      apiKeyPortalUrl = "https://openrouter.ai/keys",
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            id = "openrouter/free",
-            displayName = "OpenRouter Free Auto",
-            tier = ModelTier.FREE,
-            pricingLabel = "Always Free",
-            contextWindowTokens = 128_000,
-            supportsToolCalling = true,
-            isAlwaysFree = true,
-          ),
-          ProviderModelInfo(
-            id = "qwen/qwen3-coder:free",
-            displayName = "Qwen3 Coder (Free)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Always Free",
-            contextWindowTokens = 128_000,
-            supportsToolCalling = true,
-            isAlwaysFree = true,
-          ),
-        ),
-    ),
-    ProviderCatalogEntry(
-      id = "mistral",
-      slug = "mistral",
-      displayName = "Mistral",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.mistral.ai/v1",
-      defaultModel = "mistral-large-latest",
-      keystoreAlias = "byok_mistral_api_key",
-      apiKeyPortalUrl = "https://console.mistral.ai/api-keys",
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            id = "mistral-small-latest",
-            displayName = "Mistral Small (Free Tier)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Always Free",
-            contextWindowTokens = 128_000,
-            supportsToolCalling = true,
-            isAlwaysFree = true,
-          )
-        ),
-    ),
-    ProviderCatalogEntry(
-      id = "deepseek",
-      slug = "deepseek",
-      displayName = "DeepSeek",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.deepseek.com/v1",
-      defaultModel = "deepseek-chat",
-      keystoreAlias = "byok_deepseek_api_key",
-      apiKeyPortalUrl = "https://platform.deepseek.com/api_keys",
-    ),
-    ProviderCatalogEntry(
-      id = "cohere",
-      slug = "cohere",
-      displayName = "Cohere",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.cohere.ai/compatibility/v1",
-      defaultModel = "command-a-03-2025",
-      keystoreAlias = "byok_cohere_api_key",
-      apiKeyPortalUrl = "https://dashboard.cohere.com/api-keys",
-    ),
-    ProviderCatalogEntry(
-      id = "nvidia-nim",
-      slug = "nvidia-nim",
-      displayName = "NVIDIA NIM",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://integrate.api.nvidia.com/v1",
-      defaultModel = "meta/llama-3.1-8b-instruct",
-      keystoreAlias = "byok_nvidia_nim_api_key",
-      apiKeyPortalUrl = "https://build.nvidia.com/settings/api-keys",
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            id = "meta/llama-3.1-8b-instruct",
-            displayName = "Llama 3.1 8B Instruct (NIM)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Always Free",
-            contextWindowTokens = 128_000,
-            supportsToolCalling = true,
-            isAlwaysFree = true,
-          )
-        ),
-    ),
-    ProviderCatalogEntry(
-      id = "perplexity",
-      slug = "perplexity",
-      displayName = "Perplexity",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.perplexity.ai",
-      defaultModel = "sonar",
-      keystoreAlias = "byok_perplexity_api_key",
-      apiKeyPortalUrl = "https://www.perplexity.ai/settings/api",
-    ),
-    ProviderCatalogEntry(
-      id = "together",
-      slug = "together",
-      displayName = "Together AI",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.together.xyz/v1",
-      defaultModel = "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-      keystoreAlias = "byok_together_api_key",
-      apiKeyPortalUrl = "https://api.together.xyz/settings/api-keys",
-    ),
-    ProviderCatalogEntry(
-      id = "requesty",
-      slug = "requesty",
-      displayName = "Requesty",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://router.requesty.ai/v1",
-      defaultModel = "nvidia/nemotron-3-super-120b-a12b",
-      keystoreAlias = "byok_requesty_api_key",
-      apiKeyPortalUrl = "https://app.requesty.ai/api-keys",
-    ),
-    ProviderCatalogEntry(
-      id = "vercel-ai-gateway",
-      slug = "vercel-ai-gateway",
-      displayName = "Vercel AI Gateway",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://ai-gateway.vercel.sh/v1",
-      defaultModel = "nvidia/nemotron-3.5-lightning-free",
-      keystoreAlias = "byok_vercel_ai_gateway_api_key",
-      apiKeyPortalUrl = "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai",
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            id = "nvidia/nemotron-3.5-lightning-free",
-            displayName = "Nemotron 3.5 Lightning Free",
-            tier = ModelTier.FREE,
-            pricingLabel = "Always Free",
-            contextWindowTokens = 128_000,
-            supportsToolCalling = true,
-            isAlwaysFree = true,
-          )
-        ),
-    ),
-    ProviderCatalogEntry(
-      id = "zai",
-      slug = "zai",
-      displayName = "Z.ai",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://api.z.ai/api/paas/v4",
-      defaultModel = "glm-4.7-flash",
-      keystoreAlias = "byok_zai_api_key",
-      apiKeyPortalUrl = "https://z.ai/manage-apikey/apikey-list",
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            id = "glm-4.7-flash",
-            displayName = "GLM-4.7 Flash (Free Tier)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Always Free",
-            contextWindowTokens = 128_000,
-            supportsToolCalling = true,
-            isAlwaysFree = true,
-          )
-        ),
-    ),
-    ProviderCatalogEntry(
-      id = "pollinations",
-      slug = "pollinations",
-      displayName = "Pollinations AI",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://gen.pollinations.ai/v1",
-      defaultModel = "openai",
-      keystoreAlias = "byok_pollinations_keyless",
-      requiresApiKey = false,
-      apiKeyPortalUrl = "https://enter.pollinations.ai/",
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            id = "openai",
-            displayName = "OpenAI (Pollinations Auto)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Always Free",
-            contextWindowTokens = 128_000,
-            supportsToolCalling = true,
-            supportsVision = true,
-            isAlwaysFree = true,
-          ),
-          ProviderModelInfo(
-            id = "openai-fast",
-            displayName = "OpenAI Fast (Pollinations)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Always Free",
-            contextWindowTokens = 128_000,
-            supportsToolCalling = true,
-            supportsVision = true,
-            isAlwaysFree = true,
-          ),
-          ProviderModelInfo(
-            id = "qwen-coder",
-            displayName = "Qwen Coder (Pollinations)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Always Free",
-            contextWindowTokens = 128_000,
-            supportsToolCalling = true,
-            supportsVision = false,
-            isAlwaysFree = true,
-          ),
-        ),
-    ),
-    ProviderCatalogEntry(
-      id = "kilo-gateway-free",
-      slug = "kilo-free",
-      displayName = "Kilo Gateway",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://ai-gateway.kilo.ai/api/v1",
-      defaultModel = "kilo-auto/free",
-      keystoreAlias = "byok_kilo_gateway_keyless",
-      requiresApiKey = false,
-      apiKeyPortalUrl = "https://app.kilo.ai/",
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            id = "kilo-auto/free",
-            displayName = "Kilo Auto (Free)",
-            tier = ModelTier.FREE,
-            pricingLabel = "Always Free",
-            contextWindowTokens = 128_000,
-            supportsToolCalling = true,
-            supportsVision = false,
-            isAlwaysFree = true,
-          )
-        ),
-    ),
-    ProviderCatalogEntry(
-      id = "ai-horde",
-      slug = "ai-horde",
-      displayName = "AI Horde",
-      protocol = LlmProviderType.OPENAI_COMPATIBLE,
-      defaultBaseUrl = "https://aihorde.net",
-      defaultModel = "horde",
-      keystoreAlias = "byok_ai_horde_keyless",
-      requiresApiKey = false,
-      apiKeyPortalUrl = "https://aihorde.net/register",
-      defaultModels =
-        listOf(
-          ProviderModelInfo(
-            id = "horde",
-            displayName = "AI Horde Auto Pool",
-            tier = ModelTier.FREE,
-            pricingLabel = "Always Free",
-            contextWindowTokens = 16_000,
-            supportsToolCalling = false,
-            supportsVision = false,
-            isAlwaysFree = true,
-          )
-        ),
-    ),
-  )
 
 object ModelTierClassifier {
   fun classify(
@@ -479,8 +179,16 @@ object ModelTierClassifier {
     return when (providerId) {
       "ollama" -> ModelTier.FREE to "Local"
       "pollinations", "kilo-gateway-free", "ai-horde" -> ModelTier.FREE to "Always Free"
-      "groq" -> ModelTier.FREE to "Always Free"
-      "nvidia-nim" -> ModelTier.FREE to "Always Free"
+      "groq", "nvidia-nim", "github-models", "cerebras", "huggingface", "scaleway", "modelscope",
+      "orcarouter", "sambanova", "ovhcloud", "opencode-zen", "voidai", "arcee", "iflow",
+      "cloudflare", "electronhub", "glhf" ->
+        ModelTier.FREE to "Always Free"
+      "siliconflow" ->
+        if (lowerId.contains("7b") || lowerId.contains("9b") || lowerId.contains("8b")) {
+          ModelTier.FREE to "Always Free"
+        } else {
+          ModelTier.UNKNOWN to null
+        }
       "google" ->
         if (lowerId.contains("flash") || lowerId.contains("gemma")) {
           ModelTier.FREE to "Always Free"
@@ -493,7 +201,7 @@ object ModelTierClassifier {
         } else {
           ModelTier.PAID to "Paid"
         }
-      "zai" ->
+      "zai", "zhipu-bigmodel" ->
         if (lowerId.contains("flash")) {
           ModelTier.FREE to "Always Free"
         } else {
@@ -605,6 +313,12 @@ data class SavedProviderConfig(
   val requiresApiKey: Boolean = true,
   val apiKeyPortalUrl: String? = null,
   val isCliReady: Boolean = false,
+  val freeCategory: ProviderFreeCategory = ProviderFreeCategory.PAID_BYOK,
+  val requiresCreditCard: Boolean = false,
+  val freeTierSummary: String = "",
+  val howToGetApiSteps: List<String> = emptyList(),
+  val endpointNote: String? = null,
+  val allowsCustomBaseUrl: Boolean = false,
 ) {
   val keyCount: Int
     get() = apiKeys.size

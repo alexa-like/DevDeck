@@ -134,6 +134,54 @@ private fun resolveBrandStyle(providerId: String): BrandVisualStyle =
         borderColor = Color(0xFF818CF8),
         glyphColor = Color.White,
       )
+    "zai" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF1D4ED8),
+        borderColor = Color(0xFF60A5FA),
+        glyphColor = Color.White,
+      )
+    "nvidia-nim" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF1A3A16),
+        borderColor = Color(0xFF76B900),
+        glyphColor = Color(0xFFB9F6CA),
+      )
+    "github-models" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF161B22),
+        borderColor = Color(0xFF8B949E),
+        glyphColor = Color.White,
+      )
+    "cerebras" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF4A1D96),
+        borderColor = Color(0xFFA78BFA),
+        glyphColor = Color.White,
+      )
+    "huggingface" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF713F12),
+        borderColor = Color(0xFFFACC15),
+        glyphColor = Color(0xFFFEF08A),
+      )
+    "scaleway" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF3B0764),
+        borderColor = Color(0xFFC084FC),
+        glyphColor = Color.White,
+      )
+    "siliconflow" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF0F172A),
+        borderColor = Color(0xFF38BDF8),
+        glyphColor = Color(0xFFBAE6FD),
+      )
+    "modelscope" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF312E81),
+        borderColor = Color(0xFF818CF8),
+        glyphColor = Color(0xFFE0E7FF),
+      )
     "mistral" ->
       BrandVisualStyle(
         containerColor = Color(0xFF231F20),
@@ -193,6 +241,186 @@ private fun resolveBrandStyle(providerId: String): BrandVisualStyle =
         containerColor = Color(0xFF2E1065),
         borderColor = Color(0xFFA855F7),
         glyphColor = Color(0xFFF3E8FF),
+      )
+    "orcarouter" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF0C4A6E),
+        borderColor = Color(0xFF38BDF8),
+        glyphColor = Color(0xFFE0F2FE),
+      )
+    "sambanova" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF4C1D95),
+        borderColor = Color(0xFFC084FC),
+        glyphColor = Color.White,
+      )
+    "zhipu-bigmodel" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF1E3A8A),
+        borderColor = Color(0xFF60A5FA),
+        glyphColor = Color(0xFFDBEAFE),
+      )
+    "ovhcloud" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF000E9C),
+        borderColor = Color(0xFF3B82F6),
+        glyphColor = Color.White,
+      )
+    "opencode-zen" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF111827),
+        borderColor = Color(0xFF34D399),
+        glyphColor = Color(0xFFA7F3D0),
+      )
+    "voidai" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF18181B),
+        borderColor = Color(0xFFA1A1AA),
+        glyphColor = Color(0xFFF4F4F5),
+      )
+    "arcee" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF0F766E),
+        borderColor = Color(0xFF2DD4BF),
+        glyphColor = Color(0xFFCCFBF1),
+      )
+    "iflow" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF064E3B),
+        borderColor = Color(0xFF34D399),
+        glyphColor = Color.White,
+      )
+    "cloudflare" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF7C2D12),
+        borderColor = Color(0xFFF38020),
+        glyphColor = Color(0xFFFFEDD5),
+      )
+    "electronhub" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF164E63),
+        borderColor = Color(0xFF22D3EE),
+        glyphColor = Color(0xFFCFFAFE),
+      )
+    "glhf" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF831843),
+        borderColor = Color(0xFFF472B6),
+        glyphColor = Color(0xFFFCE7F3),
+      )
+    "fireworks" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF7F1D1D),
+        borderColor = Color(0xFFF87171),
+        glyphColor = Color(0xFFFEE2E2),
+      )
+    "deepinfra" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF1E293B),
+        borderColor = Color(0xFF60A5FA),
+        glyphColor = Color(0xFFBFDBFE),
+      )
+    "nebius" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF3730A3),
+        borderColor = Color(0xFF818CF8),
+        glyphColor = Color.White,
+      )
+    "novita" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF581C87),
+        borderColor = Color(0xFFE879F9),
+        glyphColor = Color(0xFFFAE8FF),
+      )
+    "baseten" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF14532D),
+        borderColor = Color(0xFF4ADE80),
+        glyphColor = Color.White,
+      )
+    "friendli" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF065F46),
+        borderColor = Color(0xFF34D399),
+        glyphColor = Color(0xFFD1FAE5),
+      )
+    "hyperbolic" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF312E81),
+        borderColor = Color(0xFFA5B4FC),
+        glyphColor = Color.White,
+      )
+    "moonshot" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF0F172A),
+        borderColor = Color(0xFF94A3B8),
+        glyphColor = Color(0xFFE2E8F0),
+      )
+    "minimax" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF9F1239),
+        borderColor = Color(0xFFFB7185),
+        glyphColor = Color.White,
+      )
+    "xai" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF09090B),
+        borderColor = Color(0xFFD4D4D8),
+        glyphColor = Color.White,
+      )
+    "dashscope" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF9A3412),
+        borderColor = Color(0xFFFB923C),
+        glyphColor = Color(0xFFFFF7ED),
+      )
+    "volcengine-ark" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF1D4ED8),
+        borderColor = Color(0xFF38BDF8),
+        glyphColor = Color.White,
+      )
+    "stepfun" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF0369A1),
+        borderColor = Color(0xFF38BDF8),
+        glyphColor = Color(0xFFE0F2FE),
+      )
+    "yi" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF134E4A),
+        borderColor = Color(0xFF2DD4BF),
+        glyphColor = Color.White,
+      )
+    "baichuan" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF1E3A8A),
+        borderColor = Color(0xFF93C5FD),
+        glyphColor = Color.White,
+      )
+    "kluster" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF3F6212),
+        borderColor = Color(0xFFA3E635),
+        glyphColor = Color(0xFFECFCCB),
+      )
+    "chutes" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF4338CA),
+        borderColor = Color(0xFF818CF8),
+        glyphColor = Color(0xFFE0E7FF),
+      )
+    "featherless" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF701A75),
+        borderColor = Color(0xFFE879F9),
+        glyphColor = Color(0xFFFDF4FF),
+      )
+    "gmi-cloud" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF155E75),
+        borderColor = Color(0xFF22D3EE),
+        glyphColor = Color.White,
       )
     else ->
       BrandVisualStyle(

@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -33,6 +36,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shellpilot.app.domain.model.ProviderApiKeyEntry
+import com.shellpilot.app.domain.model.ProviderFreeCategory
+import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
 
@@ -236,6 +241,149 @@ internal fun BiometricGateBanner(onClick: () -> Unit) {
         color = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.weight(1f),
       )
+    }
+  }
+}
+
+@Composable
+internal fun ProviderCategoryBadge(
+  category: ProviderFreeCategory,
+  modifier: Modifier = Modifier,
+) {
+  val accentColor =
+    when (category) {
+      ProviderFreeCategory.PERMANENT_FREE -> ShellTheme.colors.diffAddedText
+      ProviderFreeCategory.RENEWABLE_CREDITS -> MaterialTheme.colorScheme.primary
+      ProviderFreeCategory.ONE_TIME_TRIAL -> MaterialTheme.colorScheme.tertiary
+      ProviderFreeCategory.PAID_BYOK -> ShellTheme.colors.secondaryText
+      ProviderFreeCategory.CUSTOM -> ShellTheme.colors.secondaryText
+    }
+  Surface(
+    shape = MaterialTheme.shapes.extraSmall,
+    color = MaterialTheme.colorScheme.surface,
+    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.6f)),
+    tonalElevation = 0.dp,
+    shadowElevation = 0.dp,
+    modifier = modifier,
+  ) {
+    Text(
+      text = category.badgeLabel,
+      style = ShellCodeTextStyles.toolBadge,
+      color = accentColor,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+  }
+}
+
+@Composable
+internal fun ProviderHowToGetKeyCard(
+  provider: SavedProviderConfig,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    shape = MaterialTheme.shapes.small,
+    color = ShellTheme.colors.surfaceSubtle,
+    border = BorderStroke(1.dp, ShellTheme.colors.border),
+    tonalElevation = 0.dp,
+    shadowElevation = 0.dp,
+    modifier = modifier.fillMaxWidth().testTag("provider_how_to_get_key_card"),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Key,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(15.dp),
+          )
+          Text(
+            text = "HOW TO GET YOUR API KEY",
+            style = ShellCodeTextStyles.toolBadge,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        }
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          if (!provider.requiresCreditCard && provider.freeCategory != ProviderFreeCategory.PAID_BYOK) {
+            Icon(
+              imageVector = Icons.Outlined.CheckCircle,
+              contentDescription = "No credit card required",
+              tint = ShellTheme.colors.diffAddedText,
+              modifier = Modifier.size(14.dp),
+            )
+            Text(
+              text = "NO CARD",
+              style = ShellCodeTextStyles.toolBadge,
+              color = ShellTheme.colors.diffAddedText,
+            )
+          }
+        }
+      }
+
+      if (provider.freeTierSummary.isNotBlank()) {
+        Text(
+          text = provider.freeTierSummary,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+
+      if (provider.howToGetApiSteps.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          provider.howToGetApiSteps.forEachIndexed { index, step ->
+            Text(
+              text = "${index + 1}. $step",
+              style = MaterialTheme.typography.bodySmall,
+              color = ShellTheme.colors.secondaryText,
+            )
+          }
+        }
+      }
+
+      val note = provider.endpointNote
+      if (!note.isNullOrBlank()) {
+        Surface(
+          shape = MaterialTheme.shapes.extraSmall,
+          color = MaterialTheme.colorScheme.surface,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+          tonalElevation = 0.dp,
+          shadowElevation = 0.dp,
+          modifier = Modifier.fillMaxWidth().testTag("provider_endpoint_note_banner"),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Info,
+              contentDescription = "Endpoint configuration note",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(15.dp),
+            )
+            Text(
+              text = note,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+          }
+        }
+      }
     }
   }
 }

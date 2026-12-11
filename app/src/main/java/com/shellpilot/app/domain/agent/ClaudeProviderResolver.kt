@@ -452,7 +452,14 @@ class ClaudeProviderResolver(
             env["ANTHROPIC_AUTH_TOKEN"] = secret.substringAfter(':').trim()
           }
           else -> {
-            env["ANTHROPIC_API_KEY"] = secret
+            val host = runCatching { URI(baseUrl).host.orEmpty().lowercase(Locale.US) }.getOrDefault("")
+            if (host == "openrouter.ai" || host.endsWith(".openrouter.ai") ||
+              host == "z.ai" || host.endsWith(".z.ai")
+            ) {
+              env["ANTHROPIC_AUTH_TOKEN"] = secret
+            } else {
+              env["ANTHROPIC_API_KEY"] = secret
+            }
           }
         }
       }

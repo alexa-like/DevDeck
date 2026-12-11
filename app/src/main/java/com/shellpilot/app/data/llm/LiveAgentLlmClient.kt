@@ -34,6 +34,7 @@ import com.shellpilot.app.domain.repository.WorkspaceFileRepository
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
+import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -895,7 +896,16 @@ class LiveAgentLlmClient(
                 )
               candidate.provider.protocol == LlmProviderType.ANTHROPIC ->
                 callAnthropicSse(
-                  baseUrlOverrideForTarget, candidate.modelId, candidate.apiKey, systemPrompt, turns, mode, emit,
+                  baseUrl = baseUrlOverrideForTarget,
+                  modelId = candidate.modelId,
+                  apiKey = candidate.apiKey,
+                  systemPrompt = systemPrompt,
+                  turns = turns,
+                  mode = mode,
+                  supportsTools = supportsTools,
+                  supportsVision = supportsVision,
+                  extraHeaders = extraHeaders,
+                  onEvent = emit,
                 )
               else ->
                 callOpenAiSse(
@@ -1011,7 +1021,7 @@ class LiveAgentLlmClient(
         if (cleanApiKey.isNotBlank()) builder.header("x-goog-api-key", cleanApiKey).build()
         else builder.build()
       LlmProviderType.ANTHROPIC -> {
-        if (cleanApiKey.isNotBlank()) builder.header("x-api-key", cleanApiKey)
+        applyAnthropicAuthHeaders(builder, baseUrl, cleanApiKey)
         builder.header("anthropic-version", "2023-06-01").build()
       }
       LlmProviderType.OPENAI_COMPATIBLE ->
@@ -1019,6 +1029,37 @@ class LiveAgentLlmClient(
         else builder.build()
       LlmProviderType.CLI_BACKED ->
         throw UnsupportedOperationException("CLI-backed providers do not use HTTP /models requests.")
+    }
+  }
+
+  internal fun applyAnthropicAuthHeaders(
+    builder: Request.Builder,
+    baseUrl: String,
+    apiKey: String,
+  ) {
+    val cleanKey = apiKey.trim()
+    if (cleanKey.isBlank()) return
+    val cleanLower = cleanKey.lowercase(Locale.US)
+    when {
+      cleanLower.startsWith("bearer ") -> {
+        val token = cleanKey.substring(7).trim()
+        if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
+      }
+      cleanLower.startsWith("auth_token:") -> {
+        val token = cleanKey.substringAfter(':').trim()
+        if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
+      }
+      else -> {
+        val host = runCatching { URI(baseUrl).host.orEmpty().lowercase(Locale.US) }.getOrDefault("")
+        if (host.isBlank() || host == "api.anthropic.com") {
+          builder.header("x-api-key", cleanKey)
+        } else {
+          // Anthropic-compatible gateways (OpenRouter, Z.ai, LiteLLM, OmniRoute, etc.)
+          // may expect x-api-key, Authorization: Bearer, or accept either.
+          builder.header("x-api-key", cleanKey)
+          builder.header("Authorization", "Bearer $cleanKey")
+        }
+      }
     }
   }
 
@@ -1074,7 +1115,7 @@ class LiveAgentLlmClient(
             .header("X-Session-ID", instanceId)
             .header("anthropic-version", "2023-06-01")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-        if (cleanApiKey.isNotBlank()) builder.header("x-api-key", cleanApiKey)
+        applyAnthropicAuthHeaders(builder, baseUrl, cleanApiKey)
         builder.build()
       }
 
@@ -1447,12 +1488,15 @@ class LiveAgentLlmClient(
     systemPrompt: String,
     turns: List<NormalizedTurn>,
     mode: AgentMode,
+    supportsTools: Boolean = true,
+    supportsVision: Boolean = true,
+    extraHeaders: Map<String, String> = emptyMap(),
     onEvent: (LlmStreamEvent) -> Unit,
   ): RawLlmResult {
     val messages = JSONArray()
     turns.forEach { turn ->
       val role = if (turn.isModel) "assistant" else "user"
-      if (!turn.isModel && turn.images.isNotEmpty()) {
+      if (supportsVision && !turn.isModel && turn.images.isNotEmpty()) {
         val contentBlocks = JSONArray()
         contentBlocks.put(JSONObject().put("type", "text").put("text", turn.text))
         turn.images.forEach { img ->
@@ -1470,7 +1514,13 @@ class LiveAgentLlmClient(
         }
         messages.put(JSONObject().put("role", role).put("content", contentBlocks))
       } else {
-        messages.put(JSONObject().put("role", role).put("content", turn.text))
+        val bodyText =
+          if (!supportsVision && !turn.isModel && turn.images.isNotEmpty()) {
+            "${turn.text}\n[Note: Screenshot attachment omitted because $modelId is text-only; rely on the Accessibility Tree and diagnostics text above.]"
+          } else {
+            turn.text
+          }
+        messages.put(JSONObject().put("role", role).put("content", bodyText))
       }
     }
 
@@ -1481,7 +1531,12 @@ class LiveAgentLlmClient(
         put("stream", true)
         put("system", systemPrompt)
         put("messages", messages)
-        put("tools", buildAnthropicTools(mode))
+        if (supportsTools) {
+          val tools = buildAnthropicTools(mode)
+          if (tools.length() > 0) {
+            put("tools", tools)
+          }
+        }
       }
 
     val cleanApiKey = apiKey.trim()
@@ -1493,7 +1548,12 @@ class LiveAgentLlmClient(
         .header("X-Session-ID", instanceId)
         .header("anthropic-version", "2023-06-01")
         .header("Accept", "text/event-stream")
-    if (cleanApiKey.isNotBlank()) requestBuilder.header("x-api-key", cleanApiKey)
+    extraHeaders.forEach { (headerName, headerValue) ->
+      if (headerName.isNotBlank() && headerValue.isNotBlank()) {
+        requestBuilder.header(headerName, headerValue)
+      }
+    }
+    applyAnthropicAuthHeaders(requestBuilder, baseUrl, cleanApiKey)
     val request =
       requestBuilder
         .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
@@ -1511,18 +1571,39 @@ class LiveAgentLlmClient(
         return@streamSseEvents
       }
       val json = runCatching { JSONObject(dataLine) }.getOrNull() ?: return@streamSseEvents
-      if (eventName == "message_stop" || json.optString("type") == "message_stop") {
+      val type = json.optString("type")
+      if (eventName == "error" || type == "error") {
+        val detail = extractReadableError(dataLine).ifBlank { "Anthropic stream returned an error event." }
+        throw ProviderTransportException(detail)
+      }
+      if (eventName == "message_stop" || type == "message_stop") {
         isComplete = true
         onEvent(LlmStreamEvent.Finished)
         return@streamSseEvents
       }
-      if (json.optString("type") == "message_delta") {
-        val usage = json.optJSONObject("usage")
+      if (type == "message_start") {
+        val usage = json.optJSONObject("message")?.optJSONObject("usage")
         if (usage != null) {
-          onEvent(LlmStreamEvent.Usage(outputTokens = usage.optInt("output_tokens").takeIf { it > 0 }))
+          onEvent(
+            LlmStreamEvent.Usage(
+              inputTokens = usage.optInt("input_tokens").takeIf { it > 0 },
+              outputTokens = usage.optInt("output_tokens").takeIf { it > 0 },
+            )
+          )
         }
       }
-      when (json.optString("type")) {
+      if (type == "message_delta") {
+        val usage = json.optJSONObject("usage")
+        if (usage != null) {
+          onEvent(
+            LlmStreamEvent.Usage(
+              inputTokens = usage.optInt("input_tokens").takeIf { it > 0 },
+              outputTokens = usage.optInt("output_tokens").takeIf { it > 0 },
+            )
+          )
+        }
+      }
+      when (type) {
         "content_block_start" -> {
           val index = json.optInt("index", -1)
           val block = json.optJSONObject("content_block") ?: return@streamSseEvents
@@ -1547,6 +1628,12 @@ class LiveAgentLlmClient(
               if (text.isNotEmpty()) {
                 textBuilder.append(text)
                 onEvent(LlmStreamEvent.TextDelta(text))
+              }
+            }
+            "thinking_delta" -> {
+              val thinking = delta.optString("thinking")
+              if (thinking.isNotEmpty()) {
+                onEvent(LlmStreamEvent.ReasoningDelta(thinking))
               }
             }
             "input_json_delta" -> {

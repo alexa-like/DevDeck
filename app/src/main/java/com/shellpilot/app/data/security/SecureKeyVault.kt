@@ -18,6 +18,7 @@ import com.shellpilot.app.domain.model.PRECONFIGURED_PROVIDERS
 import com.shellpilot.app.domain.model.PRECONFIGURED_SANDBOX_PROVIDERS
 import com.shellpilot.app.domain.model.ProviderApiKeyEntry
 import com.shellpilot.app.domain.model.ProviderCatalogEntry
+import com.shellpilot.app.domain.model.ProviderFreeCategory
 import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.ProviderKeySlot
 import com.shellpilot.app.domain.model.ProviderModelInfo
@@ -418,6 +419,32 @@ class SecureKeyVault(
           saveCustomProviderDefsLocked(existingList)
           refreshStateLocked()
           _providerConfigs.value.first { it.providerId == resolvedId }
+        }
+      }
+    }
+
+  override suspend fun updateProviderBaseUrl(
+    providerId: String,
+    baseUrl: String,
+  ): Result<Unit> =
+    mutex.withLock {
+      withContext(ioDispatcher) {
+        runCatching {
+          val cleanUrl = baseUrl.trim().trimEnd('/')
+          require(isValidEndpointUrl(cleanUrl)) {
+            "Provider Endpoint URL must use HTTPS (or http://localhost / http://127.0.0.1 for local testing)."
+          }
+          val entry = PRECONFIGURED_PROVIDERS.firstOrNull { it.id == providerId }
+            ?: throw IllegalArgumentException("Unknown preconfigured provider '$providerId'.")
+          require(entry.allowsCustomBaseUrl) {
+            "Endpoint URL is fixed for ${entry.displayName}."
+          }
+          val map = loadProviderMetadataLocked().toMutableMap()
+          val existing = map[providerId] ?: ProviderModelMetadata()
+          val overrideValue = if (cleanUrl == entry.defaultBaseUrl) null else cleanUrl
+          map[providerId] = existing.copy(customBaseUrl = overrideValue)
+          saveProviderMetadataLocked(map)
+          refreshStateLocked()
         }
       }
     }
@@ -1030,6 +1057,8 @@ class SecureKeyVault(
           enabledModelIds = meta.enabledModelIds,
           apiKeys = keyEntries,
           keyRoutingMode = meta.keyRoutingMode,
+          freeCategory = ProviderFreeCategory.CUSTOM,
+          allowsCustomBaseUrl = true,
         )
       }
 
@@ -1136,12 +1165,18 @@ class SecureKeyVault(
       } else {
         emptyList()
       }
+    val resolvedBaseUrl =
+      if (entry.allowsCustomBaseUrl && !meta.customBaseUrl.isNullOrBlank()) {
+        meta.customBaseUrl
+      } else {
+        entry.defaultBaseUrl
+      }
     return SavedProviderConfig(
       providerId = entry.id,
       displayName = entry.displayName,
       slug = entry.slug,
       protocol = entry.protocol,
-      baseUrl = entry.defaultBaseUrl,
+      baseUrl = resolvedBaseUrl,
       keystoreAlias = keyEntries.firstOrNull()?.alias ?: entry.keystoreAlias,
       defaultModel = entry.defaultModel,
       isCustom = false,
@@ -1153,6 +1188,12 @@ class SecureKeyVault(
       keyRoutingMode = meta.keyRoutingMode,
       requiresApiKey = entry.requiresApiKey,
       apiKeyPortalUrl = entry.apiKeyPortalUrl,
+      freeCategory = entry.freeCategory,
+      requiresCreditCard = entry.requiresCreditCard,
+      freeTierSummary = entry.freeTierSummary,
+      howToGetApiSteps = entry.howToGetApiSteps,
+      endpointNote = entry.endpointNote,
+      allowsCustomBaseUrl = entry.allowsCustomBaseUrl,
     )
   }
 
@@ -1391,12 +1432,19 @@ class SecureKeyVault(
               }
             }
           }
+        val customBaseUrl =
+          if (obj.has("customBaseUrl") && !obj.isNull("customBaseUrl")) {
+            obj.optString("customBaseUrl").takeIf { it.isNotBlank() }
+          } else {
+            null
+          }
         result[providerId] =
           ProviderModelMetadata(
             fetchedModels = fetched,
             enabledModelIds = enabled,
             keySlots = keySlots,
             keyRoutingMode = routingMode,
+            customBaseUrl = customBaseUrl,
           )
       }
       result
@@ -1468,6 +1516,9 @@ class SecureKeyVault(
           put("enabledModelIds", enabledArr)
           put("keyRoutingMode", meta.keyRoutingMode.name)
           put("keySlots", slotsArr)
+          if (!meta.customBaseUrl.isNullOrBlank()) {
+            put("customBaseUrl", meta.customBaseUrl)
+          }
         },
       )
     }
@@ -1691,6 +1742,7 @@ class SecureKeyVault(
     val enabledModelIds: List<String> = emptyList(),
     val keySlots: List<StoredKeySlotMeta> = emptyList(),
     val keyRoutingMode: ProviderKeyRoutingMode = ProviderKeyRoutingMode.FAILOVER,
+    val customBaseUrl: String? = null,
   )
 
   private data class SlotDefinition(

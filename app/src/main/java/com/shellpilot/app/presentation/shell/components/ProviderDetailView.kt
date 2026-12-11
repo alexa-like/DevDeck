@@ -132,6 +132,7 @@ internal fun ProviderDetailView(
     apiKey: String,
   ) -> Unit,
   onDeleteCustomProvider: (providerId: String) -> Unit,
+  onUpdateProviderEndpointUrl: (providerId: String, baseUrl: String) -> Unit = { _, _ -> },
   onFetchModels: (providerId: String) -> Unit,
   onTestSingleModel: (providerId: String, modelId: String) -> Unit,
   onTestAllModels: (providerId: String, modelIds: List<String>) -> Unit,
@@ -199,11 +200,20 @@ internal fun ProviderDetailView(
   }
 
   val showCustomFields = isCreatingCustom || activeProvider?.isCustom == true
+  var isEditingAllowedEndpoint by remember(providerKey) { mutableStateOf(false) }
+  var editableEndpointInput by remember(providerKey, activeProvider?.baseUrl) {
+    mutableStateOf(activeProvider?.baseUrl.orEmpty())
+  }
   val effectiveProtocol =
     if (showCustomFields) customProtocol
     else activeProvider?.protocol ?: LlmProviderType.OPENAI_COMPATIBLE
   val effectiveUrl =
-    if (showCustomFields) customUrlInput.trim() else activeProvider?.baseUrl.orEmpty()
+    when {
+      showCustomFields -> customUrlInput.trim()
+      activeProvider?.allowsCustomBaseUrl == true && isEditingAllowedEndpoint ->
+        editableEndpointInput.trim()
+      else -> activeProvider?.baseUrl.orEmpty()
+    }
   val effectiveFallbackModel =
     activeProvider?.defaultModel ?: effectiveProtocol.defaultModel
 
@@ -234,7 +244,7 @@ internal fun ProviderDetailView(
             displayName = activeProvider?.displayName ?: "Custom Provider",
             size = 44.dp,
           )
-          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
               text = activeProvider?.displayName ?: stringResource(R.string.label_custom_provider),
               style = MaterialTheme.typography.titleMedium,
@@ -246,11 +256,19 @@ internal fun ProviderDetailView(
                 LlmProviderType.ANTHROPIC -> "ANTHROPIC PROTOCOL"
                 else -> "OPENAI-COMPATIBLE"
               }
-            Text(
-              text = protoBadge,
-              style = ShellCodeTextStyles.toolBadge,
-              color = ShellTheme.colors.secondaryText,
-            )
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Text(
+                text = protoBadge,
+                style = ShellCodeTextStyles.toolBadge,
+                color = ShellTheme.colors.secondaryText,
+              )
+              if (!isCreatingCustom && activeProvider != null) {
+                ProviderCategoryBadge(category = activeProvider.freeCategory)
+              }
+            }
           }
 
           if (!isCreatingCustom && activeProvider != null) {
@@ -325,30 +343,85 @@ internal fun ProviderDetailView(
             shadowElevation = 0.dp,
             modifier = Modifier.fillMaxWidth().testTag("provider_locked_endpoint_card"),
           ) {
-            Row(
+            Column(
               modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-              Icon(
-                imageVector = Icons.Outlined.Lock,
-                contentDescription = "Fixed provider endpoint",
-                tint = ShellTheme.colors.secondaryText,
-                modifier = Modifier.size(15.dp),
-              )
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text = activeProvider.baseUrl,
-                  style = ShellCodeTextStyles.codeSnippet,
-                  color = MaterialTheme.colorScheme.onSurface,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Lock,
+                  contentDescription =
+                    if (activeProvider.allowsCustomBaseUrl) "Configurable provider endpoint"
+                    else "Fixed provider endpoint",
+                  tint = ShellTheme.colors.secondaryText,
+                  modifier = Modifier.size(15.dp),
                 )
-                Text(
-                  text = "Endpoint URL (HTTPS)",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = ShellTheme.colors.secondaryText,
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = activeProvider.baseUrl,
+                    style = ShellCodeTextStyles.codeSnippet,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text =
+                      if (activeProvider.allowsCustomBaseUrl) "Configurable Endpoint URL (HTTPS)"
+                      else "Endpoint URL (HTTPS)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ShellTheme.colors.secondaryText,
+                  )
+                }
+                if (activeProvider.allowsCustomBaseUrl) {
+                  OutlinedButton(
+                    onClick = { isEditingAllowedEndpoint = !isEditingAllowedEndpoint },
+                    shape = MaterialTheme.shapes.extraSmall,
+                    border = BorderStroke(1.dp, ShellTheme.colors.border),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier =
+                      Modifier.heightIn(min = 48.dp).testTag("provider_edit_endpoint_button"),
+                  ) {
+                    Text(
+                      text = if (isEditingAllowedEndpoint) "Cancel" else "Edit URL",
+                      style = MaterialTheme.typography.labelSmall,
+                    )
+                  }
+                }
+              }
+
+              if (activeProvider.allowsCustomBaseUrl && isEditingAllowedEndpoint) {
+                OutlinedTextField(
+                  value = editableEndpointInput,
+                  onValueChange = { editableEndpointInput = it },
+                  label = { Text("Account Endpoint URL (HTTPS)") },
+                  singleLine = true,
+                  textStyle = ShellCodeTextStyles.codeSnippet,
+                  colors =
+                    OutlinedTextFieldDefaults.colors(
+                      focusedBorderColor = MaterialTheme.colorScheme.onSurface,
+                      unfocusedBorderColor = ShellTheme.colors.border,
+                    ),
+                  modifier = Modifier.fillMaxWidth().testTag("provider_editable_endpoint_input"),
                 )
+                Button(
+                  onClick = {
+                    onUpdateProviderEndpointUrl(activeProvider.providerId, editableEndpointInput)
+                    isEditingAllowedEndpoint = false
+                  },
+                  enabled = editableEndpointInput.trim().startsWith("https://"),
+                  shape = MaterialTheme.shapes.small,
+                  elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+                  modifier =
+                    Modifier.fillMaxWidth()
+                      .heightIn(min = 48.dp)
+                      .testTag("provider_save_endpoint_button"),
+                ) {
+                  Text("Save Endpoint URL")
+                }
               }
             }
           }
@@ -616,6 +689,16 @@ internal fun ProviderDetailView(
               )
             }
           }
+        }
+
+        // How to Get API Key & Category/Rate-Limit Guide
+        if (
+          !showCustomFields &&
+            activeProvider != null &&
+            (activeProvider.howToGetApiSteps.isNotEmpty() ||
+              activeProvider.freeTierSummary.isNotBlank())
+        ) {
+          ProviderHowToGetKeyCard(provider = activeProvider)
         }
 
         // Add API Key Box

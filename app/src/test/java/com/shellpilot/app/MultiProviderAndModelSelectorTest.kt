@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.shellpilot.app.data.llm.LiveAgentLlmClient
 import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
+import com.shellpilot.app.data.llm.ProviderModelRouter
 import com.shellpilot.app.data.security.SecureKeyVault
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
@@ -39,6 +40,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -47,9 +49,14 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w420dp-h900dp")
+@Config(sdk = [34], qualifiers = "w420dp-h900dp")
 @OptIn(ExperimentalCoroutinesApi::class)
 class MultiProviderAndModelSelectorTest {
+  @Before
+  fun setUp() {
+    ProviderModelRouter.resetRoundRobinForTests()
+  }
+
   @get:Rule val tempFolder = TemporaryFolder()
   @get:Rule val composeRule = createComposeRule()
 
@@ -73,13 +80,13 @@ class MultiProviderAndModelSelectorTest {
   }
 
   @Test
-  fun `catalog exposes 17 preconfigured HTTPS providers and vault persists custom providers`() =
+  fun `catalog exposes 53 preconfigured HTTPS providers and vault persists custom providers`() =
     runTest {
       val dispatcher = UnconfinedTestDispatcher(testScheduler)
       val app = ApplicationProvider.getApplicationContext<Application>()
       val vault = createIsolatedVault(app, "catalog_custom", dispatcher)
 
-      assertEquals(17, PRECONFIGURED_PROVIDERS.size)
+      assertEquals(53, PRECONFIGURED_PROVIDERS.size)
       assertTrue(PRECONFIGURED_PROVIDERS.all { it.defaultBaseUrl.startsWith("https://") })
       val expectedIds =
         setOf(
@@ -97,9 +104,45 @@ class MultiProviderAndModelSelectorTest {
           "requesty",
           "vercel-ai-gateway",
           "zai",
+          "github-models",
+          "cerebras",
+          "huggingface",
+          "scaleway",
+          "siliconflow",
+          "modelscope",
           "pollinations",
           "kilo-gateway-free",
           "ai-horde",
+          "orcarouter",
+          "sambanova",
+          "zhipu-bigmodel",
+          "ovhcloud",
+          "opencode-zen",
+          "voidai",
+          "arcee",
+          "iflow",
+          "cloudflare",
+          "electronhub",
+          "glhf",
+          "fireworks",
+          "deepinfra",
+          "nebius",
+          "novita",
+          "baseten",
+          "friendli",
+          "hyperbolic",
+          "moonshot",
+          "minimax",
+          "xai",
+          "dashscope",
+          "volcengine-ark",
+          "stepfun",
+          "yi",
+          "baichuan",
+          "kluster",
+          "chutes",
+          "featherless",
+          "gmi-cloud",
         )
       assertEquals(expectedIds, vault.observeProviderConfigs().value.map { it.providerId }.toSet())
       assertTrue(

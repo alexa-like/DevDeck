@@ -209,7 +209,31 @@ class ClaudeAgentEngineTest {
       assertEquals("azure-foundry-secret", foundryRes.envVars["ANTHROPIC_FOUNDRY_API_KEY"])
       assertEquals("https://my-resource.services.ai.azure.com/anthropic", foundryRes.envVars["ANTHROPIC_FOUNDRY_BASE_URL"])
 
-      // 6. Incompatible OpenAI-compatible provider rejected explicitly
+      // 6. Generic Anthropic gateway with OpenRouter endpoint auto-binds raw keys to ANTHROPIC_AUTH_TOKEN
+      val customGatewayCfg =
+        SavedProviderConfig(
+          providerId = "openrouter-gw",
+          displayName = "OpenRouter Gateway",
+          slug = "openrouter-gw",
+          protocol = LlmProviderType.ANTHROPIC,
+          baseUrl = "https://openrouter.ai/api",
+          keystoreAlias = "custom_gw_api_key",
+          defaultModel = "qwen/qwen3-coder:free",
+          isKeyConfigured = true,
+        )
+      val customGatewayRes =
+        ClaudeProviderResolver(
+          TestKeyVault(
+            providers = listOf(customGatewayCfg),
+            selection = ChatModelSelection.SpecificModel("openrouter-gw", "OpenRouter Gateway", "qwen/qwen3-coder:free"),
+            secrets = mapOf("custom_gw_api_key" to "sk-custom-gw-token"),
+          )
+        ).resolveActiveProvider().getOrThrow()
+      assertEquals(ClaudeBackendKind.ANTHROPIC_GATEWAY, customGatewayRes.backendKind)
+      assertEquals("https://openrouter.ai/api", customGatewayRes.envVars["ANTHROPIC_BASE_URL"])
+      assertEquals("sk-custom-gw-token", customGatewayRes.envVars["ANTHROPIC_AUTH_TOKEN"])
+
+      // 7. Incompatible OpenAI-compatible provider rejected explicitly
       val openaiCfg =
         SavedProviderConfig(
           providerId = "openai",

@@ -537,6 +537,31 @@ internal fun MainViewModel.handleProviderAndKeyEvent(event: MainUiEvent): Boolea
       }
     }
 
+    is MainUiEvent.UpdateProviderEndpointUrl -> {
+      viewModelScopeLaunch {
+        keyVaultRepository
+          .updateProviderBaseUrl(event.providerId, event.baseUrl)
+          .onSuccess {
+            val msg = "Updated provider endpoint URL."
+            _uiState.update {
+              it.copy(
+                vaultStatusMessage = msg,
+                activeNotification = nextNotification(msg, NotificationTone.SUCCESS),
+              )
+            }
+          }
+          .onFailure { err ->
+            val msg = err.message ?: "Invalid endpoint URL."
+            _uiState.update {
+              it.copy(
+                vaultStatusMessage = msg,
+                activeNotification = nextNotification(msg, NotificationTone.ERROR),
+              )
+            }
+          }
+      }
+    }
+
     is MainUiEvent.FetchProviderModels -> {
       if (_uiState.value.isFetchingModels) return true
       val provider =

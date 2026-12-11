@@ -57,7 +57,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 @OptIn(ExperimentalCoroutinesApi::class)
 class StreamingAndConnectionTest {
   @get:Rule val tempFolder = TemporaryFolder()
@@ -807,6 +807,137 @@ class StreamingAndConnectionTest {
         val resumedReq = server.takeRequest(2, TimeUnit.SECONDS)
         assertTrue(resumedReq != null)
         assertEquals("openai", JSONObject(resumedReq!!.body.readUtf8()).optString("model"))
+      } finally {
+        server.shutdown()
+      }
+    }
+
+  @Test
+  fun `anthropic compatible gateway sends flexible auth headers streams thinking_delta and respects supportsTools`() =
+    runTest {
+      val dispatcher = UnconfinedTestDispatcher(testScheduler)
+      val app = ApplicationProvider.getApplicationContext<Application>()
+      val vault = createIsolatedVault(app, "anthropic_gateway_sse", dispatcher)
+      val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_ant_gw"), dispatcher)
+      repo.ensureProjectInitialized(sampleProject.id)
+
+      val server = MockWebServer()
+      server.start()
+      try {
+        val client =
+          LiveAgentLlmClient(
+            keyVault = vault,
+            fileRepository = repo,
+            okHttpClient = OkHttpClient(),
+            ioDispatcher = dispatcher,
+            baseUrlOverride = server.url("/").toString(),
+          )
+
+        // 1. Verify header behavior for official Anthropic vs Anthropic-compatible gateways
+        val officialReq = okhttp3.Request.Builder().url("https://api.anthropic.com/v1/messages")
+        client.applyAnthropicAuthHeaders(officialReq, "https://api.anthropic.com", "sk-ant-123")
+        val builtOfficial = officialReq.build()
+        assertEquals("sk-ant-123", builtOfficial.header("x-api-key"))
+        assertNull(builtOfficial.header("Authorization"))
+
+        val gatewayRawReq = okhttp3.Request.Builder().url("https://openrouter.ai/api/v1/messages")
+        client.applyAnthropicAuthHeaders(gatewayRawReq, "https://openrouter.ai/api", "sk-or-123")
+        val builtGatewayRaw = gatewayRawReq.build()
+        assertEquals("sk-or-123", builtGatewayRaw.header("x-api-key"))
+        assertEquals("Bearer sk-or-123", builtGatewayRaw.header("Authorization"))
+
+        val bearerPrefixedReq = okhttp3.Request.Builder().url("https://gateway.example.com/v1/messages")
+        client.applyAnthropicAuthHeaders(bearerPrefixedReq, "https://gateway.example.com", "Bearer gw-tok")
+        val builtBearer = bearerPrefixedReq.build()
+        assertNull(builtBearer.header("x-api-key"))
+        assertEquals("Bearer gw-tok", builtBearer.header("Authorization"))
+
+        // 2. Stream Anthropic gateway turn with thinking_delta + input_tokens + supportsTools=false
+        val customGw =
+          vault.saveCustomProvider(
+            providerId = "custom-anthropic-gw",
+            displayName = "Custom Anthropic Gateway",
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            protocol = LlmProviderType.ANTHROPIC,
+            defaultModel = "claude-3-7-sonnet",
+          ).getOrThrow()
+
+        vault.storeKey(customGw.keystoreAlias, "auth_token:sk-ant-free-tok".toCharArray()).getOrThrow()
+        vault.updateProviderFetchedModels(
+          "custom-anthropic-gw",
+          listOf(
+            com.shellpilot.app.domain.model.ProviderModelInfo(
+              id = "claude-3-7-sonnet",
+              displayName = "Claude 3.7 Sonnet",
+              tier = com.shellpilot.app.domain.model.ModelTier.FREE,
+              supportsToolCalling = false,
+              supportsVision = false,
+              isAlwaysFree = true,
+            )
+          ),
+        ).getOrThrow()
+        vault.updateProviderEnabledModels("custom-anthropic-gw", listOf("claude-3-7-sonnet")).getOrThrow()
+        vault.setChatModelSelection(
+          ChatModelSelection.SpecificModel(
+            "custom-anthropic-gw",
+            "Custom Anthropic Gateway",
+            "claude-3-7-sonnet",
+          )
+        ).getOrThrow()
+
+        val ssePayload =
+          """
+          event: message_start
+          data: {"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":42}}}
+
+          event: content_block_delta
+          data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Planning steps..."}}
+
+          event: content_block_delta
+          data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Gateway reply."}}
+
+          event: message_delta
+          data: {"type":"message_delta","usage":{"output_tokens":15}}
+
+          event: message_stop
+          data: {"type":"message_stop"}
+
+          """.trimIndent()
+        server.enqueue(
+          MockResponse()
+            .setResponseCode(200)
+            .addHeader("Content-Type", "text/event-stream")
+            .setBody(ssePayload)
+        )
+
+        val events = mutableListOf<com.shellpilot.app.domain.repository.LlmStreamEvent>()
+        val result =
+          client.planNextTurnStream(
+            project = sampleProject,
+            conversation = listOf(AgentMessage("u-ant", false, "NOW", "Summarize architecture")),
+            workspaceFiles = emptyList(),
+            mode = com.shellpilot.app.domain.model.AgentMode.PLAN,
+            effort = com.shellpilot.app.domain.model.AgentEffort.MEDIUM,
+            routingPreference = com.shellpilot.app.domain.model.RoutingPreference.BALANCED,
+            pinnedCandidateKey = null,
+            excludedCandidateKeys = emptySet(),
+            allowCrossProviderEscalation = false,
+            onEvent = { events += it },
+          ).getOrThrow()
+
+        assertEquals(LlmProviderType.ANTHROPIC, result.providerUsed)
+        assertEquals("Gateway reply.", result.assistantMessage)
+        assertTrue(events.any { it is com.shellpilot.app.domain.repository.LlmStreamEvent.ReasoningDelta && it.text == "Planning steps..." })
+        assertTrue(events.any { it is com.shellpilot.app.domain.repository.LlmStreamEvent.Usage && it.inputTokens == 42 })
+        assertTrue(events.any { it is com.shellpilot.app.domain.repository.LlmStreamEvent.Usage && it.outputTokens == 15 })
+
+        val recorded = server.takeRequest()
+        assertEquals("/v1/messages", recorded.path)
+        assertNull(recorded.getHeader("x-api-key"))
+        assertEquals("Bearer sk-ant-free-tok", recorded.getHeader("Authorization"))
+        val reqBody = JSONObject(recorded.body.readUtf8())
+        assertEquals("claude-3-7-sonnet", reqBody.getString("model"))
+        assertFalse("tools must be omitted when supportsTools=false", reqBody.has("tools"))
       } finally {
         server.shutdown()
       }

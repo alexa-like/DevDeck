@@ -16,6 +16,7 @@ import com.shellpilot.app.domain.model.ProviderModelInfo
 import com.shellpilot.app.domain.model.RoutingPreference
 import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.domain.repository.KeyVaultRepository
+import java.net.URI
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -873,6 +874,15 @@ internal object ProviderModelRouter {
       return if (clean.endsWith("/api/v2/status/models")) "$clean?type=text"
       else "$clean/api/v2/status/models?type=text"
     }
+    if (providerId == "github-models" ||
+      runCatching { URI(clean).host?.lowercase(Locale.US) }.getOrNull() == "models.github.ai"
+    ) {
+      return when {
+        clean.endsWith("/catalog/models") -> clean
+        clean.endsWith("/inference") -> clean.removeSuffix("/inference") + "/catalog/models"
+        else -> "$clean/catalog/models"
+      }
+    }
     return when (protocol) {
       LlmProviderType.GEMINI ->
         when {
@@ -994,31 +1004,67 @@ internal object ProviderModelRouter {
   }
 
   private fun parseAnthropicModels(body: String, providerId: String): List<ProviderModelInfo> {
-    val json = JSONObject(body)
-    val arr = json.optJSONArray("data") ?: return emptyList()
+    val arr: JSONArray =
+      if (body.startsWith("[")) {
+        JSONArray(body)
+      } else {
+        val obj = JSONObject(body)
+        obj.optJSONArray("data") ?: obj.optJSONArray("models") ?: return emptyList()
+      }
     return buildList {
       for (i in 0 until arr.length()) {
         val obj = arr.optJSONObject(i) ?: continue
-        val id = obj.optString("id").trim()
+        val id = obj.optString("id").trim().ifEmpty { obj.optString("name").trim() }
         if (id.isBlank()) continue
-        val display = obj.optString("display_name", id).trim().ifEmpty { id }
-        val (tier, pricingLabel) = ModelTierClassifier.classify(providerId, id)
+        val display =
+          obj.optString("display_name", "")
+            .ifBlank { obj.optString("name", "") }
+            .trim()
+            .ifEmpty { id }
+        val pricingObj = obj.optJSONObject("pricing")
+        val promptPrice = pricingObj?.optString("prompt")?.toDoubleOrNull()
+        val completionPrice = pricingObj?.optString("completion")?.toDoubleOrNull()
+        val architecture = obj.optJSONObject("architecture")
+        val inputModalities = architecture?.optJSONArray("input_modalities")
+        val supportsVision =
+          inputModalities?.let { modalities ->
+            (0 until modalities.length()).any { modalities.optString(it) == "image" }
+          } ?: true
+        val supportedParameters = obj.optJSONArray("supported_parameters")
+        val supportsTools =
+          supportedParameters?.let { parameters ->
+            (0 until parameters.length()).any { parameters.optString(it) == "tools" }
+          } ?: true
+        val topProvider = obj.optJSONObject("top_provider")
+        val (tier, pricingLabel) =
+          ModelTierClassifier.classify(
+            providerId = providerId,
+            modelId = id,
+            promptPrice = promptPrice,
+            completionPrice = completionPrice,
+          )
         add(
           ProviderModelInfo(
             id = id,
             displayName = display,
             tier = tier,
             pricingLabel = pricingLabel,
-            contextWindowTokens = obj.optInt("max_input_tokens").takeIf { it > 0 },
-            supportsToolCalling = true,
-            supportsVision = true,
+            contextWindowTokens =
+              obj.optInt("max_input_tokens").takeIf { it > 0 }
+                ?: obj.optInt("context_length").takeIf { it > 0 }
+                ?: topProvider?.optInt("context_length")?.takeIf { it > 0 },
+            inputPricePerMillion = promptPrice?.times(1_000_000.0),
+            outputPricePerMillion = completionPrice?.times(1_000_000.0),
+            supportsToolCalling = supportsTools,
+            supportsVision = supportsVision,
+            isAlwaysFree = tier == ModelTier.FREE,
             categories =
               ModelCategoryClassifier.classify(
                 modelId = id,
                 displayName = display,
                 tier = tier,
-                supportsToolCalling = true,
-                supportsVision = true,
+                supportsToolCalling = supportsTools,
+                supportsVision = supportsVision,
               ),
           )
         )

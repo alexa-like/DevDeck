@@ -342,6 +342,10 @@ sealed interface MainUiEvent {
     val apiKey: String,
   ) : MainUiEvent
   data class DeleteCustomProvider(val providerId: String) : MainUiEvent
+  data class UpdateProviderEndpointUrl(
+    val providerId: String,
+    val baseUrl: String,
+  ) : MainUiEvent
   data class FetchProviderModels(val providerId: String) : MainUiEvent
   data class TestSingleModel(val providerId: String, val modelId: String) : MainUiEvent
   data class TestAllProviderModels(

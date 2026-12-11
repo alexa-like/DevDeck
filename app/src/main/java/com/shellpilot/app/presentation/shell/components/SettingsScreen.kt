@@ -777,6 +777,9 @@ private fun SettingsSectionContent(
             onDeleteCustomProvider = { providerId ->
               onEvent(MainUiEvent.DeleteCustomProvider(providerId))
             },
+            onUpdateProviderEndpointUrl = { providerId, baseUrl ->
+              onEvent(MainUiEvent.UpdateProviderEndpointUrl(providerId, baseUrl))
+            },
             onFetchModels = { providerId -> onEvent(MainUiEvent.FetchProviderModels(providerId)) },
             onTestSingleModel = { providerId, modelId ->
               onEvent(MainUiEvent.TestSingleModel(providerId, modelId))

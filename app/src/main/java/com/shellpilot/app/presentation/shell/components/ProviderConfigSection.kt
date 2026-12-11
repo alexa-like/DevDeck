@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ViewList
@@ -46,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shellpilot.app.R
 import com.shellpilot.app.domain.model.LlmProviderType
+import com.shellpilot.app.domain.model.ProviderFreeCategory
 import com.shellpilot.app.domain.model.ProviderKeyRoutingMode
 import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.presentation.shell.ProviderViewMode
@@ -53,6 +56,28 @@ import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
 
 const val CUSTOM_PROVIDER_SELECTION_ID = "__custom_new__"
+
+enum class ProviderDirectoryFilter(val label: String) {
+  ALL("All"),
+  PERMANENT_FREE("Permanent Free"),
+  RENEWABLE_CREDITS("Renewable Credits"),
+  ONE_TIME_TRIAL("One-Time Trial"),
+  KEYLESS("Keyless"),
+  ANTHROPIC("Anthropic"),
+  PAID_BYOK("Paid / BYOK"),
+  ;
+
+  fun matches(provider: SavedProviderConfig): Boolean =
+    when (this) {
+      ALL -> true
+      PERMANENT_FREE -> provider.freeCategory == ProviderFreeCategory.PERMANENT_FREE
+      RENEWABLE_CREDITS -> provider.freeCategory == ProviderFreeCategory.RENEWABLE_CREDITS
+      ONE_TIME_TRIAL -> provider.freeCategory == ProviderFreeCategory.ONE_TIME_TRIAL
+      KEYLESS -> !provider.requiresApiKey
+      ANTHROPIC -> provider.protocol == LlmProviderType.ANTHROPIC
+      PAID_BYOK -> provider.freeCategory == ProviderFreeCategory.PAID_BYOK
+    }
+}
 
 @Composable
 fun ProviderConfigSection(
@@ -81,6 +106,7 @@ fun ProviderConfigSection(
   ) -> Unit,
   onRevokeProviderKey: (alias: String) -> Unit,
   onDeleteCustomProvider: (providerId: String) -> Unit,
+  onUpdateProviderEndpointUrl: (providerId: String, baseUrl: String) -> Unit = { _, _ -> },
   onFetchModels: (providerId: String) -> Unit,
   onTestSingleModel: (providerId: String, modelId: String) -> Unit,
   onSaveEnabledModels: (providerId: String, enabledModelIds: List<String>) -> Unit,
@@ -172,6 +198,7 @@ fun ProviderConfigSection(
             onSetKeyRoutingMode = onSetKeyRoutingMode,
             onSaveCustomProvider = onSaveCustomProvider,
             onDeleteCustomProvider = onDeleteCustomProvider,
+            onUpdateProviderEndpointUrl = onUpdateProviderEndpointUrl,
             onFetchModels = onFetchModels,
             onTestSingleModel = onTestSingleModel,
             onTestAllModels = onTestAllModels,
@@ -197,16 +224,27 @@ private fun ProviderDirectoryView(
   onOpenProvider: (String) -> Unit,
 ) {
   var searchQuery by remember { mutableStateOf("") }
+  var selectedFilter by remember { mutableStateOf(ProviderDirectoryFilter.ALL) }
+  val filterCounts =
+    remember(providers) {
+      ProviderDirectoryFilter.entries.associateWith { filter ->
+        providers.count { filter.matches(it) }
+      }
+    }
   val filteredProviders =
-    remember(providers, searchQuery) {
+    remember(providers, searchQuery, selectedFilter) {
       val q = searchQuery.trim()
-      if (q.isEmpty()) providers
-      else {
-        providers.filter {
-          it.displayName.contains(q, ignoreCase = true) ||
-            it.providerId.contains(q, ignoreCase = true) ||
-            it.baseUrl.contains(q, ignoreCase = true)
-        }
+      providers.filter { provider ->
+        val matchesCategory = selectedFilter.matches(provider)
+        val matchesQuery =
+          q.isEmpty() ||
+            provider.displayName.contains(q, ignoreCase = true) ||
+            provider.providerId.contains(q, ignoreCase = true) ||
+            provider.baseUrl.contains(q, ignoreCase = true) ||
+            provider.freeCategory.label.contains(q, ignoreCase = true) ||
+            provider.freeTierSummary.contains(q, ignoreCase = true) ||
+            provider.protocol.displayName.contains(q, ignoreCase = true)
+        matchesCategory && matchesQuery
       }
     }
 
@@ -301,7 +339,12 @@ private fun ProviderDirectoryView(
       OutlinedTextField(
         value = searchQuery,
         onValueChange = { searchQuery = it },
-        placeholder = { Text("Filter providers...", style = MaterialTheme.typography.bodySmall) },
+        placeholder = {
+          Text(
+            "Filter by provider, category, or endpoint...",
+            style = MaterialTheme.typography.bodySmall,
+          )
+        },
         leadingIcon = {
           Icon(
             imageVector = Icons.Outlined.Search,
@@ -321,46 +364,107 @@ private fun ProviderDirectoryView(
       )
     }
 
+    Row(
+      modifier =
+        Modifier.fillMaxWidth()
+          .horizontalScroll(rememberScrollState())
+          .testTag("provider_category_filter_row"),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      ProviderDirectoryFilter.entries.forEach { filter ->
+        val count = filterCounts[filter] ?: 0
+        if (filter == ProviderDirectoryFilter.ALL || count > 0) {
+          val selected = selectedFilter == filter
+          Surface(
+            shape = MaterialTheme.shapes.extraSmall,
+            color =
+              if (selected) MaterialTheme.colorScheme.primary
+              else ShellTheme.colors.surfaceSubtle,
+            border = BorderStroke(1.dp, ShellTheme.colors.border),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier =
+              Modifier.heightIn(min = 48.dp)
+                .testTag("provider_category_filter_${filter.name.lowercase()}")
+                .clickable { selectedFilter = filter },
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Text(
+                text = "${filter.label} ($count)",
+                style = ShellCodeTextStyles.toolBadge,
+                color =
+                  if (selected) MaterialTheme.colorScheme.onPrimary
+                  else MaterialTheme.colorScheme.onSurface,
+              )
+            }
+          }
+        }
+      }
+    }
+
     if (isKeyActionLocked) {
       BiometricGateBanner(onClick = { onRequestBiometricUnlock {} })
     }
 
     HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
 
-    when (viewMode) {
-      ProviderViewMode.LIST -> {
-        Column(
-          modifier = Modifier.fillMaxWidth().testTag("provider_directory_list"),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          filteredProviders.forEach { provider ->
-            ProviderListRowCard(
-              provider = provider,
-              onClick = { onOpenProvider(provider.providerId) },
-            )
+    if (filteredProviders.isEmpty()) {
+      Surface(
+        shape = MaterialTheme.shapes.extraSmall,
+        color = ShellTheme.colors.surfaceSubtle,
+        border = BorderStroke(1.dp, ShellTheme.colors.border),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth().testTag("provider_directory_empty"),
+      ) {
+        Text(
+          text = "No providers match your current search or category filter.",
+          style = MaterialTheme.typography.bodySmall,
+          color = ShellTheme.colors.secondaryText,
+          modifier = Modifier.padding(14.dp),
+        )
+      }
+    } else {
+      when (viewMode) {
+        ProviderViewMode.LIST -> {
+          Column(
+            modifier = Modifier.fillMaxWidth().testTag("provider_directory_list"),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            filteredProviders.forEach { provider ->
+              ProviderListRowCard(
+                provider = provider,
+                onClick = { onOpenProvider(provider.providerId) },
+              )
+            }
           }
         }
-      }
 
-      ProviderViewMode.GRID -> {
-        Column(
-          modifier = Modifier.fillMaxWidth().testTag("provider_directory_grid"),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          filteredProviders.chunked(2).forEach { rowProviders ->
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              rowProviders.forEach { provider ->
-                ProviderGridCard(
-                  provider = provider,
-                  onClick = { onOpenProvider(provider.providerId) },
-                  modifier = Modifier.weight(1f),
-                )
-              }
-              if (rowProviders.size == 1) {
-                Spacer(modifier = Modifier.weight(1f))
+        ProviderViewMode.GRID -> {
+          Column(
+            modifier = Modifier.fillMaxWidth().testTag("provider_directory_grid"),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            filteredProviders.chunked(2).forEach { rowProviders ->
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                rowProviders.forEach { provider ->
+                  ProviderGridCard(
+                    provider = provider,
+                    onClick = { onOpenProvider(provider.providerId) },
+                    modifier = Modifier.weight(1f),
+                  )
+                }
+                if (rowProviders.size == 1) {
+                  Spacer(modifier = Modifier.weight(1f))
+                }
               }
             }
           }
@@ -424,7 +528,7 @@ private fun ProviderListRowCard(
         size = 40.dp,
       )
 
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -435,18 +539,26 @@ private fun ProviderListRowCard(
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
           )
-          if (provider.isCustom) {
+          if (!provider.requiresApiKey) {
             Text(
-              text = "CUSTOM",
-              style = ShellCodeTextStyles.toolBadge,
-              color = ShellTheme.colors.secondaryText,
-            )
-          } else if (!provider.requiresApiKey) {
-            Text(
-              text = "FREE",
+              text = "KEYLESS",
               style = ShellCodeTextStyles.toolBadge,
               color = ShellTheme.colors.diffAddedText,
+            )
+          }
+        }
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          ProviderCategoryBadge(category = provider.freeCategory)
+          if (provider.protocol == LlmProviderType.ANTHROPIC && provider.providerId != "anthropic") {
+            Text(
+              text = "ANTHROPIC",
+              style = ShellCodeTextStyles.toolBadge,
+              color = MaterialTheme.colorScheme.primary,
             )
           }
         }
@@ -551,7 +663,7 @@ private fun ProviderGridCard(
         }
       }
 
-      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
           text = provider.displayName,
           style = MaterialTheme.typography.titleSmall,
@@ -559,6 +671,7 @@ private fun ProviderGridCard(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
+        ProviderCategoryBadge(category = provider.freeCategory)
         Text(
           text =
             if (!provider.requiresApiKey && provider.apiKeys.isEmpty()) {

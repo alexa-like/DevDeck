@@ -47,8 +47,8 @@ class ProviderRoutingAndModelsTest {
   }
 
   @Test
-  fun `preconfigured catalog populates default models and HTTPS endpoints for all 17 providers`() {
-    assertEquals(17, PRECONFIGURED_PROVIDERS.size)
+  fun `preconfigured catalog populates default models and HTTPS endpoints for all 53 providers`() {
+    assertEquals(53, PRECONFIGURED_PROVIDERS.size)
     PRECONFIGURED_PROVIDERS.forEach { entry ->
       assertTrue("${entry.id} must use HTTPS", entry.defaultBaseUrl.startsWith("https://"))
       assertTrue("${entry.id} must define defaultModel", entry.defaultModel.isNotBlank())
@@ -841,6 +841,147 @@ class ProviderRoutingAndModelsTest {
         )
       assertEquals("openrouter/free", fastCandidates.first().modelId)
     }
+
+  @Test
+  fun `github models endpoint and anthropic gateway models metadata parse across protocols`() {
+    assertEquals(
+      "https://models.github.ai/catalog/models",
+      ProviderModelRouter.modelsEndpointUrl(
+        protocol = LlmProviderType.OPENAI_COMPATIBLE,
+        baseUrl = "https://models.github.ai/inference",
+        providerId = "github-models",
+      ),
+    )
+    assertEquals(
+      "https://openrouter.ai/api/v1/models",
+      ProviderModelRouter.modelsEndpointUrl(
+        protocol = LlmProviderType.ANTHROPIC,
+        baseUrl = "https://openrouter.ai/api",
+        providerId = "openrouter",
+      ),
+    )
+    assertEquals(
+      "https://api.z.ai/api/anthropic/v1/messages",
+      ProviderModelRouter.anthropicMessagesUrl("https://api.z.ai/api/anthropic"),
+    )
+
+    val githubCatalog =
+      """
+      [
+        {"id":"openai/gpt-4o-mini","name":"OpenAI GPT-4o mini"},
+        {"id":"meta/meta-llama-3.1-8b-instruct","name":"Llama 3.1 8B"}
+      ]
+      """.trimIndent()
+    val githubParsed =
+      ProviderModelRouter.parseModelsResponse(
+        protocol = LlmProviderType.OPENAI_COMPATIBLE,
+        body = githubCatalog,
+        providerId = "github-models",
+      )
+    assertEquals(listOf("openai/gpt-4o-mini", "meta/meta-llama-3.1-8b-instruct"), githubParsed.map { it.id })
+    assertTrue(githubParsed.all { it.tier == ModelTier.FREE && it.isAlwaysFree })
+
+    val openRouterAnthropicModels =
+      """
+      {
+        "data": [
+          {
+            "id": "qwen/qwen3-coder:free",
+            "name": "Qwen3 Coder Free",
+            "context_length": 262144,
+            "pricing": {"prompt": "0", "completion": "0"},
+            "architecture": {"input_modalities": ["text"]},
+            "supported_parameters": ["tools", "max_tokens"]
+          },
+          {
+            "id": "anthropic/claude-opus-4",
+            "display_name": "Claude Opus 4",
+            "max_input_tokens": 200000,
+            "pricing": {"prompt": "0.000015", "completion": "0.000075"},
+            "architecture": {"input_modalities": ["text", "image"]},
+            "supported_parameters": ["tools"]
+          }
+        ]
+      }
+      """.trimIndent()
+    val anthropicParsed =
+      ProviderModelRouter.parseModelsResponse(
+        protocol = LlmProviderType.ANTHROPIC,
+        body = openRouterAnthropicModels,
+        providerId = "openrouter",
+      )
+    assertEquals(2, anthropicParsed.size)
+    val freeModel = anthropicParsed[0]
+    assertEquals(ModelTier.FREE, freeModel.tier)
+    assertTrue(freeModel.isAlwaysFree)
+    assertEquals(262144, freeModel.contextWindowTokens)
+    assertEquals(true, freeModel.supportsToolCalling)
+    assertEquals(false, freeModel.supportsVision)
+
+    val paidModel = anthropicParsed[1]
+    assertEquals(ModelTier.PAID, paidModel.tier)
+    assertFalse(paidModel.isAlwaysFree)
+    assertEquals(200000, paidModel.contextWindowTokens)
+    assertEquals(true, paidModel.supportsVision)
+  }
+
+  @Test
+  fun `modelTierClassifier and ALWAYS_FREE routing include new free providers and anthropic gateways`() = runTest {
+    assertEquals(ModelTier.FREE, ModelTierClassifier.classify("github-models", "openai/gpt-4o-mini").first)
+    assertEquals(ModelTier.FREE, ModelTierClassifier.classify("cerebras", "llama3.1-8b").first)
+    assertEquals(ModelTier.FREE, ModelTierClassifier.classify("huggingface", "Qwen/Qwen2.5-72B-Instruct").first)
+    assertEquals(ModelTier.FREE, ModelTierClassifier.classify("scaleway", "llama-3.3-70b-instruct").first)
+    assertEquals(ModelTier.FREE, ModelTierClassifier.classify("modelscope", "Qwen/Qwen2.5-72B-Instruct").first)
+    assertEquals(ModelTier.FREE, ModelTierClassifier.classify("siliconflow", "Qwen/Qwen2.5-7B-Instruct").first)
+    assertEquals(ModelTier.UNKNOWN, ModelTierClassifier.classify("siliconflow", "Qwen/Qwen2.5-72B-Instruct").first)
+    assertEquals(ModelTier.FREE, ModelTierClassifier.classify("zai", "glm-4.7-flash").first)
+    assertEquals(ModelTier.FREE, ModelTierClassifier.classify("openrouter", "qwen/qwen3-coder:free").first)
+
+    val targetIds = listOf("zai", "openrouter", "github-models", "cerebras")
+    val configs =
+      targetIds.map { id ->
+        val entry = PRECONFIGURED_PROVIDERS.first { it.id == id }
+        val testModel = if (id == "openrouter") "qwen/qwen3-coder:free" else entry.defaultModel
+        SavedProviderConfig(
+          providerId = entry.id,
+          displayName = entry.displayName,
+          slug = entry.slug,
+          protocol = entry.protocol,
+          baseUrl = entry.defaultBaseUrl,
+          keystoreAlias = entry.keystoreAlias,
+          isKeyConfigured = true,
+          apiKeys = listOf(ProviderApiKeyEntry("k-$id", entry.keystoreAlias, "Primary")),
+          defaultModel = testModel,
+          fetchedModels = listOf(
+            ProviderModelInfo(
+              id = testModel,
+              displayName = testModel,
+              tier = ModelTier.FREE,
+              supportsToolCalling = true,
+              isAlwaysFree = true,
+            )
+          ),
+          enabledModelIds = listOf(testModel),
+          requiresApiKey = true,
+        )
+      }
+    val vault =
+      FakeKeyVaultRepository(
+        providers = configs,
+        selection = ChatModelSelection.GlobalAuto,
+        secrets = configs.associate { it.keystoreAlias to "tok-${it.providerId}" },
+      )
+    val candidates =
+      ProviderModelRouter.resolveCandidates(
+        keyVault = vault,
+        conversation = listOf(AgentMessage("u-free", false, "NOW", "Inspect files in repo")),
+        routingPreference = RoutingPreference.ALWAYS_FREE,
+        mode = AgentMode.BUILD,
+        baseUrlOverride = null,
+      )
+    assertEquals(4, candidates.size)
+    assertTrue(candidates.all { it.provider.providerId in targetIds })
+  }
 
   private class FakeKeyVaultRepository(
     providers: List<SavedProviderConfig>,

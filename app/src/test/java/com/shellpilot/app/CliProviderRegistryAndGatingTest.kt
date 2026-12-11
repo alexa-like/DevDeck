@@ -56,8 +56,8 @@ class CliProviderRegistryAndGatingTest {
   }
 
   @Test
-  fun `PRECONFIGURED_PROVIDERS keeps 17 HTTP providers and excludes CLI_BACKED`() {
-    assertEquals(17, PRECONFIGURED_PROVIDERS.size)
+  fun `PRECONFIGURED_PROVIDERS keeps 53 HTTP providers and excludes CLI_BACKED`() {
+    assertEquals(53, PRECONFIGURED_PROVIDERS.size)
     assertFalse(PRECONFIGURED_PROVIDERS.any { it.protocol == LlmProviderType.CLI_BACKED })
   }
 
