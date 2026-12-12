@@ -13,6 +13,7 @@ import com.shellpilot.app.domain.model.AppUpdateState
 import com.shellpilot.app.domain.model.ConnectorApprovalScope
 import com.shellpilot.app.domain.model.JarvisConfig
 import com.shellpilot.app.domain.model.JarvisState
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -113,7 +114,7 @@ object AgentBackgroundBridge {
 
   @Volatile private var runObservedInBackground: Boolean = false
   @Volatile private var activeRunTerminalAlertId: String? = null
-  private val dismissedAlertIds = mutableSetOf<String>()
+  private val dismissedAlertIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
   fun attachSession(
     orchestrator: AgentOrchestrator,

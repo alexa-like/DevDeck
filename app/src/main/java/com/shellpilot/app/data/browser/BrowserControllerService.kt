@@ -261,8 +261,25 @@ class BrowserControllerService(
               resultMsg: Message?,
             ): Boolean {
               val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-              val popupHelper =
-                WebView(contextWrapper).apply {
+              val popupDestroyed = java.util.concurrent.atomic.AtomicBoolean(false)
+              lateinit var popupHelper: WebView
+              val destroyPopupOnce = {
+                if (popupDestroyed.compareAndSet(false, true)) {
+                  runCatching {
+                    detachFromParent(popupHelper)
+                    popupHelper.stopLoading()
+                    popupHelper.destroy()
+                  }
+                }
+              }
+              popupHelper =
+                WebView(appContext ?: contextWrapper).apply {
+                  webChromeClient =
+                    object : WebChromeClient() {
+                      override fun onCloseWindow(window: WebView?) {
+                        destroyPopupOnce()
+                      }
+                    }
                   webViewClient =
                     object : WebViewClient() {
                       override fun shouldOverrideUrlLoading(
@@ -278,10 +295,19 @@ class BrowserControllerService(
                             uiCallbacks?.onSecurityWarning(tabId, validated.reason)
                           }
                         }
-                        popup?.destroy()
+                        destroyPopupOnce()
+                        return true
+                      }
+
+                      override fun onRenderProcessGone(
+                        popup: WebView?,
+                        detail: RenderProcessGoneDetail?,
+                      ): Boolean {
+                        destroyPopupOnce()
                         return true
                       }
                     }
+                  postDelayed({ destroyPopupOnce() }, 10_000L)
                 }
               transport.webView = popupHelper
               resultMsg.sendToTarget()

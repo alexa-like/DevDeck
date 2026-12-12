@@ -36,7 +36,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,7 +72,6 @@ import com.shellpilot.app.domain.model.WorkspaceChatSummary
 import com.shellpilot.app.ui.theme.AppThemeSpec
 import com.shellpilot.app.ui.theme.ShellTheme
 import com.shellpilot.app.ui.theme.ThemeBackdrop
-import kotlinx.coroutines.delay
 
 @Composable
 fun AgentWorkspacePane(
@@ -153,22 +151,14 @@ fun AgentWorkspacePane(
   var webSearchEnabled by remember(workspaceId) { mutableStateOf(false) }
   val isSearchingWeb =
     (loopState as? AgentLoopState.Thinking)?.detail == "Searching the web..."
-  var currentTimeMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
   var wasNearBottom by remember(workspaceId, activeChatId) { mutableStateOf(true) }
   val newestMessageId = visibleMessages.lastOrNull()?.id
+  val isNewestStreaming = visibleMessages.lastOrNull()?.timestamp == "STREAMING"
   val lastBodyLength = visibleMessages.lastOrNull()?.body?.length ?: 0
 
   LaunchedEffect(listState) {
     snapshotFlow { listState.firstVisibleItemIndex <= 1 }
       .collect { nearBottom -> wasNearBottom = nearBottom }
-  }
-  LaunchedEffect(loopState) {
-    if (loopState is AgentLoopState.ExecutingTool) {
-      while (true) {
-        currentTimeMs = System.currentTimeMillis()
-        delay(250)
-      }
-    }
   }
 
   LaunchedEffect(pendingExternalPreviewUrl) {
@@ -185,8 +175,12 @@ fun AgentWorkspacePane(
     }
   }
 
-  LaunchedEffect(lastBodyLength) {
-    if (visibleMessages.isNotEmpty() && wasNearBottom && !listState.isScrollInProgress) {
+  LaunchedEffect(lastBodyLength, isNewestStreaming) {
+    if (isNewestStreaming &&
+      visibleMessages.isNotEmpty() &&
+      wasNearBottom &&
+      !listState.isScrollInProgress
+    ) {
       runCatching { listState.scrollToItem(0) }
     }
   }
@@ -243,7 +237,6 @@ fun AgentWorkspacePane(
                 message = message,
                 theme = activeTheme,
                 loopState = loopState,
-                currentTimeMs = currentTimeMs,
                 connectors = connectors,
                 onInspectToolCall = onInspectToolCall,
                 onRegenerateReply = { onRegenerateReply(message.id) },

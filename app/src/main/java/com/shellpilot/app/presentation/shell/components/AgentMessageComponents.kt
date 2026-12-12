@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -44,13 +43,16 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -81,6 +83,7 @@ import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
 import java.util.Locale
 import kotlin.math.sin
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun LivePreviewChatCard(
@@ -255,24 +258,31 @@ private fun WavyRule(
   color: Color,
   modifier: Modifier = Modifier,
 ) {
-  Canvas(modifier = modifier.height(8.dp)) {
-    val path = Path()
-    val midY = size.height / 2f
-    val amplitude = 2f
-    val wavelength = 16f
-    var x = 0f
-    path.moveTo(0f, midY)
-    while (x <= size.width) {
-      val y = midY + sin((x / wavelength) * 2f * Math.PI.toFloat()) * amplitude
-      path.lineTo(x, y)
-      x += 4f
-    }
-    drawPath(
-      path = path,
-      color = color.copy(alpha = 0.85f),
-      style = Stroke(width = 1.1f, cap = StrokeCap.Round),
-    )
-  }
+  Box(
+    modifier =
+      modifier.height(8.dp).drawWithCache {
+        val path = Path()
+        val midY = size.height / 2f
+        val amplitude = 2f
+        val wavelength = 16f
+        var x = 0f
+        path.moveTo(0f, midY)
+        while (x <= size.width) {
+          val y = midY + sin((x / wavelength) * 2f * Math.PI.toFloat()) * amplitude
+          path.lineTo(x, y)
+          x += 4f
+        }
+        val strokeColor = color.copy(alpha = 0.85f)
+        val strokeStyle = Stroke(width = 1.1f, cap = StrokeCap.Round)
+        onDrawBehind {
+          drawPath(
+            path = path,
+            color = strokeColor,
+            style = strokeStyle,
+          )
+        }
+      },
+  )
 }
 
 internal fun launchExternalBrowser(
@@ -356,8 +366,8 @@ private fun CodeBlockCard(
     }
   }
 
-  val highlighted = remember(code, codeLang, isDark, theme, isStreaming) {
-    if (isStreaming) {
+  val highlighted = remember(code, codeLang, isDark, theme, isStreaming, isExpanded) {
+    if (isStreaming || !isExpanded) {
       AnnotatedString(code)
     } else {
       SyntaxHighlighter.highlight(
@@ -462,7 +472,6 @@ internal fun AgentMessageBlock(
   message: AgentMessage,
   theme: AppThemeSpec,
   loopState: AgentLoopState,
-  currentTimeMs: Long,
   connectors: List<ConnectorItem> = emptyList(),
   onInspectToolCall: (AgentToolCall) -> Unit,
   onRegenerateReply: () -> Unit,
@@ -653,7 +662,6 @@ internal fun AgentMessageBlock(
         messageId = message.id,
         theme = theme,
         loopState = loopState,
-        currentTimeMs = currentTimeMs,
       )
     }
 
@@ -667,14 +675,14 @@ internal fun AgentMessageBlock(
     }
 
     if (message.toolCalls.isNotEmpty()) {
-      val resultByCallId = message.toolResults.associateBy { it.toolCallId }
+      val resultByCallId = remember(message.toolResults) { message.toolResults.associateBy { it.toolCallId } }
+      val executingTool = loopState as? AgentLoopState.ExecutingTool
       Column(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier.testTag("tool_progress_stream_${message.id}"),
       ) {
         message.toolCalls.forEach { call ->
           val result = resultByCallId[call.id]
-          val executingTool = loopState as? AgentLoopState.ExecutingTool
           val isActive =
             result == null &&
               executingTool != null &&
@@ -696,11 +704,8 @@ internal fun AgentMessageBlock(
                 isActive -> ProgressStatus.RUNNING
                 else -> ProgressStatus.WAITING
               },
-            durationMs =
-              result?.durationMs
-                ?: executingTool?.takeIf { isActive }?.let {
-                  (currentTimeMs - it.startedAtMs).coerceAtLeast(0L)
-                },
+            durationMs = result?.durationMs,
+            runningStartedAtMs = executingTool?.takeIf { isActive }?.startedAtMs,
             theme = theme,
             onClick = if (isPending) ({ onInspectToolCall(call) }) else null,
             testTag = "tool_progress_call_${call.id}",
@@ -820,8 +825,9 @@ private fun ExecutionPlanProgress(
   messageId: String,
   theme: AppThemeSpec,
   loopState: AgentLoopState,
-  currentTimeMs: Long,
 ) {
+  val runningStartedAtMs = (loopState as? AgentLoopState.ExecutingTool)?.startedAtMs
+  val hasRunningStep = plan.steps.any { it.status == ExecutionPlanStepStatus.RUNNING }
   Column(
     modifier = Modifier.fillMaxWidth().testTag("execution_plan_progress_$messageId"),
     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -831,14 +837,13 @@ private fun ExecutionPlanProgress(
         label = "Plan: ${plan.goal}",
         status =
           when {
-            plan.steps.any { it.status == ExecutionPlanStepStatus.RUNNING } -> ProgressStatus.RUNNING
+            hasRunningStep -> ProgressStatus.RUNNING
             plan.steps.any { it.status == ExecutionPlanStepStatus.FAILED } -> ProgressStatus.FAILURE
             plan.steps.all { it.status == ExecutionPlanStepStatus.COMPLETED } -> ProgressStatus.SUCCESS
             else -> ProgressStatus.WAITING
           },
-        durationMs =
-          (loopState as? AgentLoopState.ExecutingTool)
-            ?.let { (currentTimeMs - it.startedAtMs).coerceAtLeast(0L) },
+        durationMs = null,
+        runningStartedAtMs = if (hasRunningStep) runningStartedAtMs else null,
         theme = theme,
         testTag = "execution_plan_goal_$messageId",
       )
@@ -855,13 +860,8 @@ private fun ExecutionPlanProgress(
             ExecutionPlanStepStatus.WAITING_FOR_APPROVAL,
             ExecutionPlanStepStatus.PENDING -> ProgressStatus.WAITING
           },
-        durationMs =
-          if (step.status == ExecutionPlanStepStatus.RUNNING) {
-            (loopState as? AgentLoopState.ExecutingTool)
-              ?.let { (currentTimeMs - it.startedAtMs).coerceAtLeast(0L) }
-          } else {
-            null
-          },
+        durationMs = null,
+        runningStartedAtMs = if (step.status == ExecutionPlanStepStatus.RUNNING) runningStartedAtMs else null,
         theme = theme,
         testTag = "execution_plan_step_${messageId}_$index",
       )
@@ -875,6 +875,7 @@ private fun ToolProgressRow(
   status: ProgressStatus,
   durationMs: Long?,
   theme: AppThemeSpec,
+  runningStartedAtMs: Long? = null,
   onClick: (() -> Unit)? = null,
   testTag: String,
 ) {
@@ -935,8 +936,34 @@ private fun ToolProgressRow(
         color = theme.textMuted,
         maxLines = 1,
       )
+    } else if (runningStartedAtMs != null) {
+      RunningDurationBadge(
+        startedAtMs = runningStartedAtMs,
+        color = theme.textMuted,
+      )
     }
   }
+}
+
+@Composable
+private fun RunningDurationBadge(
+  startedAtMs: Long,
+  color: Color,
+) {
+  var currentTimeMs by remember(startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
+  LaunchedEffect(startedAtMs) {
+    while (true) {
+      delay(250)
+      currentTimeMs = System.currentTimeMillis()
+    }
+  }
+  val elapsedMs = (currentTimeMs - startedAtMs).coerceAtLeast(0L)
+  Text(
+    text = String.format(Locale.US, "%.1fs", elapsedMs / 1000.0),
+    style = ShellCodeTextStyles.toolBadge,
+    color = color,
+    maxLines = 1,
+  )
 }
 
 private fun progressLabel(toolCall: AgentToolCall): String =

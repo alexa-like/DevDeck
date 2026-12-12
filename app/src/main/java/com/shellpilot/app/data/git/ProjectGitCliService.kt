@@ -55,8 +55,27 @@ class ProjectGitCliService(
           )
         }
 
-        val gitCheck = runGitShell(runner, projectId, "command -v git >/dev/null 2>&1")
-        if (gitCheck.exitCode != 0) {
+        val combinedScript =
+          """
+          if ! command -v git >/dev/null 2>&1; then
+            echo "__SP_NO_GIT__"
+          elif [ "${'$'}(git rev-parse --is-inside-work-tree 2>/dev/null)" != "true" ]; then
+            echo "__SP_NO_REPO__"
+          else
+            echo "__SP_STATUS__"
+            git status --porcelain=v1 -b
+            echo "__SP_REMOTE__"
+            git remote get-url origin 2>/dev/null || true
+            echo "__SP_BRANCHES__"
+            git for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null || true
+            echo "__SP_LOG__"
+            git log -n 15 --date=relative --pretty=format:%H%x09%h%x09%an%x09%ad%x09%s 2>/dev/null || true
+          fi
+          """.trimIndent()
+        val combinedResult = runGitShell(runner, projectId, combinedScript)
+        val rawOutput = combinedResult.stdout
+
+        if (rawOutput.contains("__SP_NO_GIT__")) {
           return@runCatching GitWorkspaceSyncState(
             boundRepoFullName = boundRepoFullName,
             branch = fallbackBranch,
@@ -66,9 +85,7 @@ class ProjectGitCliService(
           )
         }
 
-        val insideRepo =
-          runGitShell(runner, projectId, "git rev-parse --is-inside-work-tree 2>/dev/null")
-        if (insideRepo.exitCode != 0 || insideRepo.stdout.trim() != "true") {
+        if (rawOutput.contains("__SP_NO_REPO__") || !rawOutput.contains("__SP_STATUS__")) {
           return@runCatching GitWorkspaceSyncState(
             boundRepoFullName = boundRepoFullName,
             branch = fallbackBranch,
@@ -78,37 +95,27 @@ class ProjectGitCliService(
           )
         }
 
-        val statusResult = runGitShell(runner, projectId, "git status --porcelain=v1 -b")
-        val parsedStatus = parsePorcelainStatus(statusResult.stdout, fallbackBranch)
+        val statusOut = rawOutput.substringAfter("__SP_STATUS__", "").substringBefore("__SP_REMOTE__").trim('\r', '\n')
+        val remoteOut = rawOutput.substringAfter("__SP_REMOTE__", "").substringBefore("__SP_BRANCHES__").trim()
+        val branchesOut = rawOutput.substringAfter("__SP_BRANCHES__", "").substringBefore("__SP_LOG__")
+        val logOut = rawOutput.substringAfter("__SP_LOG__", "")
 
-        val remoteResult =
-          runGitShell(runner, projectId, "git remote get-url origin 2>/dev/null || true")
-        val rawRemoteUrl = remoteResult.stdout.trim().ifBlank { null }
+        val parsedStatus = parsePorcelainStatus(statusOut, fallbackBranch)
+
+        val rawRemoteUrl = remoteOut.ifBlank { null }
         val sanitizedRemoteUrl = rawRemoteUrl?.let(::stripUrlCredentials)
         val inferredSlug =
           boundRepoFullName?.takeIf { it.isNotBlank() }
             ?: sanitizedRemoteUrl?.let(::extractGitHubSlug)
 
-        val branchListResult =
-          runGitShell(
-            runner,
-            projectId,
-            "git for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null || true",
-          )
         val localBranches =
-          branchListResult.stdout
+          branchesOut
             .lines()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .ifEmpty { listOf(parsedStatus.branch) }
 
-        val logResult =
-          runGitShell(
-            runner,
-            projectId,
-            "git log -n 15 --date=relative --pretty=format:%H%x09%h%x09%an%x09%ad%x09%s 2>/dev/null || true",
-          )
-        val commits = parseCommitLog(logResult.stdout)
+        val commits = parseCommitLog(logOut)
 
         val modified =
           parsedStatus.changes

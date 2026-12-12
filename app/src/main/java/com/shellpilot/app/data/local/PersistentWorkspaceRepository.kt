@@ -313,9 +313,11 @@ class PersistentWorkspaceRepository(
       require(chat != null && chat.workspaceId == workspaceId) {
         "Chat does not belong to the active workspace."
       }
-      val saved = workspaceDao.getMessagesForChatOnce(chatId)
+      val saved =
+        runCatching { workspaceDao.getMessagesForChatOnce(chatId).map { it.toDomain() } }
+          .getOrDefault(emptyList())
       if (saved.isNotEmpty()) {
-        return@withContext saved.map { it.toDomain() }
+        return@withContext saved
       }
       val welcome = defaultWelcomeMessage(workspaceName).copy(id = "welcome-$chatId")
       saveChatMessages(workspaceId, chatId, listOf(welcome))
@@ -450,7 +452,9 @@ class PersistentWorkspaceRepository(
   }
 
   private suspend fun WorkspaceChatEntity.toSummary(workspaceName: String): WorkspaceChatSummary {
-    val messages = workspaceDao.getMessagesForChatOnce(id).map { it.toDomain() }
+    val messages =
+      runCatching { workspaceDao.getMessagesForChatOnce(id).map { it.toDomain() } }
+        .getOrDefault(emptyList())
     val firstUserPrompt = messages.firstOrNull { !it.isAgent }?.body?.trim()
     val latestMessage = messages.lastOrNull()
     return WorkspaceChatSummary(

@@ -18,12 +18,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shellpilot.app.data.background.AgentBackgroundBridge
 import com.shellpilot.app.data.background.PendingAppLaunchAction
 import com.shellpilot.app.data.browser.WebViewSanitizer
-import com.shellpilot.app.domain.model.ThemeMode
 import com.shellpilot.app.presentation.shell.MainScreen
 import com.shellpilot.app.presentation.shell.MainUiEvent
 import com.shellpilot.app.presentation.shell.MainViewModel
-import com.shellpilot.app.ui.theme.ShellPilotTheme
-import com.shellpilot.app.ui.theme.resolveThemeForMode
 
 class MainActivity : FragmentActivity() {
   private val mainViewModel: MainViewModel by viewModels()
@@ -35,12 +32,6 @@ class MainActivity : FragmentActivity() {
     setContent {
       val uiState by mainViewModel.uiState.collectAsStateWithLifecycle()
       val systemDark = isSystemInDarkTheme()
-      val darkTheme =
-        when (uiState.themeMode) {
-          ThemeMode.SYSTEM -> systemDark
-          ThemeMode.DARK -> true
-          ThemeMode.LIGHT -> false
-        }
 
       if (!uiState.isThemeLoaded) {
         Box(
@@ -49,20 +40,11 @@ class MainActivity : FragmentActivity() {
             .background(if (systemDark) Color(0xFF0B0D12) else Color(0xFFF8FAFC))
         )
       } else {
-        val activeTheme = resolveThemeForMode(uiState.themeId, uiState.themeMode, systemDark)
-
-        ShellPilotTheme(
-          darkTheme = darkTheme,
-          accentPreset = uiState.accentPreset,
-          fontScale = uiState.fontScale,
-          activeTheme = activeTheme,
-        ) {
-          MainScreen(
-            uiState = uiState,
-            onEvent = mainViewModel::onEvent,
-            browserController = mainViewModel.browserControllerService,
-          )
-        }
+        MainScreen(
+          uiState = uiState,
+          onEvent = mainViewModel::onEvent,
+          browserController = mainViewModel.browserControllerService,
+        )
       }
     }
     dispatchIncomingIntent(intent)

@@ -13,6 +13,7 @@ import com.shellpilot.app.domain.model.WorkspaceFilePreview
 import com.shellpilot.app.domain.model.WorkspaceNote
 import com.shellpilot.app.domain.model.WorkspaceTab
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.withLock
@@ -381,29 +382,55 @@ internal fun MainViewModel.handleWorkspaceAndGitEvent(event: MainUiEvent): Boole
       }
       val updated = event.note.copy(updatedAtMs = System.currentTimeMillis())
       _uiState.update { state ->
+        val existingIdx = state.notes.indexOfFirst { it.id == updated.id }
         val nextList =
-          if (state.notes.any { it.id == updated.id }) {
-            state.notes.map { if (it.id == updated.id) updated else it }
+          if (existingIdx >= 0) {
+            val replaced = state.notes.toMutableList().apply { set(existingIdx, updated) }
+            val alreadyFirstInGroup =
+              existingIdx == 0 || (updated.isPinned == false && replaced[existingIdx - 1].isPinned)
+            if (alreadyFirstInGroup) {
+              replaced
+            } else {
+              replaced.sortedWith(
+                compareByDescending<WorkspaceNote> { it.isPinned }.thenByDescending { it.updatedAtMs }
+              )
+            }
           } else {
-            listOf(updated) + state.notes
-          }.sortedWith(compareByDescending<WorkspaceNote> { it.isPinned }.thenByDescending { it.updatedAtMs })
+            (listOf(updated) + state.notes).sortedWith(
+              compareByDescending<WorkspaceNote> { it.isPinned }.thenByDescending { it.updatedAtMs }
+            )
+          }
         state.copy(notes = nextList, selectedNoteId = updated.id)
       }
-      viewModelScopeLaunch { workspaceRepository.upsertNote(updated) }
+      pendingNoteUpdates[updated.id] = updated
+      noteSaveJobs.remove(updated.id)?.cancel()
+      noteSaveJobs[updated.id] =
+        viewModelScopeLaunch {
+          delay(320L)
+          workspaceRepository.upsertNote(updated)
+          pendingNoteUpdates.remove(updated.id, updated)
+        }
     }
 
     is MainUiEvent.ToggleNoteReadOnly -> {
       val target = _uiState.value.notes.firstOrNull { it.id == event.noteId } ?: return true
       val toggled = target.copy(isReadOnly = !target.isReadOnly, updatedAtMs = System.currentTimeMillis())
+      noteSaveJobs.remove(toggled.id)?.cancel()
+      pendingNoteUpdates[toggled.id] = toggled
       _uiState.update { state ->
         state.copy(notes = state.notes.map { if (it.id == toggled.id) toggled else it })
       }
-      viewModelScopeLaunch { workspaceRepository.upsertNote(toggled) }
+      viewModelScopeLaunch {
+        workspaceRepository.upsertNote(toggled)
+        pendingNoteUpdates.remove(toggled.id, toggled)
+      }
     }
 
     is MainUiEvent.ToggleNotePinned -> {
       val target = _uiState.value.notes.firstOrNull { it.id == event.noteId } ?: return true
       val toggled = target.copy(isPinned = !target.isPinned, updatedAtMs = System.currentTimeMillis())
+      noteSaveJobs.remove(toggled.id)?.cancel()
+      pendingNoteUpdates[toggled.id] = toggled
       _uiState.update { state ->
         val next =
           state.notes
@@ -411,10 +438,15 @@ internal fun MainViewModel.handleWorkspaceAndGitEvent(event: MainUiEvent): Boole
             .sortedWith(compareByDescending<WorkspaceNote> { it.isPinned }.thenByDescending { it.updatedAtMs })
         state.copy(notes = next)
       }
-      viewModelScopeLaunch { workspaceRepository.upsertNote(toggled) }
+      viewModelScopeLaunch {
+        workspaceRepository.upsertNote(toggled)
+        pendingNoteUpdates.remove(toggled.id, toggled)
+      }
     }
 
     is MainUiEvent.DeleteWorkspaceNote -> {
+      noteSaveJobs.remove(event.noteId)?.cancel()
+      pendingNoteUpdates.remove(event.noteId)
       _uiState.update { state ->
         val remaining = state.notes.filterNot { it.id == event.noteId }
         val nextSelection =
@@ -948,6 +980,7 @@ internal fun MainViewModel.switchToProject(project: ProjectContext) {
       messages = emptyList(),
       latestCheckpoint = null,
       recentIdeFiles = emptyList(),
+      fileNodes = emptyList(),
       gitSyncState =
         GitWorkspaceSyncState(
           branch = project.branch,

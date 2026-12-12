@@ -306,7 +306,7 @@ internal fun ProviderDetailView(
         val portalUrl = activeProvider?.apiKeyPortalUrl
         if (portalUrl != null) {
           OutlinedButton(
-            onClick = { uriHandler.openUri(portalUrl) },
+            onClick = { runCatching { uriHandler.openUri(portalUrl) } },
             shape = MaterialTheme.shapes.small,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
             modifier =

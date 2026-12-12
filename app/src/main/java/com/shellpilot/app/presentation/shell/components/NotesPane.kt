@@ -1198,25 +1198,43 @@ private fun RichFormattedNoteBody(
     return
   }
 
-  val lines = remember(content) { content.split('\n') }
   val codeBg = ShellTheme.colors.surfaceSubtle
   val primaryColor = MaterialTheme.colorScheme.primary
   val borderColor = ShellTheme.colors.border
   val mutedColor = ShellTheme.colors.secondaryText
+  val parsedLines =
+    remember(content, codeBg, primaryColor) {
+      content.split('\n').map { rawLine ->
+        val trimmed = rawLine.trimStart()
+        val inline =
+          when {
+            trimmed.startsWith("## ") -> parseInlineMarkdown(trimmed.removePrefix("## "), codeBg, primaryColor)
+            trimmed.startsWith("# ") -> parseInlineMarkdown(trimmed.removePrefix("# "), codeBg, primaryColor)
+            trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] ") ->
+              parseInlineMarkdown(trimmed.drop(6), codeBg, primaryColor)
+            trimmed.startsWith("- [ ] ") -> parseInlineMarkdown(trimmed.drop(6), codeBg, primaryColor)
+            trimmed.startsWith("- ") || trimmed.startsWith("* ") ->
+              parseInlineMarkdown(trimmed.drop(2), codeBg, primaryColor)
+            trimmed.startsWith("> ") -> parseInlineMarkdown(trimmed.removePrefix("> "), codeBg, primaryColor)
+            trimmed == "---" -> AnnotatedString("")
+            else -> parseInlineMarkdown(rawLine, codeBg, primaryColor)
+          }
+        trimmed to inline
+      }
+    }
 
   Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    lines.forEach { rawLine ->
-      val trimmed = rawLine.trimStart()
+    parsedLines.forEach { (trimmed, inline) ->
       when {
         trimmed.startsWith("## ") -> {
           Text(
-            text = parseInlineMarkdown(trimmed.removePrefix("## "), codeBg, primaryColor),
+            text = inline,
             style = style.copy(fontSize = (style.fontSize.value + 3f).sp, fontWeight = FontWeight.SemiBold),
           )
         }
         trimmed.startsWith("# ") -> {
           Text(
-            text = parseInlineMarkdown(trimmed.removePrefix("# "), codeBg, primaryColor),
+            text = inline,
             style = style.copy(fontSize = (style.fontSize.value + 6f).sp, fontWeight = FontWeight.Bold),
           )
         }
@@ -1231,7 +1249,7 @@ private fun RichFormattedNoteBody(
               color = primaryColor,
             )
             Text(
-              text = parseInlineMarkdown(trimmed.drop(6), codeBg, primaryColor),
+              text = inline,
               style = style.copy(textDecoration = TextDecoration.LineThrough),
               color = mutedColor,
             )
@@ -1248,7 +1266,7 @@ private fun RichFormattedNoteBody(
               color = primaryColor,
             )
             Text(
-              text = parseInlineMarkdown(trimmed.drop(6), codeBg, primaryColor),
+              text = inline,
               style = style,
             )
           }
@@ -1260,7 +1278,7 @@ private fun RichFormattedNoteBody(
           ) {
             Text(text = "•", style = style.copy(fontWeight = FontWeight.Bold), color = primaryColor)
             Text(
-              text = parseInlineMarkdown(trimmed.drop(2), codeBg, primaryColor),
+              text = inline,
               style = style,
             )
           }
@@ -1280,7 +1298,7 @@ private fun RichFormattedNoteBody(
                   .background(primaryColor, RoundedCornerShape(2.dp)),
             )
             Text(
-              text = parseInlineMarkdown(trimmed.removePrefix("> "), codeBg, primaryColor),
+              text = inline,
               style = style.copy(fontStyle = FontStyle.Italic),
               color = mutedColor,
             )
@@ -1291,7 +1309,7 @@ private fun RichFormattedNoteBody(
         }
         else -> {
           Text(
-            text = parseInlineMarkdown(rawLine, codeBg, primaryColor),
+            text = inline,
             style = style,
           )
         }

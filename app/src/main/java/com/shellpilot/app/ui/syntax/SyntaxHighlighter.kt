@@ -101,7 +101,7 @@ object SyntaxHighlighter {
       } else {
         basePalette
       }
-    if (language == CodeLanguage.PLAIN) {
+    if (language == CodeLanguage.PLAIN || code.length > MAX_HIGHLIGHT_CHARS) {
       return AnnotatedString(code, spanStyle = SpanStyle(color = palette.plain))
     }
 
@@ -115,59 +115,74 @@ object SyntaxHighlighter {
       }
 
     return buildAnnotatedString {
-      val lines = code.split("\n")
-      lines.forEachIndexed { lineIdx, line ->
-        highlightLine(
-          builder = this,
-          line = line,
-          language = language,
-          keywords = keywords,
-          commentPrefix = commentPrefix,
-          palette = palette,
-        )
-        if (lineIdx < lines.lastIndex) append("\n")
+      pushStyle(SpanStyle(color = palette.plain))
+      var start = 0
+      val totalLen = code.length
+      while (start <= totalLen) {
+        val nlIdx = code.indexOf('\n', startIndex = start)
+        val end = if (nlIdx >= 0) nlIdx else totalLen
+        if (end > start) {
+          highlightLineSlice(
+            builder = this,
+            code = code,
+            start = start,
+            end = end,
+            language = language,
+            keywords = keywords,
+            commentPrefix = commentPrefix,
+            palette = palette,
+          )
+        }
+        if (nlIdx < 0) break
+        append('\n')
+        start = nlIdx + 1
       }
+      pop()
     }
   }
 
-  private fun highlightLine(
+  private const val MAX_HIGHLIGHT_CHARS = 80_000
+
+  private fun highlightLineSlice(
     builder: AnnotatedString.Builder,
-    line: String,
+    code: String,
+    start: Int,
+    end: Int,
     language: CodeLanguage,
     keywords: Set<String>,
     commentPrefix: String?,
     palette: Palette,
   ) {
-    var i = 0
-    val len = line.length
-    while (i < len) {
-      val ch = line[i]
+    var i = start
+    while (i < end) {
+      val ch = code[i]
 
-      if (commentPrefix != null && line.startsWith(commentPrefix, startIndex = i)) {
-        val rest = line.substring(i)
+      if (commentPrefix != null && code.startsWith(commentPrefix, startIndex = i)) {
         builder.pushStyle(SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic))
-        builder.append(rest)
+        builder.append(code, i, end)
         builder.pop()
         return
       }
 
       if (ch == '"' || ch == '\'' || (language == CodeLanguage.TYPESCRIPT && ch == '`')) {
         val quote = ch
-        var end = i + 1
-        while (end < len) {
-          if (line[end] == '\\' && end + 1 < len) {
-            end += 2
-          } else if (line[end] == quote) {
-            end++
+        var tokenEnd = i + 1
+        while (tokenEnd < end) {
+          if (code[tokenEnd] == '\\' && tokenEnd + 1 < end) {
+            tokenEnd += 2
+          } else if (code[tokenEnd] == quote) {
+            tokenEnd++
             break
           } else {
-            end++
+            tokenEnd++
           }
         }
-        val token = line.substring(i, end)
-        val isJsonKey =
-          language == CodeLanguage.JSON &&
-            line.substring(end).trimStart().startsWith(":")
+        var isJsonKey = false
+        if (language == CodeLanguage.JSON) {
+          var k = tokenEnd
+          while (k < end && code[k].isWhitespace()) k++
+          isJsonKey = k < end && code[k] == ':'
+        }
         val style =
           if (isJsonKey) {
             SpanStyle(color = palette.type, fontWeight = FontWeight.SemiBold)
@@ -175,59 +190,84 @@ object SyntaxHighlighter {
             SpanStyle(color = palette.string)
           }
         builder.pushStyle(style)
-        builder.append(token)
+        builder.append(code, i, tokenEnd)
         builder.pop()
-        i = end
+        i = tokenEnd
         continue
       }
 
       if (ch.isDigit()) {
-        var end = i + 1
-        while (end < len && (line[end].isDigit() || line[end] == '.' || line[end] == '_')) {
-          end++
+        var tokenEnd = i + 1
+        while (tokenEnd < end && (code[tokenEnd].isDigit() || code[tokenEnd] == '.' || code[tokenEnd] == '_')) {
+          tokenEnd++
         }
         builder.pushStyle(SpanStyle(color = palette.number))
-        builder.append(line.substring(i, end))
+        builder.append(code, i, tokenEnd)
         builder.pop()
-        i = end
+        i = tokenEnd
         continue
       }
 
       if (ch.isLetter() || ch == '_' || ch == '@') {
-        var end = i + 1
-        while (end < len && (line[end].isLetterOrDigit() || line[end] == '_')) {
-          end++
+        var tokenEnd = i + 1
+        while (tokenEnd < end && (code[tokenEnd].isLetterOrDigit() || code[tokenEnd] == '_')) {
+          tokenEnd++
         }
-        val word = line.substring(i, end)
-        val style =
-          when {
-            word in keywords -> SpanStyle(color = palette.keyword, fontWeight = FontWeight.Bold)
-            word.startsWith("@") -> SpanStyle(color = palette.type, fontStyle = FontStyle.Italic)
-            word.first().isUpperCase() && word.any { it.isLowerCase() } ->
-              SpanStyle(color = palette.type, fontWeight = FontWeight.Medium)
-            else -> SpanStyle(color = palette.plain)
+        val word = code.substring(i, tokenEnd)
+        when {
+          word in keywords -> {
+            builder.pushStyle(SpanStyle(color = palette.keyword, fontWeight = FontWeight.Bold))
+            builder.append(word)
+            builder.pop()
           }
-        builder.pushStyle(style)
-        builder.append(word)
-        builder.pop()
-        i = end
+          word.startsWith("@") -> {
+            builder.pushStyle(SpanStyle(color = palette.type, fontStyle = FontStyle.Italic))
+            builder.append(word)
+            builder.pop()
+          }
+          word.first().isUpperCase() && word.any { it.isLowerCase() } -> {
+            builder.pushStyle(SpanStyle(color = palette.type, fontWeight = FontWeight.Medium))
+            builder.append(word)
+            builder.pop()
+          }
+          else -> builder.append(word)
+        }
+        i = tokenEnd
         continue
       }
 
-      if (ch in "{}()[].,:;+-*/=<>!&|") {
+      if (ch in PUNCTUATION_CHARS) {
+        var tokenEnd = i + 1
+        while (tokenEnd < end && code[tokenEnd] in PUNCTUATION_CHARS) {
+          tokenEnd++
+        }
         builder.pushStyle(SpanStyle(color = palette.punctuation))
-        builder.append(ch)
+        builder.append(code, i, tokenEnd)
         builder.pop()
-        i++
+        i = tokenEnd
         continue
       }
 
-      builder.pushStyle(SpanStyle(color = palette.plain))
-      builder.append(ch)
-      builder.pop()
-      i++
+      var plainEnd = i + 1
+      while (
+        plainEnd < end &&
+          !code[plainEnd].isLetterOrDigit() &&
+          code[plainEnd] != '_' &&
+          code[plainEnd] != '@' &&
+          code[plainEnd] != '"' &&
+          code[plainEnd] != '\'' &&
+          !(language == CodeLanguage.TYPESCRIPT && code[plainEnd] == '`') &&
+          code[plainEnd] !in PUNCTUATION_CHARS &&
+          !(commentPrefix != null && code.startsWith(commentPrefix, startIndex = plainEnd))
+      ) {
+        plainEnd++
+      }
+      builder.append(code, i, plainEnd)
+      i = plainEnd
     }
   }
+
+  private const val PUNCTUATION_CHARS = "{}()[].,:;+-*/=<>!&|"
 
   private fun keywordsFor(language: CodeLanguage): Set<String> =
     when (language) {

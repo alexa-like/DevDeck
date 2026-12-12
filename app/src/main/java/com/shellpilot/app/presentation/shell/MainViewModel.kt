@@ -62,6 +62,7 @@ import com.shellpilot.app.domain.model.MarketStreamMode
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.SettingsSection
 import com.shellpilot.app.domain.model.ThemeMode
+import com.shellpilot.app.domain.model.WorkspaceNote
 import com.shellpilot.app.domain.model.WorkspaceTab
 import com.shellpilot.app.domain.preview.LivePreviewManager
 import com.shellpilot.app.domain.repository.AgentLlmClient
@@ -72,6 +73,7 @@ import com.shellpilot.app.domain.repository.MarketStreamSource
 import com.shellpilot.app.domain.repository.SandboxTransport
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
@@ -82,14 +84,18 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -379,6 +385,10 @@ class MainViewModel(
   internal var batchModelTestJob: Job? = null
   internal var autoProbeJob: Job? = null
   internal var activeSelectionJob: Job? = null
+  internal var gitStatusRefreshJob: Job? = null
+  internal val noteSaveJobs = mutableMapOf<String, Job>()
+  internal val pendingNoteUpdates = ConcurrentHashMap<String, WorkspaceNote>()
+  @Volatile private var lastObservedFileTreeSignature: String? = null
   internal val autoProbeCoordinator =
     ModelAutoProbeCoordinator(keyVault = keyVaultRepository, llmClient = llmClient)
   private val notificationCounter = AtomicLong(0L)
@@ -486,7 +496,7 @@ class MainViewModel(
       }
     }
     checkForAppUpdates(automatic = true)
-    viewModelScope.launch {
+    viewModelScopeLaunch {
       try {
         val prefs =
           try {
@@ -514,7 +524,15 @@ class MainViewModel(
             isThemeLoaded = true,
           )
         }
-        val seededProjects = workspaceRepository.ensureSeeded()
+        val seededProjects =
+          try {
+            workspaceRepository.ensureSeeded().ifEmpty { workspaceRepository.getAvailableProjects() }
+          } catch (error: CancellationException) {
+            throw error
+          } catch (error: Exception) {
+            Log.e("MainViewModel", "Failed to seed workspaces; using fallback projects.", error)
+            workspaceRepository.getAvailableProjects()
+          }
         val targetProject =
           seededProjects.firstOrNull { it.id == prefs.activeProjectId } ?: seededProjects.first()
 
@@ -522,24 +540,44 @@ class MainViewModel(
           sandboxTransport.setActiveProject(targetProject.id)
           fileRepository.ensureProjectInitialized(targetProject.id)
           val chats =
-            workspaceRepository.loadWorkspaceChats(targetProject.id, targetProject.name)
+            try {
+              workspaceRepository.loadWorkspaceChats(targetProject.id, targetProject.name)
+            } catch (error: CancellationException) {
+              throw error
+            } catch (error: Exception) {
+              Log.e("MainViewModel", "Failed to load chats on startup.", error)
+              emptyList()
+            }
           val activeChat =
-            chats.firstOrNull { it.id == prefs.activeChatId } ?: chats.first()
+            chats.firstOrNull { it.id == prefs.activeChatId } ?: chats.firstOrNull()
           val savedMessages =
-            workspaceRepository.loadMessagesForChat(
-              workspaceId = targetProject.id,
-              chatId = activeChat.id,
-              workspaceName = targetProject.name,
-            )
+            if (activeChat != null) {
+              try {
+                workspaceRepository.loadMessagesForChat(
+                  workspaceId = targetProject.id,
+                  chatId = activeChat.id,
+                  workspaceName = targetProject.name,
+                )
+              } catch (error: CancellationException) {
+                throw error
+              } catch (error: Exception) {
+                Log.e("MainViewModel", "Failed to load saved messages on startup.", error)
+                workspaceRepository.getInitialMessages()
+              }
+            } else {
+              workspaceRepository.getInitialMessages()
+            }
 
           loadedMessagesChatId = null
-          persistedMessagesChatId = activeChat.id
-          persistedMessagesSnapshot = savedMessages
+          if (activeChat != null) {
+            persistedMessagesChatId = activeChat.id
+            persistedMessagesSnapshot = savedMessages
+            activeChatIdFlow.value = activeChat.id
+            runCatching { userPreferencesRepository.setActiveChatId(activeChat.id) }
+          }
           activeProjectIdFlow.value = targetProject.id
-          activeChatIdFlow.value = activeChat.id
-          userPreferencesRepository.setActiveChatId(activeChat.id)
           orchestrator.replaceMessages(savedMessages)
-          loadedMessagesChatId = activeChat.id
+          loadedMessagesChatId = activeChat?.id
 
           _uiState.update { current ->
             current.copy(
@@ -570,7 +608,7 @@ class MainViewModel(
               projects = seededProjects,
               activeProject = targetProject,
               chats = chats,
-              activeChatId = activeChat.id,
+              activeChatId = activeChat?.id ?: current.activeChatId,
             )
           }
           refreshGitStatusInternal(targetProject.id)
@@ -661,9 +699,12 @@ class MainViewModel(
       .launchIn(viewModelScope)
 
     activeProjectIdFlow
-      .flatMapLatest { projectId -> fileRepository.observeFileTree(projectId) }
-      .onEach { nodes ->
+      .flatMapLatest { projectId ->
+        fileRepository.observeFileTree(projectId).map { nodes -> projectId to nodes }
+      }
+      .onEach { (projId, nodes) ->
         _uiState.update { state ->
+          if (state.activeProject.id != projId) return@update state
           val currentExpanded = state.expandedDirectories
           val autoExpanded =
             if (currentExpanded.isEmpty()) {
@@ -676,7 +717,18 @@ class MainViewModel(
             expandedDirectories = autoExpanded,
           )
         }
-        refreshGitStatusInternal(activeProjectIdFlow.value)
+        if (_uiState.value.activeProject.id == projId) {
+          val signature = "$projId:${nodes.size}:${nodes.hashCode()}"
+          if (lastObservedFileTreeSignature != signature) {
+            lastObservedFileTreeSignature = signature
+            gitStatusRefreshJob?.cancel()
+            gitStatusRefreshJob =
+              viewModelScopeLaunch {
+                delay(450L)
+                refreshGitStatusInternal(projId)
+              }
+          }
+        }
       }
       .launchIn(viewModelScope)
 
@@ -690,15 +742,27 @@ class MainViewModel(
     workspaceRepository
       .observeNotes()
       .onEach { persistedNotes ->
+        val effectiveNotes =
+          if (pendingNoteUpdates.isEmpty()) {
+            persistedNotes
+          } else {
+            val persistedIds = persistedNotes.mapTo(HashSet()) { it.id }
+            val merged =
+              persistedNotes.map { note -> pendingNoteUpdates[note.id] ?: note } +
+                pendingNoteUpdates.values.filter { it.id !in persistedIds }
+            merged.sortedWith(
+              compareByDescending<WorkspaceNote> { it.isPinned }.thenByDescending { it.updatedAtMs }
+            )
+          }
         _uiState.update { state ->
           val currentSelected = state.selectedNoteId
           val keepSelection =
-            if (currentSelected != null && persistedNotes.any { it.id == currentSelected }) {
+            if (currentSelected != null && effectiveNotes.any { it.id == currentSelected }) {
               currentSelected
             } else {
               null
             }
-          state.copy(notes = persistedNotes, selectedNoteId = keepSelection)
+          state.copy(notes = effectiveNotes, selectedNoteId = keepSelection)
         }
       }
       .launchIn(viewModelScope)
@@ -810,10 +874,9 @@ class MainViewModel(
 
     keyVaultRepository
       .observeIsVaultUnlocked()
-      .onEach { unlocked ->
-        _uiState.update { it.copy(isVaultUnlocked = unlocked) }
-        connectorRepository.hydrateInitialState()
-      }
+      .onEach { unlocked -> _uiState.update { it.copy(isVaultUnlocked = unlocked) } }
+      .drop(1)
+      .onEach { connectorRepository.hydrateInitialState() }
       .launchIn(viewModelScope)
 
     connectorRepository.connectors
@@ -826,7 +889,7 @@ class MainViewModel(
       _uiState.update { it.copy(workspaceAlwaysAllowConnectors = trustedIds) }
     }.launchIn(viewModelScope)
 
-    viewModelScope.launch { connectorRepository.hydrateInitialState() }
+    viewModelScopeLaunch { connectorRepository.hydrateInitialState() }
 
     keyVaultRepository
       .observeProviderConfigs()
@@ -859,7 +922,7 @@ class MainViewModel(
         val active = _uiState.value.sandboxProviders.firstOrNull { it.providerId == activeId }
         sandboxTransport.setActiveSandboxProvider(active)
         livePreviewManager.setActiveSandboxProvider(active)
-        viewModelScope.launch { refreshSandboxUsageInternal(fetchRemote = false) }
+        viewModelScopeLaunch { refreshSandboxUsageInternal(fetchRemote = false) }
       }
       .launchIn(viewModelScope)
 
@@ -869,7 +932,10 @@ class MainViewModel(
         if (authState is GitHubAuthState.Connected && _uiState.value.gitHubRepos.isEmpty()) {
           refreshGitHubReposInternal()
         }
-        viewModelScope.launch { connectorRepository.hydrateInitialState() }
+      }
+      .drop(1)
+      .onEach {
+        viewModelScopeLaunch { connectorRepository.hydrateInitialState() }
       }
       .launchIn(viewModelScope)
 
@@ -898,7 +964,7 @@ class MainViewModel(
       .onEach { running ->
         _uiState.update { it.copy(isTerminalCommandRunning = running) }
         if (!running) {
-          viewModelScope.launch { refreshSandboxUsageInternal(fetchRemote = false) }
+          viewModelScopeLaunch { refreshSandboxUsageInternal(fetchRemote = false) }
         }
       }
       .launchIn(viewModelScope)
@@ -971,7 +1037,7 @@ class MainViewModel(
             com.shellpilot.app.ui.theme.DEFAULT_THEME_ID
           }
         _uiState.update { it.copy(themeMode = nextMode, themeId = nextThemeId) }
-        viewModelScope.launch {
+        viewModelScopeLaunch {
           userPreferencesRepository.setThemeMode(nextMode)
           userPreferencesRepository.setThemeId(nextThemeId)
         }
@@ -981,11 +1047,11 @@ class MainViewModel(
         _uiState.update { it.copy(activeTab = event.tab) }
         val projId = _uiState.value.activeProject.id
         if (event.tab == WorkspaceTab.FILES) {
-          viewModelScope.launch { fileRepository.refreshFileTree(projId) }
+          viewModelScopeLaunch { fileRepository.refreshFileTree(projId) }
         } else if (event.tab == WorkspaceTab.IDE) {
-          viewModelScope.launch { openMostRecentIdeFileIfNeeded() }
+          viewModelScopeLaunch { openMostRecentIdeFileIfNeeded() }
         } else if (event.tab == WorkspaceTab.GIT) {
-          viewModelScope.launch { refreshGitStatusInternal(projId) }
+          viewModelScopeLaunch { refreshGitStatusInternal(projId) }
         }
       }
 
@@ -1001,7 +1067,7 @@ class MainViewModel(
         val currentProj = _uiState.value.activeProject
         if (currentProj.name.startsWith("Untitled", ignoreCase = true)) {
           val derivedName = deriveProjectNameFromPrompt(event.prompt)
-          viewModelScope.launch {
+          viewModelScopeLaunch {
             workspaceRepository.renameProject(currentProj.id, derivedName)
           }
         }
@@ -1020,7 +1086,7 @@ class MainViewModel(
         } else {
           val promptText = event.prompt
           val webSearchEnabled = event.webSearchEnabled
-          viewModelScope.launch {
+          viewModelScopeLaunch {
             startupReady.await()
             pendingSelection?.join()
             val state = _uiState.value
@@ -1044,7 +1110,7 @@ class MainViewModel(
       }
 
       is MainUiEvent.RollbackAgentCheckpoint -> {
-        viewModelScope.launch {
+        viewModelScopeLaunch {
           orchestrator.rollbackLatestCheckpoint()
           val activeProj = _uiState.value.activeProject
           fileRepository.refreshFileTree(activeProj.id)
@@ -1063,7 +1129,7 @@ class MainViewModel(
           is HitlDecision.AlwaysAllow -> {
             hasUserModifiedAlwaysAllow = true
             orchestrator.setAlwaysAllowGlobal(true)
-            viewModelScope.launch { userPreferencesRepository.setAlwaysAllowAgentChanges(true) }
+            viewModelScopeLaunch { userPreferencesRepository.setAlwaysAllowAgentChanges(true) }
           }
           is HitlDecision.AutoAllowSession -> orchestrator.setAutoAllowSession(true)
           else -> Unit
@@ -1076,7 +1142,7 @@ class MainViewModel(
       is MainUiEvent.SetAlwaysAllow -> {
         hasUserModifiedAlwaysAllow = true
         orchestrator.setAlwaysAllowGlobal(event.enabled)
-        viewModelScope.launch { userPreferencesRepository.setAlwaysAllowAgentChanges(event.enabled) }
+        viewModelScopeLaunch { userPreferencesRepository.setAlwaysAllowAgentChanges(event.enabled) }
       }
 
       is MainUiEvent.SetMarketTelemetryEnabled -> {
@@ -1094,7 +1160,7 @@ class MainViewModel(
         } else {
           marketStreamSource.pauseStream()
         }
-        viewModelScope.launch {
+        viewModelScopeLaunch {
           userPreferencesRepository.setMarketTelemetryEnabled(event.enabled)
         }
       }
@@ -1185,7 +1251,7 @@ class MainViewModel(
           current.copy(themeMode = event.mode, themeId = syncedThemeId)
         }
         val persistedThemeId = _uiState.value.themeId
-        viewModelScope.launch {
+        viewModelScopeLaunch {
           userPreferencesRepository.setThemeMode(event.mode)
           userPreferencesRepository.setThemeId(persistedThemeId)
         }
@@ -1194,19 +1260,19 @@ class MainViewModel(
       is MainUiEvent.SetAccentPreset -> {
         hasUserModifiedAppearance = true
         _uiState.update { it.copy(accentPreset = event.preset) }
-        viewModelScope.launch { userPreferencesRepository.setAccentPreset(event.preset) }
+        viewModelScopeLaunch { userPreferencesRepository.setAccentPreset(event.preset) }
       }
 
       is MainUiEvent.SetFontScale -> {
         hasUserModifiedAppearance = true
         _uiState.update { it.copy(fontScale = event.scale) }
-        viewModelScope.launch { userPreferencesRepository.setFontScale(event.scale) }
+        viewModelScopeLaunch { userPreferencesRepository.setFontScale(event.scale) }
       }
 
       is MainUiEvent.SetChatBubbleStyle -> {
         hasUserModifiedAppearance = true
         _uiState.update { it.copy(chatBubbleStyle = event.style) }
-        viewModelScope.launch { userPreferencesRepository.setChatBubbleStyle(event.style) }
+        viewModelScopeLaunch { userPreferencesRepository.setChatBubbleStyle(event.style) }
       }
 
       is MainUiEvent.UpdateAccountProfile -> {
@@ -1217,7 +1283,7 @@ class MainViewModel(
             vaultStatusMessage = "Saved operator profile.",
           )
         }
-        viewModelScope.launch { userPreferencesRepository.setAccountProfile(event.profile) }
+        viewModelScopeLaunch { userPreferencesRepository.setAccountProfile(event.profile) }
       }
 
       is MainUiEvent.CheckForAppUpdates -> checkForAppUpdates(automatic = false)
@@ -1234,7 +1300,7 @@ class MainViewModel(
             floatingSwitcherYFraction = clampedY,
           )
         }
-        viewModelScope.launch {
+        viewModelScopeLaunch {
           userPreferencesRepository.setFloatingSwitcherPosition(clampedX, clampedY)
         }
       }
@@ -1268,7 +1334,7 @@ class MainViewModel(
             previousThemeIdBeforePicker = null,
           )
         }
-        viewModelScope.launch {
+        viewModelScopeLaunch {
           userPreferencesRepository.setThemeId(spec.id)
           userPreferencesRepository.setThemeMode(syncedMode)
         }
@@ -1295,7 +1361,7 @@ class MainViewModel(
       is MainUiEvent.SetRoutingPreference -> {
         hasUserModifiedRoutingPreference = true
         _uiState.update { it.copy(routingPreference = event.preference) }
-        viewModelScope.launch { userPreferencesRepository.setRoutingPreference(event.preference) }
+        viewModelScopeLaunch { userPreferencesRepository.setRoutingPreference(event.preference) }
       }
 
       is MainUiEvent.SetThinkingEnabled -> _uiState.update { it.copy(isThinkingEnabled = event.enabled) }
@@ -1460,6 +1526,10 @@ class MainViewModel(
 
   override fun onCleared() {
     super.onCleared()
+    gitStatusRefreshJob?.cancel()
+    noteSaveJobs.values.forEach { it.cancel() }
+    noteSaveJobs.clear()
+    pendingNoteUpdates.clear()
     AgentBackgroundBridge.detachSessionIfSame(orchestrator)
     orchestrator.abort()
     browserControllerService.setUiCallbacks(null)

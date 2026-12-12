@@ -12,7 +12,9 @@ import com.shellpilot.app.domain.model.SavedSandboxProviderConfig
 import com.shellpilot.app.domain.model.WorkspaceTab
 import com.shellpilot.app.presentation.shell.components.CUSTOM_SANDBOX_SELECTION_ID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 
 internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boolean {
   when (event) {
@@ -476,21 +478,25 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
     }
 
     is MainUiEvent.SetRuntimeDiagnosticOpen -> {
-      val refreshedEnvironment =
-        if (event.open) sandboxTransport.refreshProotEnvironment() else null
       _uiState.update {
-        it.copy(
-          isRuntimeDiagnosticOpen = event.open,
-          prootEnvironment = refreshedEnvironment ?: it.prootEnvironment,
-        )
+        it.copy(isRuntimeDiagnosticOpen = event.open)
+      }
+      if (event.open) {
+        viewModelScopeLaunch {
+          val refreshedEnvironment =
+            withContext(Dispatchers.IO) { sandboxTransport.refreshProotEnvironment() }
+          _uiState.update { it.copy(prootEnvironment = refreshedEnvironment) }
+        }
       }
     }
 
     is MainUiEvent.RefreshProotEnvironment -> {
-      val snapshot = sandboxTransport.refreshProotEnvironment()
-      _uiState.update { it.copy(prootEnvironment = snapshot) }
-      if (cliProviderRegistry != null) {
-        viewModelScopeLaunch { refreshCliProvidersInternal() }
+      viewModelScopeLaunch {
+        val snapshot = withContext(Dispatchers.IO) { sandboxTransport.refreshProotEnvironment() }
+        _uiState.update { it.copy(prootEnvironment = snapshot) }
+        if (cliProviderRegistry != null) {
+          refreshCliProvidersInternal()
+        }
       }
     }
 
@@ -579,9 +585,10 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
           viewModelScopeLaunch {
             sandboxTransport.updateProotPackages().fold(
               onSuccess = {
+                val refreshed = withContext(Dispatchers.IO) { sandboxTransport.refreshProotEnvironment() }
                 _uiState.update {
                   it.copy(
-                    prootEnvironment = sandboxTransport.refreshProotEnvironment(),
+                    prootEnvironment = refreshed,
                     prootPackageUpdateState =
                       ProotPackageUpdateState(checkedAtMs = System.currentTimeMillis()),
                     activeNotification =
@@ -618,7 +625,7 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
       _uiState.update { it.copy(prootPackageUpdateState = ProotPackageUpdateState()) }
       viewModelScopeLaunch {
         val result = sandboxTransport.setupUbuntuBase(forceReinstall = event.forceReinstall)
-        val snapshot = sandboxTransport.refreshProotEnvironment()
+        val snapshot = withContext(Dispatchers.IO) { sandboxTransport.refreshProotEnvironment() }
         val notification =
           result.fold(
             onSuccess = {
@@ -649,7 +656,7 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
     is MainUiEvent.InstallDeveloperPackages -> {
       viewModelScopeLaunch {
         val result = sandboxTransport.setupDeveloperPackages(forceReinstall = event.forceReinstall)
-        val snapshot = sandboxTransport.refreshProotEnvironment()
+        val snapshot = withContext(Dispatchers.IO) { sandboxTransport.refreshProotEnvironment() }
         val notification =
           result.fold(
             onSuccess = {
@@ -681,7 +688,7 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
       _uiState.update { it.copy(prootPackageUpdateState = ProotPackageUpdateState()) }
       viewModelScopeLaunch {
         val result = sandboxTransport.setupProotEnvironment(forceReinstall = event.forceReinstall)
-        val snapshot = sandboxTransport.refreshProotEnvironment()
+        val snapshot = withContext(Dispatchers.IO) { sandboxTransport.refreshProotEnvironment() }
         val notification =
           result.fold(
             onSuccess = {
@@ -769,7 +776,7 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
     is MainUiEvent.InstallToolchainPackage -> {
       viewModelScopeLaunch {
         sandboxTransport.installToolchain(event.toolName)
-        val snapshot = sandboxTransport.refreshProotEnvironment()
+        val snapshot = withContext(Dispatchers.IO) { sandboxTransport.refreshProotEnvironment() }
         _uiState.update { it.copy(prootEnvironment = snapshot) }
       }
     }
@@ -777,7 +784,7 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
     is MainUiEvent.ResetRuntimePreservingProjects -> {
       viewModelScopeLaunch {
         sandboxTransport.resetRuntimeKeepingProjects()
-        val snapshot = sandboxTransport.refreshProotEnvironment()
+        val snapshot = withContext(Dispatchers.IO) { sandboxTransport.refreshProotEnvironment() }
         _uiState.update { it.copy(prootEnvironment = snapshot) }
       }
     }

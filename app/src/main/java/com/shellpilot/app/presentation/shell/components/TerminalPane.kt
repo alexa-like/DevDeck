@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +53,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -137,8 +139,10 @@ fun TerminalPane(
 
   val showInlinePromptRow = !isPtyActive || visibleLines.isEmpty()
 
+  val lastVisibleLineId = visibleLines.lastOrNull()?.id
+
   LaunchedEffect(
-    visibleLines.lastOrNull()?.id,
+    lastVisibleLineId,
     visibleLines.lastOrNull()?.text,
     visibleLines.size,
     showInlinePromptRow,
@@ -147,8 +151,12 @@ fun TerminalPane(
     val welcomeCount = 1
     val promptCount = if (showInlinePromptRow) 1 else 0
     val lastItemIndex = welcomeCount + visibleLines.size + promptCount - 1
-    if (lastItemIndex >= 0) {
-      listState.animateScrollToItem(lastItemIndex)
+    if (lastItemIndex >= 0 && !listState.isScrollInProgress) {
+      if (isPtyActive) {
+        listState.scrollToItem(lastItemIndex)
+      } else {
+        listState.animateScrollToItem(lastItemIndex)
+      }
     }
   }
 
@@ -163,6 +171,7 @@ fun TerminalPane(
           animationSpec = infiniteRepeatable(tween(520), repeatMode = RepeatMode.Reverse),
           label = "terminal_cursor_blink",
         )
+    val isPtyCursorVisible by remember { derivedStateOf { cursorAlpha >= 0.5f } }
     val terminalTextStyle =
       ShellCodeTextStyles.terminalLine.copy(
         fontSize = if (maxWidth < 360.dp) 11.5.sp else 13.sp,
@@ -195,7 +204,7 @@ fun TerminalPane(
               detectTapGestures(
                 onTap = {
                   hasTappedTerminal = true
-                  focusRequester.requestFocus()
+                  runCatching { focusRequester.requestFocus() }
                   keyboardController?.show()
                   if (isProotReady && !isPtyActive && !ptyStartRequested) {
                     ptyStartRequested = true
@@ -246,30 +255,25 @@ fun TerminalPane(
                 remember(line.id, line.text, isDark) {
                   AnsiParser.parse(line.text, isDarkTheme = isDark, defaultColor = defaultColor)
                 }
-              val renderedText =
-                if (
-                  isPtyActive &&
-                    line.id == visibleLines.lastOrNull()?.id &&
-                    cursorAlpha >= 0.5f
-                ) {
-                  buildAnnotatedString {
-                    append(parsed)
-                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary)) {
-                      append("▌")
-                    }
-                  }
-                } else {
-                  parsed
-                }
-              Text(
-                text = renderedText,
-                style = terminalTextStyle,
-                softWrap = true,
-                overflow = TextOverflow.Clip,
-                modifier =
-                  Modifier.fillMaxWidth()
-                    .testTag("terminal_output_${line.kind.name.lowercase()}"),
-              )
+              if (isPtyActive && line.id == lastVisibleLineId) {
+                TerminalActiveLastLine(
+                  parsed = parsed,
+                  isCursorVisible = { isPtyCursorVisible },
+                  textStyle = terminalTextStyle,
+                  cursorColor = MaterialTheme.colorScheme.primary,
+                  tag = "terminal_output_${line.kind.name.lowercase()}",
+                )
+              } else {
+                Text(
+                  text = parsed,
+                  style = terminalTextStyle,
+                  softWrap = true,
+                  overflow = TextOverflow.Clip,
+                  modifier =
+                    Modifier.fillMaxWidth()
+                      .testTag("terminal_output_${line.kind.name.lowercase()}"),
+                )
+              }
             }
 
             if (showInlinePromptRow) {
@@ -339,7 +343,7 @@ fun TerminalPane(
                           modifier =
                             Modifier.padding(start = 1.dp)
                               .size(width = 8.dp, height = 16.dp)
-                              .alpha(cursorAlpha)
+                              .graphicsLayer { alpha = cursorAlpha }
                               .background(MaterialTheme.colorScheme.primary)
                               .testTag("terminal_blinking_cursor"),
                         )
@@ -362,7 +366,7 @@ fun TerminalPane(
                       modifier =
                         Modifier.padding(start = 1.dp)
                           .size(width = 8.dp, height = 16.dp)
-                          .alpha(cursorAlpha)
+                          .graphicsLayer { alpha = cursorAlpha }
                           .background(MaterialTheme.colorScheme.primary)
                           .testTag("terminal_blinking_cursor"),
                     )
@@ -467,7 +471,7 @@ fun TerminalPane(
                   isCtrlSticky = false
                 }
                 !isPtyActive && raw == "\t" -> {
-                  focusRequester.requestFocus()
+                  runCatching { focusRequester.requestFocus() }
                   keyboardController?.show()
                   if (isProotReady && !ptyStartRequested) {
                     ptyStartRequested = true
@@ -476,7 +480,7 @@ fun TerminalPane(
                 }
                 !isPtyActive && raw.length == 1 && raw[0].code >= 32 -> {
                   commandText += raw
-                  focusRequester.requestFocus()
+                  runCatching { focusRequester.requestFocus() }
                   keyboardController?.show()
                 }
                 !isPtyActive -> Unit
@@ -565,4 +569,33 @@ private fun submitTerminalInput(
     onRunCommand(commandText)
   }
   clearInput()
+}
+
+@Composable
+private fun TerminalActiveLastLine(
+  parsed: androidx.compose.ui.text.AnnotatedString,
+  isCursorVisible: () -> Boolean,
+  textStyle: androidx.compose.ui.text.TextStyle,
+  cursorColor: Color,
+  tag: String,
+) {
+  val cursorOn = isCursorVisible()
+  val renderedText =
+    remember(parsed, cursorOn, cursorColor) {
+      if (cursorOn) {
+        buildAnnotatedString {
+          append(parsed)
+          withStyle(SpanStyle(color = cursorColor)) { append("▌") }
+        }
+      } else {
+        parsed
+      }
+    }
+  Text(
+    text = renderedText,
+    style = textStyle,
+    softWrap = true,
+    overflow = TextOverflow.Clip,
+    modifier = Modifier.fillMaxWidth().testTag(tag),
+  )
 }

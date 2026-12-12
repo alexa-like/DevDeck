@@ -46,7 +46,7 @@ import org.json.JSONObject
  */
 class SandboxTerminalClient(
   private val fileRepository: WorkspaceFileRepository,
-  dispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val okHttpClient: OkHttpClient =
     OkHttpClient.Builder()
       .pingInterval(15, TimeUnit.SECONDS)
@@ -120,6 +120,10 @@ class SandboxTerminalClient(
   private var activePtySession: ProotInteractiveSession? = null
   @Volatile private var activePtyProjectId: String? = null
   private var ptyRefreshJob: Job? = null
+  private var ptyPublishJob: Job? = null
+  private var ptyPublishEpoch: Long = 0L
+  private var consecutiveBurstChunks: Int = 0
+  @Volatile private var lastPtyPublishAtMs: Long = 0L
   private var pendingRemoteResult: CompletableDeferred<CommandExecutionResult>? = null
   private var remoteStdoutAcc = StringBuilder()
   private var remoteStderrAcc = StringBuilder()
@@ -172,16 +176,15 @@ class SandboxTerminalClient(
             val session = activePtySession
             activePtySession = null
             activePtyProjectId = null
+            ptyPublishEpoch++
+            ptyPublishJob?.cancel()
+            ptyPublishJob = null
             session
           } else {
             null
           }
         activeProjectId = target
-        if (prevActive != target || crossProjectPty != null) {
-          syncActiveFlowsLocked()
-        } else {
-          syncActiveFlowsLocked()
-        }
+        syncActiveFlowsLocked()
         crossProjectPty
       }
     ptyToStop?.close()
@@ -200,6 +203,9 @@ class SandboxTerminalClient(
           } else {
             null
           }
+        ptyPublishEpoch++
+        ptyPublishJob?.cancel()
+        ptyPublishJob = null
         workspaceBuffers.remove(target)
         if (activeProjectId == target) {
           syncActiveFlowsLocked()
@@ -822,6 +828,11 @@ class SandboxTerminalClient(
   override fun clearTerminal() {
     val currentProject = activeProjectId
     synchronized(workspaceLock) {
+      ptyPublishEpoch++
+      ptyPublishJob?.cancel()
+      ptyPublishJob = null
+      consecutiveBurstChunks = 0
+      lastPtyPublishAtMs = 0L
       val buffer = bufferForLocked(currentProject)
       buffer.prePtyLines = emptyList()
       buffer.vtEmulator.reset(clearScrollback = true)
@@ -838,6 +849,11 @@ class SandboxTerminalClient(
     activeCommandJobs.values.forEach { it.cancel() }
     activeCommandJobs.clear()
     ptyRefreshJob?.cancel()
+    synchronized(workspaceLock) {
+      ptyPublishEpoch++
+      ptyPublishJob?.cancel()
+      ptyPublishJob = null
+    }
     stopPtySessionInternal(emitNotice = false)
     pendingRemoteResult?.cancel()
     webSocket?.close(1000, "Closed")
@@ -1066,8 +1082,22 @@ class SandboxTerminalClient(
     ptyRefreshJob?.cancel()
     ptyRefreshJob =
       scope.launch {
-        delay(450L)
+        delay(1200L)
         fileRepository.refreshFileTree(projectId)
+      }
+  }
+
+  private fun schedulePtyPublish(projectId: String, expectedEpoch: Long) {
+    if (ptyPublishJob?.isActive == true) return
+    ptyPublishJob =
+      scope.launch {
+        delay(32L)
+        synchronized(workspaceLock) {
+          if (ptyPublishEpoch != expectedEpoch) return@synchronized
+          val buffer = bufferForLocked(projectId)
+          rebuildBufferLinesLocked(buffer, projectId)
+          lastPtyPublishAtMs = System.currentTimeMillis()
+        }
       }
   }
 
@@ -1075,6 +1105,7 @@ class SandboxTerminalClient(
     if (rawChunk.isEmpty()) return
     val targetProject = normalizeProjectId(projectId)
     var completedLine = false
+    var publishEpochForSchedule: Long? = null
     synchronized(workspaceLock) {
       val buffer = bufferForLocked(targetProject)
       if (buffer.vtEmulator.cols != ptyCols || buffer.vtEmulator.rows != ptyRows) {
@@ -1086,7 +1117,26 @@ class SandboxTerminalClient(
         buffer.prePtyLines = emptyList()
         buffer.vtLineIds.clear()
       }
-      rebuildBufferLinesLocked(buffer, targetProject)
+      val now = System.currentTimeMillis()
+      val isUnconfined = dispatcher == Dispatchers.Unconfined
+      val elapsed = now - lastPtyPublishAtMs
+      if (lastPtyPublishAtMs == 0L || elapsed >= 48L || feedResult.screenCleared) {
+        consecutiveBurstChunks = 0
+      } else if (elapsed < 16L) {
+        consecutiveBurstChunks++
+      }
+      if (isUnconfined || feedResult.screenCleared || consecutiveBurstChunks < 4 || elapsed >= 32L) {
+        ptyPublishEpoch++
+        ptyPublishJob?.cancel()
+        ptyPublishJob = null
+        rebuildBufferLinesLocked(buffer, targetProject)
+        lastPtyPublishAtMs = now
+      } else {
+        publishEpochForSchedule = ptyPublishEpoch
+      }
+    }
+    publishEpochForSchedule?.let { epoch ->
+      schedulePtyPublish(targetProject, epoch)
     }
     if (completedLine) {
       schedulePtyFileRefresh(targetProject)
@@ -1146,6 +1196,9 @@ class SandboxTerminalClient(
 
   private fun flushPtyPartialLine(projectId: String = activeProjectId) {
     synchronized(workspaceLock) {
+      ptyPublishEpoch++
+      ptyPublishJob?.cancel()
+      ptyPublishJob = null
       val target = normalizeProjectId(projectId)
       val buffer = bufferForLocked(target)
       freezeVtLinesToPrePtyLocked(buffer)
@@ -1205,6 +1258,9 @@ class SandboxTerminalClient(
       )
     _streamEvents.tryEmit(line)
     synchronized(workspaceLock) {
+      ptyPublishEpoch++
+      ptyPublishJob?.cancel()
+      ptyPublishJob = null
       val target = normalizeProjectId(projectId)
       val buffer = bufferForLocked(target)
       if (!buffer.vtEmulator.isEmpty()) {

@@ -62,8 +62,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.shellpilot.app.domain.model.GitCommitSummary
 import com.shellpilot.app.domain.model.GitFileChange
@@ -523,34 +526,46 @@ fun GitWorkspacePane(
                   color = ShellTheme.colors.secondaryText,
                 )
               } else {
-                val diffLines = gitSyncState.selectedDiffText.orEmpty().lines().take(180)
-                Column(
-                  modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                  verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                  diffLines.forEach { line ->
-                    val lineColor =
-                      when {
-                        line.startsWith("+") && !line.startsWith("+++") -> ShellTheme.colors.diffAddedText
-                        line.startsWith("-") && !line.startsWith("---") -> ShellTheme.colors.dangerAccent
-                        line.startsWith("@@") -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurface
+                val diffText = gitSyncState.selectedDiffText.orEmpty()
+                val addedColor = ShellTheme.colors.diffAddedText
+                val removedColor = ShellTheme.colors.dangerAccent
+                val hunkColor = MaterialTheme.colorScheme.primary
+                val plainColor = MaterialTheme.colorScheme.onSurface
+                val annotatedDiff =
+                  remember(diffText, addedColor, removedColor, hunkColor, plainColor) {
+                    buildAnnotatedString {
+                      val lines = diffText.lineSequence().take(180).toList()
+                      lines.forEachIndexed { idx, line ->
+                        val lineColor =
+                          when {
+                            line.startsWith("+") && !line.startsWith("+++") -> addedColor
+                            line.startsWith("-") && !line.startsWith("---") -> removedColor
+                            line.startsWith("@@") -> hunkColor
+                            else -> plainColor
+                          }
+                        val bgColor =
+                          when {
+                            line.startsWith("+") && !line.startsWith("+++") ->
+                              addedColor.copy(alpha = 0.08f)
+                            line.startsWith("-") && !line.startsWith("---") ->
+                              removedColor.copy(alpha = 0.08f)
+                            else -> Color.Unspecified
+                          }
+                        withStyle(SpanStyle(color = lineColor, background = bgColor)) {
+                          append(line.ifEmpty { " " })
+                        }
+                        if (idx < lines.lastIndex) {
+                          append('\n')
+                        }
                       }
-                    val bgColor =
-                      when {
-                        line.startsWith("+") && !line.startsWith("+++") ->
-                          ShellTheme.colors.diffAddedText.copy(alpha = 0.08f)
-                        line.startsWith("-") && !line.startsWith("---") ->
-                          ShellTheme.colors.dangerAccent.copy(alpha = 0.08f)
-                        else -> Color.Transparent
-                      }
-                    Text(
-                      text = line.ifEmpty { " " },
-                      style = ShellCodeTextStyles.codeSnippet,
-                      color = lineColor,
-                      modifier = Modifier.background(bgColor).padding(horizontal = 4.dp, vertical = 1.dp),
-                    )
+                    }
                   }
+                Box(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                  Text(
+                    text = annotatedDiff,
+                    style = ShellCodeTextStyles.codeSnippet,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                  )
                 }
               }
             }

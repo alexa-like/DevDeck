@@ -126,19 +126,31 @@ fun FileEditorScreen(
 
   val syntaxTransformation =
     remember(language, isDark, activeTheme.id) {
+      var cachedRawText: String? = null
+      var cachedTransformed: TransformedText? = null
       VisualTransformation { text ->
-        TransformedText(
-          text =
-            SyntaxHighlighter.highlight(
-              code = text.text,
-              language = language,
-              isDarkTheme = isDark,
-              syntaxColors = activeTheme.syntax,
-              textPrimary = activeTheme.textPrimary,
-              textMuted = activeTheme.textMuted,
-            ),
-          offsetMapping = OffsetMapping.Identity,
-        )
+        val raw = text.text
+        val hit = cachedTransformed
+        if (raw == cachedRawText && hit != null) {
+          hit
+        } else {
+          val built =
+            TransformedText(
+              text =
+                SyntaxHighlighter.highlight(
+                  code = raw,
+                  language = language,
+                  isDarkTheme = isDark,
+                  syntaxColors = activeTheme.syntax,
+                  textPrimary = activeTheme.textPrimary,
+                  textMuted = activeTheme.textMuted,
+                ),
+              offsetMapping = OffsetMapping.Identity,
+            )
+          cachedRawText = raw
+          cachedTransformed = built
+          built
+        }
       }
     }
 
@@ -428,8 +440,33 @@ fun FileEditorScreen(
       }
 
       // Code Editor Area with Line Numbers & Syntax Highlighting
-      val lines = remember(editorValue.text) { editorValue.text.split('\n') }
-      val gutterDigits = remember(lines.size) { lines.size.toString().length.coerceAtLeast(2) }
+      val lineCount = remember(editorValue.text) { editorValue.text.count { it == '\n' } + 1 }
+      val gutterDigits = remember(lineCount) { lineCount.toString().length.coerceAtLeast(2) }
+      val gutterMutedColor = activeTheme.textMuted.copy(alpha = 0.72f)
+      val gutterActiveColor = activeTheme.textPrimary
+      val gutterText =
+        remember(lineCount, activeLineIndex, gutterActiveColor, gutterMutedColor) {
+          androidx.compose.ui.text.buildAnnotatedString {
+            for (idx in 0 until lineCount) {
+              val style =
+                if (idx == activeLineIndex) {
+                  androidx.compose.ui.text.SpanStyle(
+                    color = gutterActiveColor,
+                    fontWeight = FontWeight.SemiBold,
+                  )
+                } else {
+                  androidx.compose.ui.text.SpanStyle(
+                    color = gutterMutedColor,
+                    fontWeight = FontWeight.Normal,
+                  )
+                }
+              pushStyle(style)
+              append((idx + 1).toString())
+              pop()
+              if (idx < lineCount - 1) append('\n')
+            }
+          }
+        }
 
       Box(
         modifier =
@@ -451,18 +488,11 @@ fun FileEditorScreen(
                 .testTag("editor_line_numbers"),
             horizontalAlignment = Alignment.End,
           ) {
-            lines.forEachIndexed { idx, _ ->
-              val isCurrent = idx == activeLineIndex
-              Text(
-                text = (idx + 1).toString(),
-                style = ShellCodeTextStyles.codeSnippet,
-                color =
-                  if (isCurrent) activeTheme.textPrimary
-                  else activeTheme.textMuted.copy(alpha = 0.72f),
-                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                textAlign = TextAlign.End,
-              )
-            }
+            Text(
+              text = gutterText,
+              style = ShellCodeTextStyles.codeSnippet,
+              textAlign = TextAlign.End,
+            )
           }
 
           VerticalDivider(

@@ -1,6 +1,7 @@
 package com.shellpilot.app.data.preview
 
 import com.shellpilot.app.domain.model.DetectedProjectSpec
+import com.shellpilot.app.domain.model.FileNode
 import com.shellpilot.app.domain.model.ProjectRuntimeKind
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
 import java.io.BufferedInputStream
@@ -89,6 +90,11 @@ class LocalLoopbackPreviewServer(
     baseUrl
   }
 
+  private val fileCacheLock = Any()
+  private var cachedFilesProjectId: String? = null
+  private var cachedFilesAtMs: Long = 0L
+  private var cachedProjectFiles: List<FileNode> = emptyList()
+
   fun notifyHotReload(
     projectId: String,
     spec: DetectedProjectSpec?,
@@ -97,6 +103,11 @@ class LocalLoopbackPreviewServer(
     activeProjectId = projectId
     if (spec != null) activeSpec = spec
     if (cliOutputLines.isNotEmpty()) latestCliOutput = cliOutputLines
+    synchronized(fileCacheLock) {
+      cachedFilesProjectId = null
+      cachedFilesAtMs = 0L
+      cachedProjectFiles = emptyList()
+    }
     return reloadVersion.incrementAndGet()
   }
 
@@ -154,10 +165,26 @@ class LocalLoopbackPreviewServer(
     spec: DetectedProjectSpec,
     cleanPath: String,
   ): Triple<Int, String, ByteArray> {
-    val allFiles =
-      runBlocking {
-        fileRepository.listDir(projectId, ".", depth = 5).getOrNull().orEmpty().filter { !it.isDirectory }
+    val now = System.currentTimeMillis()
+    val cachedSnapshot =
+      synchronized(fileCacheLock) {
+        if (cachedFilesProjectId == projectId && now - cachedFilesAtMs < 750L) {
+          cachedProjectFiles
+        } else {
+          null
+        }
       }
+    val allFiles =
+      cachedSnapshot
+        ?: runBlocking {
+          fileRepository.listDir(projectId, ".", depth = 5).getOrNull().orEmpty().filter { !it.isDirectory }
+        }.also { fresh ->
+          synchronized(fileCacheLock) {
+            cachedProjectFiles = fresh
+            cachedFilesProjectId = projectId
+            cachedFilesAtMs = System.currentTimeMillis()
+          }
+        }
 
     // Direct static file match (e.g. /styles.css, /app.js, /index.html, /public/logo.svg)
     val trimmed = cleanPath.trimStart('/')
@@ -325,6 +352,7 @@ class LocalLoopbackPreviewServer(
       (function() {
         var current = "${reloadVersion.get()}";
         setInterval(function() {
+          if (document.hidden) return;
           fetch("/__shellpilot_reload_token", { cache: "no-store" })
             .then(function(r) { return r.text(); })
             .then(function(tok) {
@@ -333,7 +361,7 @@ class LocalLoopbackPreviewServer(
               }
             })
             .catch(function() {});
-        }, 1200);
+        }, 2500);
       })();
       </script>
       """.trimIndent()
