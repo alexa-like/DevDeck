@@ -129,11 +129,32 @@ fun CliProvidersPane(
 
       items(CliProviderCatalog.DEFAULT_DEFINITIONS, key = { it.cliId }) { definition ->
         val runtimeState = runtimeStates[definition.cliId] ?: CliProviderRuntimeState(definition = definition)
-        CliProviderCard(
-          state = runtimeState,
-          activeSelection = uiState.chatModelSelection,
-          onEvent = onEvent,
-        )
+        when (definition.cliId) {
+          "claude" ->
+            AnthropicCliControlPanel(
+              state = runtimeState,
+              activeSelection = uiState.chatModelSelection,
+              onEvent = onEvent,
+            )
+          "codex" ->
+            OpenAiCliControlPanel(
+              state = runtimeState,
+              activeSelection = uiState.chatModelSelection,
+              onEvent = onEvent,
+            )
+          "antigravity" ->
+            AntigravityCliControlCard(
+              state = runtimeState,
+              activeSelection = uiState.chatModelSelection,
+              onEvent = onEvent,
+            )
+          else ->
+            CliProviderCard(
+              state = runtimeState,
+              activeSelection = uiState.chatModelSelection,
+              onEvent = onEvent,
+            )
+        }
       }
     }
 

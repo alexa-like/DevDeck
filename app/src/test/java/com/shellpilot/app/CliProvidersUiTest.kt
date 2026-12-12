@@ -385,4 +385,114 @@ class CliProvidersUiTest {
     composeRule.onNodeWithTag("cli_cancel_install_opencode").performScrollTo().assertIsDisplayed().performClick()
     assertTrue(captured.contains(MainUiEvent.CancelCliInstall("opencode")))
   }
+
+  @Test
+  fun `AnthropicCliControlPanel renders interactive parameters, toggles, and triggers test prompt`() {
+    val captured = mutableListOf<MainUiEvent>()
+    val state =
+      MainUiState(
+        activeProject = sampleProject,
+        projects = listOf(sampleProject),
+        activeSettingsSection = SettingsSection.CLI_PROVIDERS,
+        prootEnvironment = ProotEnvironmentSnapshot(hasProotBinary = true, isRootfsReady = true),
+        cliProviderStates =
+          mapOf(
+            "claude" to
+              CliProviderRuntimeState(
+                definition = CliProviderCatalog.CLAUDE,
+                config = CliProviderConfig(cliId = "claude", defaultModel = "claude-3-7-sonnet-20250219"),
+                installStatus = CliInstallStatus.INSTALLED,
+                authStatus = CliAuthStatus.SIGNED_IN,
+                resolvedBinaryPath = "/root/.npm-global/bin/claude",
+                version = "1.0.5",
+              )
+          ),
+      )
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = false) {
+        CliProvidersPane(uiState = state, onEvent = { captured.add(it) })
+      }
+    }
+
+    composeRule.onNodeWithTag("cli_providers_pane")
+      .performScrollToNode(hasTestTag("cli_provider_card_claude"))
+    composeRule.onNodeWithTag("cli_provider_card_claude").assertIsDisplayed()
+    composeRule.onNodeWithTag("cli_default_model_input_claude").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("cli_test_prompt_claude").performScrollTo().assertIsDisplayed().performClick()
+    assertTrue(captured.any { it is MainUiEvent.TestCliProviderPrompt && it.cliId == "claude" })
+  }
+
+  @Test
+  fun `OpenAiCliControlPanel renders dedicated GUI controls and toggles runtime configuration`() {
+    val captured = mutableListOf<MainUiEvent>()
+    val state =
+      MainUiState(
+        activeProject = sampleProject,
+        projects = listOf(sampleProject),
+        activeSettingsSection = SettingsSection.CLI_PROVIDERS,
+        prootEnvironment = ProotEnvironmentSnapshot(hasProotBinary = true, isRootfsReady = true),
+        cliProviderStates =
+          mapOf(
+            "codex" to
+              CliProviderRuntimeState(
+                definition = CliProviderCatalog.CODEX,
+                config = CliProviderConfig(cliId = "codex", defaultModel = "gpt-4o"),
+                installStatus = CliInstallStatus.INSTALLED,
+                authStatus = CliAuthStatus.SIGNED_IN,
+                resolvedBinaryPath = "/usr/local/bin/codex",
+                version = "0.9.2",
+              )
+          ),
+      )
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = false) {
+        CliProvidersPane(uiState = state, onEvent = { captured.add(it) })
+      }
+    }
+
+    composeRule.onNodeWithTag("cli_providers_pane")
+      .performScrollToNode(hasTestTag("cli_provider_card_codex"))
+    composeRule.onNodeWithTag("cli_provider_card_codex").assertIsDisplayed()
+    composeRule.onNodeWithTag("cli_extra_args_input_codex").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("cli_save_config_codex").performScrollTo().assertIsDisplayed().performClick()
+    assertTrue(captured.any { it is MainUiEvent.SaveCliProviderConfig && it.config.cliId == "codex" })
+  }
+
+  @Test
+  fun `AntigravityCliControlCard renders live configuration flags and status indicators`() {
+    val captured = mutableListOf<MainUiEvent>()
+    val state =
+      MainUiState(
+        activeProject = sampleProject,
+        projects = listOf(sampleProject),
+        activeSettingsSection = SettingsSection.CLI_PROVIDERS,
+        prootEnvironment = ProotEnvironmentSnapshot(hasProotBinary = true, isRootfsReady = true),
+        cliProviderStates =
+          mapOf(
+            "antigravity" to
+              CliProviderRuntimeState(
+                definition = CliProviderCatalog.ANTIGRAVITY,
+                config = CliProviderConfig(cliId = "antigravity", defaultModel = "gemini-2.5-pro"),
+                installStatus = CliInstallStatus.INSTALLED,
+                authStatus = CliAuthStatus.SIGNED_IN,
+                resolvedBinaryPath = "/root/.npm-global/bin/agy",
+                version = "2.1.0",
+              )
+          ),
+      )
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = false) {
+        CliProvidersPane(uiState = state, onEvent = { captured.add(it) })
+      }
+    }
+
+    composeRule.onNodeWithTag("cli_providers_pane")
+      .performScrollToNode(hasTestTag("cli_provider_card_antigravity"))
+    composeRule.onNodeWithTag("cli_provider_card_antigravity").assertIsDisplayed()
+    composeRule.onNodeWithTag("cli_engine_antigravity").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("cli_timeout_input_antigravity").performScrollTo().assertIsDisplayed()
+  }
 }
