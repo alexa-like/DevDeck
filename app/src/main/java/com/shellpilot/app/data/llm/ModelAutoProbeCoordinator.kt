@@ -48,6 +48,7 @@ class ModelAutoProbeCoordinator(
     alwaysFreeOnly: Boolean = false,
     staleAfterMs: Long = DEFAULT_PROBE_TTL_MS,
     forceAll: Boolean = false,
+    includeCliBacked: Boolean = providerFilterId != null,
   ): List<ProbeTarget> {
     val nowMs = System.currentTimeMillis()
     val perProviderCap = if (providerFilterId != null) 4 else MAX_TARGETS_PER_PROVIDER
@@ -56,6 +57,7 @@ class ModelAutoProbeCoordinator(
     val readyProviders =
       providers.filter { provider ->
         (providerFilterId == null || provider.providerId == providerFilterId) &&
+          (includeCliBacked || provider.protocol != com.shellpilot.app.domain.model.LlmProviderType.CLI_BACKED) &&
           provider.isReadyForSelection
       }
 
@@ -104,6 +106,7 @@ class ModelAutoProbeCoordinator(
     providerFilterId: String? = null,
     alwaysFreeOnly: Boolean = false,
     forceAll: Boolean = false,
+    includeCliBacked: Boolean = providerFilterId != null,
     onModelStarted: (providerId: String, modelId: String) -> Unit = { _, _ -> },
     onModelFinished: (providerId: String, modelId: String, result: ModelProbeResult) -> Unit = { _, _, _ -> },
   ): AutoProbeSweepSummary {
@@ -113,6 +116,7 @@ class ModelAutoProbeCoordinator(
         providerFilterId = providerFilterId,
         alwaysFreeOnly = alwaysFreeOnly,
         forceAll = forceAll,
+        includeCliBacked = includeCliBacked,
       )
     if (targets.isEmpty()) {
       return AutoProbeSweepSummary(probedCount = 0, passedCount = 0, failedCount = 0)

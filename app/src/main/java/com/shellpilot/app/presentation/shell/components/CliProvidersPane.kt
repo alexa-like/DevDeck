@@ -46,6 +46,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -429,6 +430,27 @@ private fun CliProviderCard(
         }
       }
 
+      if (state.isInstalling) {
+        val progressFraction =
+          remember(state.installLogLines) {
+            state.installLogLines.lastOrNull()?.let { line ->
+              Regex("""\((\d{1,3})%\)""").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?.coerceIn(0, 100)
+                ?.div(100f)
+            }
+          }
+        if (progressFraction != null) {
+          LinearProgressIndicator(
+            progress = { progressFraction },
+            modifier = Modifier.fillMaxWidth().testTag("cli_install_progress_$cliId"),
+          )
+        } else {
+          LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth().testTag("cli_install_progress_$cliId"),
+          )
+        }
+      }
+
       val showInstallLogs =
         state.installLogLines.isNotEmpty() &&
           (state.isInstalling ||
@@ -442,7 +464,10 @@ private fun CliProviderCard(
           modifier = Modifier.fillMaxWidth().testTag("cli_install_log_$cliId"),
         ) {
           Text(
-            text = state.installLogLines.takeLast(8).joinToString("\n"),
+            text =
+              state.installLogLines
+                .takeLast(if (state.isInstalling) 12 else 8)
+                .joinToString("\n"),
             style = ShellCodeTextStyles.codeSnippet,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(10.dp),
@@ -474,6 +499,14 @@ private fun CliProviderCard(
               Spacer(modifier = Modifier.width(6.dp))
             }
             Text(stringResource(R.string.cli_action_install))
+          }
+          if (state.isInstalling) {
+            OutlinedButton(
+              onClick = { onEvent(MainUiEvent.CancelCliInstall(cliId)) },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("cli_cancel_install_$cliId"),
+            ) {
+              Text(stringResource(R.string.cli_action_cancel_install))
+            }
           }
         }
 
@@ -594,6 +627,11 @@ private fun CliProviderCard(
                   TextButton(
                     onClick = {
                       defaultModelDraft = model.id
+                      onEvent(
+                        MainUiEvent.SaveCliProviderConfig(
+                          state.config.copy(defaultModel = model.id)
+                        )
+                      )
                       if (state.isReady) {
                         onEvent(
                           MainUiEvent.SelectChatModel(

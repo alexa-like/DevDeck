@@ -1,5 +1,6 @@
 package com.shellpilot.app.presentation.shell
 
+import com.shellpilot.app.data.background.AgentBackgroundBridge
 import com.shellpilot.app.data.security.SecureKeyVault
 import com.shellpilot.app.domain.model.LivePreviewStatus
 import com.shellpilot.app.domain.model.ProotDiagnosticReport
@@ -800,21 +801,54 @@ internal fun MainViewModel.handleSandboxAndRuntimeEvent(event: MainUiEvent): Boo
 
     is MainUiEvent.InstallCliProvider -> {
       val registry = cliProviderRegistry ?: return true
+      val displayName =
+        registry.runtimeStates.value[event.cliId]?.definition?.displayName ?: event.cliId
       viewModelScopeLaunch {
-        registry.installProvider(event.cliId)
-          .onSuccess {
-            val msg = "${event.cliId} CLI installed and verified."
-            _uiState.update {
-              it.copy(activeNotification = nextNotification(msg, NotificationTone.SUCCESS))
+        AgentBackgroundBridge.setCliInstallActive(displayName, getApplication())
+        try {
+          registry.installProvider(event.cliId)
+            .onSuccess {
+              val msg = "$displayName CLI installed and verified."
+              _uiState.update {
+                it.copy(activeNotification = nextNotification(msg, NotificationTone.SUCCESS))
+              }
             }
-          }
-          .onFailure { err ->
-            val msg = err.message ?: "Failed to install ${event.cliId} CLI."
-            _uiState.update {
-              it.copy(activeNotification = nextNotification(msg, NotificationTone.ERROR))
+            .onFailure { err ->
+              val msg = err.message ?: "Failed to install $displayName CLI."
+              _uiState.update {
+                it.copy(activeNotification = nextNotification(msg, NotificationTone.ERROR))
+              }
             }
+        } catch (ce: CancellationException) {
+          _uiState.update {
+            it.copy(
+              activeNotification =
+                nextNotification("$displayName CLI installation cancelled.", NotificationTone.INFO)
+            )
           }
+          throw ce
+        } finally {
+          val remainingTitle =
+            registry.runtimeStates.value.entries
+              .firstOrNull { (id, state) -> id != event.cliId && state.isInstalling }
+              ?.value
+              ?.definition
+              ?.displayName
+          AgentBackgroundBridge.setCliInstallActive(remainingTitle, getApplication())
+        }
       }
+    }
+
+    is MainUiEvent.CancelCliInstall -> {
+      val registry = cliProviderRegistry ?: return true
+      registry.cancelInstall(event.cliId)
+      val remainingTitle =
+        registry.runtimeStates.value.entries
+          .firstOrNull { (id, state) -> id != event.cliId && state.isInstalling }
+          ?.value
+          ?.definition
+          ?.displayName
+      AgentBackgroundBridge.setCliInstallActive(remainingTitle, getApplication())
     }
 
     is MainUiEvent.RefreshCliProviderModels -> {

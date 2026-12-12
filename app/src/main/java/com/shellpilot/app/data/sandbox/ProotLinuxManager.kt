@@ -617,6 +617,9 @@ class ProotLinuxManager(
     pb.environment()["NEEDRESTART_SUSPEND"] = "1"
     pb.environment()["APT_LISTCHANGES_FRONTEND"] = "none"
     pb.environment()["UCF_FORCE_CONFFOLD"] = "1"
+    if (!extraEnv.containsKey("NODE_OPTIONS")) {
+      pb.environment()["NODE_OPTIONS"] = "--dns-result-order=ipv4first"
+    }
     extraEnv.forEach { (k, v) -> pb.environment()[k] = v }
   }
 
@@ -666,6 +669,9 @@ class ProotLinuxManager(
             add("NEEDRESTART_SUSPEND=1")
             add("APT_LISTCHANGES_FRONTEND=none")
             add("UCF_FORCE_CONFFOLD=1")
+            if (!extraEnv.containsKey("NODE_OPTIONS")) {
+              add("NODE_OPTIONS=--dns-result-order=ipv4first")
+            }
             extraEnv.forEach { (k, v) -> add("$k=$v") }
           }
         ProcessBuilder(
@@ -812,6 +818,9 @@ class ProotLinuxManager(
             add("NPM_CONFIG_CACHE=/root/.npm")
             add("npm_config_userconfig=/root/.npmrc")
             add("NPM_CONFIG_USERCONFIG=/root/.npmrc")
+            if (!extraEnv.containsKey("NODE_OPTIONS")) {
+              add("NODE_OPTIONS=--dns-result-order=ipv4first")
+            }
             extraEnv.forEach { (k, v) -> add("$k=$v") }
             addAll(guestLaunchArgs)
           }
@@ -1208,12 +1217,28 @@ class ProotBackgroundProcess(
 
   fun stop() {
     if (stopped.compareAndSet(false, true)) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        runCatching {
+          val descendantsMethod = Process::class.java.getMethod("descendants")
+          val stream = descendantsMethod.invoke(process)
+          val forEachMethod = stream.javaClass.getMethod("forEach", java.util.function.Consumer::class.java)
+          forEachMethod.invoke(
+            stream,
+            java.util.function.Consumer<Any> { handle ->
+              runCatching { handle.javaClass.getMethod("destroyForcibly").invoke(handle) }
+            },
+          )
+        }
+      }
+      runCatching { process.outputStream.close() }
       runCatching { process.destroy() }
       runCatching {
         if (!process.waitFor(400, TimeUnit.MILLISECONDS)) {
           process.destroyForcibly()
         }
       }
+      runCatching { process.inputStream.close() }
+      runCatching { process.errorStream.close() }
     }
   }
 }

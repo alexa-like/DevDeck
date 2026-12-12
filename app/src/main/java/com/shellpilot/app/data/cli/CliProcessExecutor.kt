@@ -310,8 +310,8 @@ class ProotCliProcessExecutor(
     return prootRunner
       .startInteractiveSession(
         workingDir = workingDir,
-        cols = 80,
-        rows = 28,
+        cols = DEFAULT_INTERACTIVE_COLS,
+        rows = DEFAULT_INTERACTIVE_ROWS,
         commandArgs = listOf("/bin/sh", "-c", command),
         extraEnv = extraEnv,
         onOutputChunk = onOutputChunk,
@@ -335,6 +335,11 @@ class ProotCliProcessExecutor(
     override fun close() {
       session.close()
     }
+  }
+
+  companion object {
+    const val DEFAULT_INTERACTIVE_COLS = 80
+    const val DEFAULT_INTERACTIVE_ROWS = 28
   }
 }
 

@@ -103,6 +103,9 @@ object AgentBackgroundBridge {
   private val _pendingLaunchAction = MutableStateFlow<PendingAppLaunchAction?>(null)
   val pendingLaunchAction: StateFlow<PendingAppLaunchAction?> = _pendingLaunchAction.asStateFlow()
 
+  private val _activeCliInstallTitle = MutableStateFlow<String?>(null)
+  val activeCliInstallTitle: StateFlow<String?> = _activeCliInstallTitle.asStateFlow()
+
   @Volatile private var attachedOrchestrator: AgentOrchestrator? = null
   @Volatile private var onApproveTool: ((toolCallId: String, allowSession: Boolean) -> Unit)? = null
   @Volatile private var onDeclineTool: ((toolCallId: String) -> Unit)? = null
@@ -217,6 +220,13 @@ object AgentBackgroundBridge {
   fun updateAppUpdateState(state: AppUpdateState, context: Context? = null) {
     _appUpdateState.value = state
     recomputeActiveAlert()
+    if (context != null) {
+      syncBackgroundService(context)
+    }
+  }
+
+  fun setCliInstallActive(displayName: String?, context: Context? = null) {
+    _activeCliInstallTitle.value = displayName?.takeIf { it.isNotBlank() }
     if (context != null) {
       syncBackgroundService(context)
     }
@@ -354,9 +364,10 @@ object AgentBackgroundBridge {
     val config = _jarvisConfig.value
     val isAgentRunning = _loopState.value.isActiveExecution()
     val keepForAgent = config.backgroundAgentExecutionEnabled && isAgentRunning
+    val keepForCliInstall = !_activeCliInstallTitle.value.isNullOrBlank()
     val keepForOverlay = config.isEnabled && config.systemOverlayEnabled && canDrawOverlays(context)
     val hasPendingBgAlert = !_isAppInForeground.value && _activeAlert.value != null
-    return keepForAgent || keepForOverlay || hasPendingBgAlert
+    return keepForAgent || keepForCliInstall || keepForOverlay || hasPendingBgAlert
   }
 
   fun syncBackgroundService(context: Context) {
@@ -389,6 +400,7 @@ object AgentBackgroundBridge {
     _activeProjectName.value = "ShellPilot"
     _activeAlert.value = null
     _pendingLaunchAction.value = null
+    _activeCliInstallTitle.value = null
     attachedOrchestrator = null
     onApproveTool = null
     onDeclineTool = null

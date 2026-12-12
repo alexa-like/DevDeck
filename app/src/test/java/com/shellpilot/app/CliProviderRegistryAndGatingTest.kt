@@ -35,9 +35,11 @@ import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.domain.model.SavedSandboxProviderConfig
 import com.shellpilot.app.domain.repository.KeyVaultRepository
 import com.shellpilot.app.domain.repository.LlmStreamEvent
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -591,6 +593,246 @@ class CliProviderRegistryAndGatingTest {
     assertEquals(CliErrorKind.PROCESS_FAILED, state.lastErrorKind)
     assertTrue(state.lastError?.contains("Simulated unexpected probe crash") == true)
   }
+
+  @Test
+  fun `refreshModels and testPrompt lazily probe UNKNOWN state, clear models when uninstalled, and record failure`() =
+    runTest {
+      val vault = InMemoryKeyVaultRepository()
+      var shouldThrowInTurn = false
+      val fakeKilo =
+        object : FakeCliAdapter(
+          definition = CliProviderCatalog.KILO,
+          probe =
+            CliBinaryProbeResult(
+              installStatus = CliInstallStatus.INSTALLED,
+              resolvedBinaryPath = "/usr/local/bin/kilo",
+              version = "7.9.0",
+            ),
+          auth =
+            CliAuthCheckResult(
+              authStatus = CliAuthStatus.SIGNED_IN,
+              accounts = listOf("Kilo Gateway oauth"),
+              authDetail = "Kilo Gateway oauth",
+            ),
+          models =
+            listOf(
+              ProviderModelInfo(
+                id = "kilo/kilo-auto/free",
+                displayName = "Kilo Auto Free",
+                tier = ModelTier.FREE,
+                supportsToolCalling = false,
+                isAlwaysFree = true,
+              )
+            ),
+        ) {
+          override suspend fun runStreamingTurn(
+            executor: CliProcessExecutor,
+            binaryPath: String,
+            config: CliProviderConfig,
+            modelId: String?,
+            prompt: String,
+            workingDir: String,
+            projectId: String?,
+            effort: AgentEffort,
+            thinkingEnabled: Boolean,
+            onEvent: suspend (LlmStreamEvent) -> Unit,
+          ): Result<CliPromptTurnResult> {
+            if (shouldThrowInTurn) throw IllegalStateException("unexpected runtime crash")
+            return super.runStreamingTurn(
+              executor, binaryPath, config, modelId, prompt, workingDir, projectId, effort, thinkingEnabled, onEvent
+            )
+          }
+        }
+
+      val registry =
+        CliProviderRegistry(
+          executor = DummyExecutor(),
+          keyVault = vault,
+          adapters = mapOf("kilo" to fakeKilo),
+          ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+      val refreshedModels = registry.refreshModels("kilo")
+      assertTrue(refreshedModels.isSuccess)
+      assertEquals(listOf("kilo/kilo-auto/free"), refreshedModels.getOrThrow().map { it.id })
+
+      val promptOk = registry.testPrompt("kilo")
+      assertTrue(promptOk.isSuccess)
+      assertEquals(
+        ModelTestStatus.PASSED,
+        vault.observeProviderConfigs().value.first { it.providerId == "cli-kilo" }
+          .fetchedModels.first { it.id == "kilo/kilo-auto/free" }.testStatus,
+      )
+
+      shouldThrowInTurn = true
+      val promptThrown = registry.testPrompt("kilo")
+      assertTrue(promptThrown.isFailure)
+      assertEquals(
+        ModelTestStatus.FAILED,
+        vault.observeProviderConfigs().value.first { it.providerId == "cli-kilo" }
+          .fetchedModels.first { it.id == "kilo/kilo-auto/free" }.testStatus,
+      )
+
+      fakeKilo.probe =
+        CliBinaryProbeResult(
+          installStatus = CliInstallStatus.MISSING,
+          errorKind = CliErrorKind.MISSING_BINARY,
+        )
+      registry.refreshProvider("kilo")
+      assertTrue(registry.runtimeStates.value["kilo"]!!.discoveredModels.isEmpty())
+    }
+
+  @Test
+  fun `cancelling one runStreamingTurnForProvider does not call cancelAllActive`() = runTest {
+    val vault = InMemoryKeyVaultRepository()
+    var cancelAllCalls = 0
+    val started = CompletableDeferred<Unit>()
+    val blocker = CompletableDeferred<Unit>()
+    val fakeKilo =
+      object : FakeCliAdapter(
+        definition = CliProviderCatalog.KILO,
+        probe =
+          CliBinaryProbeResult(
+            installStatus = CliInstallStatus.INSTALLED,
+            resolvedBinaryPath = "/usr/local/bin/kilo",
+            version = "7.9.0",
+          ),
+        auth = CliAuthCheckResult(CliAuthStatus.SIGNED_IN, accounts = listOf("Kilo"), authDetail = "Kilo"),
+        models = listOf(ProviderModelInfo("kilo/kilo-auto/free", "Kilo Auto Free", tier = ModelTier.FREE)),
+      ) {
+        override suspend fun runStreamingTurn(
+          executor: CliProcessExecutor,
+          binaryPath: String,
+          config: CliProviderConfig,
+          modelId: String?,
+          prompt: String,
+          workingDir: String,
+          projectId: String?,
+          effort: AgentEffort,
+          thinkingEnabled: Boolean,
+          onEvent: suspend (LlmStreamEvent) -> Unit,
+        ): Result<CliPromptTurnResult> {
+          started.complete(Unit)
+          blocker.await()
+          return Result.success(CliPromptTurnResult("done", isComplete = true))
+        }
+      }
+    val countingExecutor =
+      object : CliProcessExecutor {
+        override fun checkEnvironment(): CliEnvironmentStatus = CliEnvironmentStatus(true)
+        override suspend fun runBuffered(spec: CliExecutionSpec): CliBufferedResult = CliBufferedResult(0, "", "")
+        override suspend fun runStreaming(spec: CliExecutionSpec, onLine: suspend (Boolean, String) -> Unit): Int = 0
+        override fun startInteractive(
+          command: String,
+          workingDir: String,
+          extraEnv: Map<String, String>,
+          onOutputChunk: (String) -> Unit,
+          onExit: (Int) -> Unit,
+        ): Result<CliInteractiveHandle> = Result.failure(UnsupportedOperationException())
+        override fun cancelAllActive() {
+          cancelAllCalls++
+        }
+      }
+    val registry =
+      CliProviderRegistry(
+        executor = countingExecutor,
+        keyVault = vault,
+        adapters = mapOf("kilo" to fakeKilo),
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+      )
+
+    val job =
+      launch {
+        registry.runStreamingTurnForProvider(
+          providerId = "cli-kilo",
+          modelId = "kilo/kilo-auto/free",
+          prompt = "Hello",
+          workingDir = "/root",
+          projectId = null,
+          effort = AgentEffort.LOW,
+          thinkingEnabled = false,
+          onEvent = {},
+        )
+      }
+    started.await()
+    job.cancel()
+    job.join()
+    assertEquals(0, cancelAllCalls)
+  }
+
+  @Test
+  fun `interactive auth detects localhost callback URL, avoids false positive needsTextInput on URLs, and ignores stale onExit`() =
+    runTest {
+      val vault = InMemoryKeyVaultRepository()
+      val fakeOpenCode =
+        FakeCliAdapter(
+          definition = CliProviderCatalog.OPENCODE,
+          probe =
+            CliBinaryProbeResult(
+              installStatus = CliInstallStatus.INSTALLED,
+              resolvedBinaryPath = "/usr/local/bin/opencode",
+              version = "1.2.0",
+            ),
+        )
+      val fakeKilo =
+        FakeCliAdapter(
+          definition = CliProviderCatalog.KILO,
+          probe =
+            CliBinaryProbeResult(
+              installStatus = CliInstallStatus.INSTALLED,
+              resolvedBinaryPath = "/usr/local/bin/kilo",
+              version = "7.9.0",
+            ),
+        )
+
+      val exitCallbacks = mutableListOf<(Int) -> Unit>()
+      val chunkCallbacks = mutableListOf<(String) -> Unit>()
+      val interactiveExecutor =
+        object : CliProcessExecutor {
+          override fun checkEnvironment(): CliEnvironmentStatus = CliEnvironmentStatus(true)
+          override suspend fun runBuffered(spec: CliExecutionSpec): CliBufferedResult = CliBufferedResult(0, "", "")
+          override suspend fun runStreaming(spec: CliExecutionSpec, onLine: suspend (Boolean, String) -> Unit): Int = 0
+          override fun startInteractive(
+            command: String,
+            workingDir: String,
+            extraEnv: Map<String, String>,
+            onOutputChunk: (String) -> Unit,
+            onExit: (Int) -> Unit,
+          ): Result<CliInteractiveHandle> {
+            chunkCallbacks.add(onOutputChunk)
+            exitCallbacks.add(onExit)
+            return Result.success(
+              object : CliInteractiveHandle {
+                override fun writeInput(text: String): Boolean = true
+                override fun sendInterrupt(): Boolean = true
+                override fun close() = Unit
+              }
+            )
+          }
+          override fun cancelAllActive() = Unit
+        }
+
+      val registry =
+        CliProviderRegistry(
+          executor = interactiveExecutor,
+          keyVault = vault,
+          adapters = mapOf("opencode" to fakeOpenCode, "kilo" to fakeKilo),
+          ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+      assertTrue(registry.startInteractiveLogin("opencode").isSuccess)
+      chunkCallbacks[0]("[12:34:56] Listening at http://127.0.0.1:1455/auth/callback\r\nWaiting...\r\n")
+      val firstSession = registry.authSession.value!!
+      assertEquals("http://127.0.0.1:1455/auth/callback", firstSession.detectedUrl)
+      assertFalse(firstSession.needsTextInput)
+
+      assertTrue(registry.startInteractiveLogin("kilo").isSuccess)
+      exitCallbacks[0](1) // stale onExit from first session must not disturb second session
+      val secondSession = registry.authSession.value!!
+      assertEquals("kilo", secondSession.cliId)
+      assertTrue(secondSession.isActive)
+      registry.cancelLogin()
+    }
 
   private open class FakeCliAdapter(
     override val definition: CliProviderDefinition,

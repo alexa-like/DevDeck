@@ -914,8 +914,9 @@ class ProotRuntimeAndProvisionerTest {
 
     val npmrcText = File(rootfs, "root/.npmrc").readText()
     assertTrue(npmrcText.contains("prefix=/root/.npm-global"))
-    assertTrue(npmrcText.contains("fetch-retries=5"))
-    assertTrue(npmrcText.contains("maxsockets=3"))
+    assertTrue(npmrcText.contains("fetch-retries=3"))
+    assertTrue(npmrcText.contains("fetch-timeout=30000"))
+    assertTrue(npmrcText.contains("maxsockets=4"))
     assertTrue(npmrcText.contains("audit=false"))
   }
 
@@ -1726,5 +1727,30 @@ class ProotRuntimeAndProvisionerTest {
     composeRule.onNodeWithTag("install_packages_button").performScrollTo().assertIsEnabled().performClick()
     assertTrue(packageInstallClicked)
     assertFalse(ubuntuInstallClicked)
+  }
+
+  @Test
+  fun `prootLinuxManager injects ipv4first NODE_OPTIONS and baseline npmrc sets bounded network timeouts`() {
+    val files = tempFolder.newFolder("files_npmrc")
+    val cache = tempFolder.newFolder("cache_npmrc")
+    val nativeLib = tempFolder.newFolder("native_npmrc")
+    File(nativeLib, "libproot.so").writeText("elf")
+    File(nativeLib, "libproot-loader.so").writeText("loader")
+
+    val rootfs = File(files, "ubuntu-rootfs").apply { mkdirs() }
+    File(rootfs, "bin/sh").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+    File(rootfs, "usr/bin/apt-get").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+
+    val manager = ProotLinuxManager(createTestContext(files, cache, nativeLib))
+    val pb = manager.buildProcessBuilder("npm --version", "/root/projects")
+    assertEquals("--dns-result-order=ipv4first", pb.environment()["NODE_OPTIONS"])
+
+    val npmrc = File(rootfs, "root/.npmrc").readText()
+    assertTrue(npmrc.contains("fetch-retries=3"))
+    assertTrue(npmrc.contains("fetch-timeout=30000"))
+    assertTrue(npmrc.contains("maxsockets=4"))
+
+    val envFile = File(rootfs, "etc/environment").readText()
+    assertTrue(envFile.contains("NODE_OPTIONS=--dns-result-order=ipv4first"))
   }
 }

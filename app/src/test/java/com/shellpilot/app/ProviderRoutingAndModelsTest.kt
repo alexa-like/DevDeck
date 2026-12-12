@@ -983,6 +983,113 @@ class ProviderRoutingAndModelsTest {
     assertTrue(candidates.all { it.provider.providerId in targetIds })
   }
 
+  @Test
+  fun `CLI_BACKED ProviderAuto routes in BUILD mode with exclusions health cooldown and ALWAYS_FREE while GlobalAuto falls back cleanly`() =
+    runTest {
+      var now = 1_000L
+      val tracker = ProviderHealthTracker { now }
+      val cliConfig =
+        SavedProviderConfig(
+          providerId = "cli-opencode",
+          displayName = "OpenCode CLI",
+          slug = "opencode-cli",
+          protocol = LlmProviderType.CLI_BACKED,
+          baseUrl = "cli://opencode",
+          keystoreAlias = "cli_opencode_store",
+          defaultModel = "opencode/gpt-5-nano",
+          fetchedModels =
+            listOf(
+              ProviderModelInfo(
+                id = "opencode/gpt-5-nano",
+                displayName = "GPT-5 Nano",
+                tier = ModelTier.FREE,
+                supportsToolCalling = false,
+                isAlwaysFree = true,
+              ),
+              ProviderModelInfo(
+                id = "openai/gpt-5",
+                displayName = "GPT-5",
+                tier = ModelTier.PAID,
+                supportsToolCalling = false,
+                isAlwaysFree = false,
+              ),
+            ),
+          enabledModelIds = listOf("opencode/gpt-5-nano", "openai/gpt-5"),
+          requiresApiKey = false,
+          isCliReady = true,
+          isCliProbePending = false,
+        )
+
+      val autoVault =
+        FakeKeyVaultRepository(
+          providers = listOf(cliConfig),
+          selection = ChatModelSelection.ProviderAuto("cli-opencode", "opencode-cli", "OpenCode CLI"),
+          secrets = emptyMap(),
+        )
+
+      val buildAll =
+        ProviderModelRouter.resolveCandidates(
+          keyVault = autoVault,
+          conversation = listOf(AgentMessage("u1", false, "NOW", "Edit MainViewModel.kt")),
+          mode = AgentMode.BUILD,
+          healthTracker = tracker,
+          baseUrlOverride = null,
+        )
+      assertEquals(listOf("opencode/gpt-5-nano", "openai/gpt-5"), buildAll.map { it.modelId })
+
+      val firstCandidate = buildAll.first()
+      val buildExcluded =
+        ProviderModelRouter.resolveCandidates(
+          keyVault = autoVault,
+          conversation = listOf(AgentMessage("u1", false, "NOW", "Edit MainViewModel.kt")),
+          mode = AgentMode.BUILD,
+          healthTracker = tracker,
+          excludedCandidateKeys = setOf(ProviderModelRouter.candidateIdentityKey(firstCandidate)),
+          baseUrlOverride = null,
+        )
+      assertEquals(listOf("openai/gpt-5"), buildExcluded.map { it.modelId })
+
+      tracker.recordFailure(firstCandidate, ProviderHttpException(429, 10_000L, "rate limited"))
+      val buildCooledDown =
+        ProviderModelRouter.resolveCandidates(
+          keyVault = autoVault,
+          conversation = listOf(AgentMessage("u1", false, "NOW", "Edit MainViewModel.kt")),
+          mode = AgentMode.BUILD,
+          healthTracker = tracker,
+          baseUrlOverride = null,
+        )
+      assertEquals(listOf("openai/gpt-5"), buildCooledDown.map { it.modelId })
+
+      now += 10_001L
+      val alwaysFree =
+        ProviderModelRouter.resolveCandidates(
+          keyVault = autoVault,
+          conversation = listOf(AgentMessage("u1", false, "NOW", "Edit MainViewModel.kt")),
+          mode = AgentMode.BUILD,
+          routingPreference = RoutingPreference.ALWAYS_FREE,
+          healthTracker = tracker,
+          baseUrlOverride = null,
+        )
+      assertEquals(listOf("opencode/gpt-5-nano"), alwaysFree.map { it.modelId })
+
+      val globalCliOnlyVault =
+        FakeKeyVaultRepository(
+          providers = listOf(cliConfig),
+          selection = ChatModelSelection.GlobalAuto,
+          secrets = emptyMap(),
+        )
+      val globalBuildFallback =
+        ProviderModelRouter.resolveCandidates(
+          keyVault = globalCliOnlyVault,
+          conversation = listOf(AgentMessage("u1", false, "NOW", "Edit MainViewModel.kt")),
+          mode = AgentMode.BUILD,
+          healthTracker = tracker,
+          baseUrlOverride = null,
+        )
+      assertTrue(globalBuildFallback.isNotEmpty())
+      assertEquals("cli-opencode", globalBuildFallback.first().provider.providerId)
+    }
+
   private class FakeKeyVaultRepository(
     providers: List<SavedProviderConfig>,
     selection: ChatModelSelection,

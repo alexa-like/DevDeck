@@ -14,6 +14,7 @@ import com.shellpilot.app.data.browser.BrowserControllerService
 import com.shellpilot.app.data.browser.BrowserTabUiCallbacks
 import com.shellpilot.app.data.background.AgentBackgroundBridge
 import com.shellpilot.app.data.background.isActiveExecution
+import com.shellpilot.app.data.cli.CliPackageInstaller
 import com.shellpilot.app.data.cli.CliProcessExecutor
 import com.shellpilot.app.data.cli.CliProviderRegistry
 import com.shellpilot.app.data.cli.ProotCliProcessExecutor
@@ -205,15 +206,24 @@ class MainViewModel(
         connectorRepository = connectorRepository,
       )
     val userPreferencesRepository = UserPreferencesRepository.create(application)
+    val prootRunner = (sandboxTransport as? SandboxTerminalClient)?.prootProcessRunnerOrNull()
     val cliExecutor: CliProcessExecutor =
-      (sandboxTransport as? SandboxTerminalClient)?.prootProcessRunnerOrNull()?.let { runner ->
+      prootRunner?.let { runner ->
         ProotCliProcessExecutor(runner)
       } ?: UnavailableCliProcessExecutor("Ubuntu PRoot runtime is unavailable.")
+    val cliPackageInstaller: CliPackageInstaller? =
+      prootRunner?.let { runner ->
+        CliPackageInstaller(
+          rootfsDirProvider = { runner.rootfsDir() },
+          cacheDirProvider = { application.cacheDir },
+        )
+      }
     val cliProviderRegistry =
       CliProviderRegistry(
         executor = cliExecutor,
         keyVault = keyVault,
         onPersistConfigs = { json -> userPreferencesRepository.setCliProviderConfigsJson(json) },
+        packageInstaller = cliPackageInstaller,
       )
     val llmClient: AgentLlmClient =
       LiveAgentLlmClient(

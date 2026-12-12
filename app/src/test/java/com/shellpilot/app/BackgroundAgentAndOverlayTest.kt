@@ -217,4 +217,20 @@ class BackgroundAgentAndOverlayTest {
     val assistantIntent = DefaultAssistantHelper.createRequestDefaultAssistantIntent(app)
     assertTrue(assistantIntent.action != null || assistantIntent.component != null || assistantIntent.`package` != null)
   }
+
+  @Test
+  fun `bridge keeps background service armed during active CLI installation`() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    AgentBackgroundBridge.setAppInForeground(false)
+    AgentBackgroundBridge.updateJarvisConfig(JarvisConfig(systemOverlayEnabled = false), app)
+    assertFalse(AgentBackgroundBridge.shouldRunBackgroundService(app))
+
+    AgentBackgroundBridge.setCliInstallActive("OpenCode CLI", app)
+    assertEquals("OpenCode CLI", AgentBackgroundBridge.activeCliInstallTitle.value)
+    assertTrue(AgentBackgroundBridge.shouldRunBackgroundService(app))
+
+    AgentBackgroundBridge.setCliInstallActive(null, app)
+    assertNull(AgentBackgroundBridge.activeCliInstallTitle.value)
+    assertFalse(AgentBackgroundBridge.shouldRunBackgroundService(app))
+  }
 }

@@ -364,7 +364,6 @@ class OpenCodeKiloCliAdapter(
       val reasoningBuilder = StringBuilder()
       var inputTokens: Int? = null
       var outputTokens: Int? = null
-      var streamFinished = false
       var streamError: CliInvocationException? = null
       val stderrBuffer = StringBuilder()
 
@@ -410,15 +409,11 @@ class OpenCodeKiloCliAdapter(
               if (tokensObj != null) {
                 val inTok = tokensObj.optInt("input", -1).takeIf { it >= 0 }
                 val outTok = tokensObj.optInt("output", -1).takeIf { it >= 0 }
+                if (inTok != null) inputTokens = (inputTokens ?: 0) + inTok
+                if (outTok != null) outputTokens = (outputTokens ?: 0) + outTok
                 if (inTok != null || outTok != null) {
-                  inputTokens = inTok
-                  outputTokens = outTok
                   onEvent(LlmStreamEvent.Usage(inputTokens = inTok, outputTokens = outTok))
                 }
-              }
-              val reason = eventJson.optJSONObject("part")?.optString("reason").orEmpty()
-              if (reason != "tool-calls") {
-                streamFinished = true
               }
             }
             "error" -> {
@@ -446,11 +441,7 @@ class OpenCodeKiloCliAdapter(
         )
       }
 
-      if (!streamFinished) {
-        onEvent(LlmStreamEvent.Finished)
-      } else {
-        onEvent(LlmStreamEvent.Finished)
-      }
+      onEvent(LlmStreamEvent.Finished)
 
       Result.success(
         CliPromptTurnResult(
@@ -496,7 +487,7 @@ class OpenCodeKiloCliAdapter(
     const val TOOLS_DISABLED_CONFIG_JSON =
       """{"agent":{"shellpilot_chat":{"mode":"primary","permission":{"*":"deny"},"tools":{"*":false}}}}"""
 
-    private const val SHORT_PROBE_TIMEOUT_MS = 20_000L
+    private const val SHORT_PROBE_TIMEOUT_MS = 35_000L
     private val VERSION_REGEX = Regex("""\b(\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9._-]+)?)\b""")
     private val CREDENTIALS_COUNT_REGEX = Regex("""\b(\d+)\s+credentials?\b""", RegexOption.IGNORE_CASE)
     private val MODEL_ID_LINE_REGEX = Regex("""^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:/-]+$""")

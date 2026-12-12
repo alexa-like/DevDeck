@@ -872,6 +872,7 @@ class LiveAgentLlmClient(
                     .trim()
                     .takeIf { it.startsWith("/root") || it.startsWith("/mnt/") }
                     ?: "/root/projects/${project.id}"
+                val cliFilter = CliStreamingTagFilter(mode = mode, onEvent = emit)
                 val cliTurn =
                   registry.runStreamingTurnForProvider(
                     providerId = candidate.provider.providerId,
@@ -881,8 +882,9 @@ class LiveAgentLlmClient(
                     projectId = project.id,
                     effort = effort,
                     thinkingEnabled = thinkingEnabled,
-                    onEvent = emit,
+                    onEvent = { event -> cliFilter.accept(event) },
                   )
+                cliFilter.flush()
                 val (cleanedText, parsedToolCalls) =
                   parseCliToolCalls(cliTurn.text, mode)
                 RawLlmResult(
@@ -1049,6 +1051,102 @@ class LiveAgentLlmClient(
         }
       }.trim()
     return stripped to invocations
+  }
+
+  internal class CliStreamingTagFilter(
+    private val mode: AgentMode,
+    private val onEvent: (LlmStreamEvent) -> Unit,
+  ) {
+    private val buffer = StringBuilder()
+    private var inTag = false
+
+    fun accept(event: LlmStreamEvent) {
+      if (mode != AgentMode.BUILD) {
+        onEvent(event)
+        return
+      }
+      when (event) {
+        is LlmStreamEvent.TextDelta -> {
+          if (event.text.isEmpty()) return
+          buffer.append(event.text)
+          drainBuffer()
+        }
+        is LlmStreamEvent.Finished -> {
+          flush()
+          onEvent(event)
+        }
+        else -> onEvent(event)
+      }
+    }
+
+    fun flush() {
+      if (buffer.isEmpty()) return
+      val remaining =
+        if (inTag) {
+          inTag = false
+          CLI_TOOL_OPEN_TAG + buffer.toString()
+        } else {
+          buffer.toString()
+        }
+      buffer.setLength(0)
+      if (remaining.isNotEmpty()) {
+        onEvent(LlmStreamEvent.TextDelta(remaining))
+      }
+    }
+
+    private fun drainBuffer() {
+      while (buffer.isNotEmpty()) {
+        if (!inTag) {
+          val openIdx = buffer.indexOf(CLI_TOOL_OPEN_TAG)
+          if (openIdx >= 0) {
+            if (openIdx > 0) {
+              onEvent(LlmStreamEvent.TextDelta(buffer.substring(0, openIdx)))
+            }
+            buffer.delete(0, openIdx + CLI_TOOL_OPEN_TAG.length)
+            inTag = true
+            onEvent(LlmStreamEvent.ToolCallStarted())
+          } else {
+            val holdLen = longestOpenPrefixSuffixLength(buffer)
+            val emitLen = buffer.length - holdLen
+            if (emitLen > 0) {
+              onEvent(LlmStreamEvent.TextDelta(buffer.substring(0, emitLen)))
+              buffer.delete(0, emitLen)
+            }
+            break
+          }
+        } else {
+          val closeIdx = buffer.indexOf(CLI_TOOL_CLOSE_TAG)
+          if (closeIdx >= 0) {
+            val inner = buffer.substring(0, closeIdx)
+            buffer.delete(0, closeIdx + CLI_TOOL_CLOSE_TAG.length)
+            inTag = false
+            val trimmedInner = inner.trim()
+            val obj =
+              if (trimmedInner.startsWith("{") && trimmedInner.endsWith("}")) {
+                runCatching { JSONObject(trimmedInner) }.getOrNull()
+              } else {
+                null
+              }
+            val toolName = obj?.optString("name")?.trim().orEmpty()
+            if (toolName.isEmpty()) {
+              onEvent(LlmStreamEvent.TextDelta(CLI_TOOL_OPEN_TAG + inner + CLI_TOOL_CLOSE_TAG))
+            }
+          } else {
+            break
+          }
+        }
+      }
+    }
+
+    private fun longestOpenPrefixSuffixLength(text: CharSequence): Int {
+      val maxCandidate = minOf(text.length, CLI_TOOL_OPEN_TAG.length - 1)
+      for (len in maxCandidate downTo 1) {
+        if (text.regionMatches(text.length - len, CLI_TOOL_OPEN_TAG, 0, len)) {
+          return len
+        }
+      }
+      return 0
+    }
   }
 
   private fun buildModelsListRequest(
@@ -2645,6 +2743,8 @@ class LiveAgentLlmClient(
     private const val MAX_IMAGES_PER_TURN = 2
     private const val DEFAULT_PROJECT_RULES_MAX_CHARS = 3_000
     private val SCREENSHOT_BASE64_FIELD_REGEX = Regex("\"screenshot_base64\"\\s*:\\s*\"[^\"]*\"")
+    private const val CLI_TOOL_OPEN_TAG = "<shellpilot_tool_call>"
+    private const val CLI_TOOL_CLOSE_TAG = "</shellpilot_tool_call>"
     private val CLI_TOOL_CALL_REGEX = Regex("""<shellpilot_tool_call>\s*(\{[\s\S]*?\})\s*</shellpilot_tool_call>""")
     private const val MAX_REDIRECTS = 4
     private const val MAX_ERROR_BODY_BYTES = 4_096L

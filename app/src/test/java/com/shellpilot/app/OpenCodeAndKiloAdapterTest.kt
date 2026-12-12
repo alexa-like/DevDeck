@@ -10,7 +10,9 @@ import com.shellpilot.app.data.cli.CliProcessExecutor
 import com.shellpilot.app.data.cli.CliTimeoutException
 import com.shellpilot.app.data.cli.HostCliProcessExecutor
 import com.shellpilot.app.data.cli.OpenCodeKiloCliAdapter
+import com.shellpilot.app.data.llm.LiveAgentLlmClient
 import com.shellpilot.app.domain.model.AgentEffort
+import com.shellpilot.app.domain.model.AgentMode
 import com.shellpilot.app.domain.model.CliAuthStatus
 import com.shellpilot.app.domain.model.CliErrorKind
 import com.shellpilot.app.domain.model.CliInstallStatus
@@ -310,6 +312,57 @@ class OpenCodeAndKiloAdapterTest {
     job.cancel()
     job.join()
     assertTrue(job.isCancelled)
+  }
+
+  @Test
+  fun `runStreamingTurn sums tokens across multiple step_finish events`() = runTest {
+    val fakeExecutor =
+      RecordingCliExecutor(
+        streamLines =
+          listOf(
+            false to """{"type":"text","part":{"type":"text","text":"Part 1. "}}""",
+            false to """{"type":"step_finish","part":{"reason":"tool-calls","tokens":{"input":10,"output":4}}}""",
+            false to """{"type":"text","part":{"type":"text","text":"Part 2."}}""",
+            false to """{"type":"step_finish","part":{"reason":"stop","tokens":{"input":15,"output":6}}}""",
+          ),
+        streamExitCode = 0,
+      )
+    val adapter = OpenCodeKiloCliAdapter(CliProviderCatalog.KILO)
+    val events = mutableListOf<LlmStreamEvent>()
+
+    val result =
+      adapter.runStreamingTurn(
+        executor = fakeExecutor,
+        binaryPath = "/usr/local/bin/kilo",
+        config = CliProviderConfig(cliId = "kilo"),
+        modelId = "kilo/kilo-auto/free",
+        prompt = "Run",
+        workingDir = "/root",
+      ) { events.add(it) }
+
+    assertTrue(result.isSuccess)
+    val turn = result.getOrThrow()
+    assertEquals("Part 1. Part 2.", turn.text)
+    assertEquals(25, turn.inputTokens)
+    assertEquals(10, turn.outputTokens)
+    assertEquals(1, events.count { it == LlmStreamEvent.Finished })
+  }
+
+  @Test
+  fun `CliStreamingTagFilter suppresses split shellpilot_tool_call blocks and preserves text`() {
+    val events = mutableListOf<LlmStreamEvent>()
+    val filter = LiveAgentLlmClient.CliStreamingTagFilter(mode = AgentMode.BUILD) { events.add(it) }
+
+    filter.accept(LlmStreamEvent.TextDelta("Let me inspect "))
+    filter.accept(LlmStreamEvent.TextDelta("<shell"))
+    filter.accept(LlmStreamEvent.TextDelta("pilot_tool_call>\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.kt\"}}\n</shellpi"))
+    filter.accept(LlmStreamEvent.TextDelta("lot_tool_call>Check 2 < 5"))
+    filter.accept(LlmStreamEvent.Finished)
+
+    val streamedText = events.filterIsInstance<LlmStreamEvent.TextDelta>().joinToString("") { it.text }
+    assertEquals("Let me inspect Check 2 < 5", streamedText)
+    assertTrue(events.any { it is LlmStreamEvent.ToolCallStarted })
+    assertEquals(LlmStreamEvent.Finished, events.last())
   }
 
   private class RecordingCliExecutor(

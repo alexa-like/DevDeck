@@ -1588,8 +1588,11 @@ class UbuntuProvisioner(
           "NEEDRESTART_MODE=a\n" +
           "NEEDRESTART_SUSPEND=1\n" +
           "APT_LISTCHANGES_FRONTEND=none\n" +
-          "UCF_FORCE_CONFFOLD=1\n"
+          "UCF_FORCE_CONFFOLD=1\n" +
+          "NODE_OPTIONS=--dns-result-order=ipv4first\n"
       )
+    } else if (!envFile.readText().contains("NODE_OPTIONS")) {
+      envFile.appendText("\nNODE_OPTIONS=--dns-result-order=ipv4first\n")
     }
     File(rootfsDir, "root/projects").mkdirs()
 
@@ -1697,11 +1700,11 @@ class UbuntuProvisioner(
       audit=false
       update-notifier=false
       progress=false
-      fetch-retries=5
-      fetch-retry-mintimeout=2000
-      fetch-retry-maxtimeout=30000
-      fetch-timeout=120000
-      maxsockets=3
+      fetch-retries=3
+      fetch-retry-mintimeout=1500
+      fetch-retry-maxtimeout=10000
+      fetch-timeout=30000
+      maxsockets=4
       """.trimIndent() + "\n"
     File(rootDir, ".npmrc").apply {
       writeText(npmrcContent)
@@ -1747,15 +1750,23 @@ class UbuntuProvisioner(
       export NPM_CONFIG_PREFIX="/root/.npm-global"
       export NPM_CONFIG_CACHE="/root/.npm"
       export NPM_CONFIG_USERCONFIG="/root/.npmrc"
+      export NODE_OPTIONS="${'$'}{NODE_OPTIONS:---dns-result-order=ipv4first}"
       """.trimIndent() + "\n"
 
+    val nodeOptionsExport = "export NODE_OPTIONS=\"\${NODE_OPTIONS:---dns-result-order=ipv4first}\"\n"
     val bashrcFile = File(rootDir, ".bashrc")
-    if (!bashrcFile.exists() || !bashrcFile.readText().contains("npm_config_prefix")) {
+    val bashrcText = if (bashrcFile.exists()) bashrcFile.readText() else ""
+    if (!bashrcText.contains("npm_config_prefix")) {
       bashrcFile.appendText("\n$bashrcSnippet")
+    } else if (!bashrcText.contains("NODE_OPTIONS")) {
+      bashrcFile.appendText("\n$nodeOptionsExport")
     }
     val etcBashrc = File(etcDir, "bash.bashrc")
-    if (!etcBashrc.exists() || !etcBashrc.readText().contains("npm_config_prefix")) {
+    val etcBashrcText = if (etcBashrc.exists()) etcBashrc.readText() else ""
+    if (!etcBashrcText.contains("npm_config_prefix")) {
       etcBashrc.appendText("\n$bashrcSnippet")
+    } else if (!etcBashrcText.contains("NODE_OPTIONS")) {
+      etcBashrc.appendText("\n$nodeOptionsExport")
     }
   }
 

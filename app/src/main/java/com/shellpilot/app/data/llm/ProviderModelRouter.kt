@@ -290,61 +290,65 @@ internal object ProviderModelRouter {
         is ChatModelSelection.ProviderAuto -> {
           val provider = providers.firstOrNull { it.providerId == effectiveSelection.providerId } ?: return emptyList()
           if (provider.protocol == LlmProviderType.CLI_BACKED) {
-            if (!provider.isCliReady) return emptyList()
-            val cliTask = task.copy(requiresTools = false, requiresVision = false)
-            val rankedModels =
-              rankModelsForProvider(provider, cliTask, routingPreference, healthTracker)
-                .ifEmpty {
-                  val fallbackPool =
-                    (provider.enabledModelIds + listOf(provider.defaultModel))
-                      .filter { it.isNotBlank() }
-                      .distinct()
-                  if (routingPreference == RoutingPreference.ALWAYS_FREE) {
-                    fallbackPool.filter { provider.isAlwaysFreeModel(it) }
-                  } else {
-                    fallbackPool
+            if (!provider.isCliReady) {
+              emptyList()
+            } else {
+              val cliTask = task.copy(requiresTools = false, requiresVision = false)
+              val rankedModels =
+                rankModelsForProvider(provider, cliTask, routingPreference, healthTracker)
+                  .ifEmpty {
+                    val fallbackPool =
+                      (provider.enabledModelIds + listOf(provider.defaultModel))
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                    if (routingPreference == RoutingPreference.ALWAYS_FREE) {
+                      fallbackPool.filter { provider.isAlwaysFreeModel(it) }
+                    } else {
+                      fallbackPool
+                    }
                   }
-                }
-            return rankedModels.map { modelId ->
-              RoutedCandidate(
-                provider = provider,
-                modelId = modelId,
-                apiKey = "",
-                baseUrl = provider.baseUrl,
-                keyAlias = provider.keystoreAlias,
-              )
-            }
-          }
-          if (disallowNonToolModels && provider.providerId == "ai-horde") return emptyList()
-          val keys = resolveCandidateKeys(provider, keyVault)
-          if (keys.isEmpty()) return emptyList()
-          val baseUrl = resolveCandidateBaseUrl(provider.baseUrl, baseUrlOverride)
-          val rankedModels =
-            rankModelsForProvider(provider, task, routingPreference, healthTracker)
-              .ifEmpty {
-                if (!provider.requiresApiKey) {
-                  val fallbackPool = provider.enabledModelIds.ifEmpty { listOf(provider.defaultModel) }
-                  if (disallowNonToolModels) {
-                    fallbackPool.filter { supportsToolCalling(provider, it) }
-                  } else {
-                    fallbackPool
-                  }
-                } else {
-                  emptyList()
-                }
-              }
-          buildList {
-            for ((alias, secret) in keys) {
-              for (modelId in rankedModels) {
-                add(
-                  RoutedCandidate(
-                    provider = provider,
-                    modelId = modelId,
-                    apiKey = secret,
-                    baseUrl = baseUrl,
-                    keyAlias = alias,
-                  )
+              rankedModels.map { modelId ->
+                RoutedCandidate(
+                  provider = provider,
+                  modelId = modelId,
+                  apiKey = "",
+                  baseUrl = provider.baseUrl,
+                  keyAlias = provider.keystoreAlias,
                 )
+              }
+            }
+          } else {
+            if (disallowNonToolModels && provider.providerId == "ai-horde") return emptyList()
+            val keys = resolveCandidateKeys(provider, keyVault)
+            if (keys.isEmpty()) return emptyList()
+            val baseUrl = resolveCandidateBaseUrl(provider.baseUrl, baseUrlOverride)
+            val rankedModels =
+              rankModelsForProvider(provider, task, routingPreference, healthTracker)
+                .ifEmpty {
+                  if (!provider.requiresApiKey) {
+                    val fallbackPool = provider.enabledModelIds.ifEmpty { listOf(provider.defaultModel) }
+                    if (disallowNonToolModels) {
+                      fallbackPool.filter { supportsToolCalling(provider, it) }
+                    } else {
+                      fallbackPool
+                    }
+                  } else {
+                    emptyList()
+                  }
+                }
+            buildList {
+              for ((alias, secret) in keys) {
+                for (modelId in rankedModels) {
+                  add(
+                    RoutedCandidate(
+                      provider = provider,
+                      modelId = modelId,
+                      apiKey = secret,
+                      baseUrl = baseUrl,
+                      keyAlias = alias,
+                    )
+                  )
+                }
               }
             }
           }
@@ -447,15 +451,19 @@ internal object ProviderModelRouter {
                 .takeIf { it.isNotEmpty() }
             }
 
-          // Explicit readiness gate: only authenticated, installed PRoot CLI providers can join GlobalAuto,
-          // and never when tools/vision are required (CLI bridge operates in text-only mode).
+          // Explicit readiness gate: only authenticated, installed PRoot CLI providers can join GlobalAuto.
+          // Prefer HTTP tool-capable providers during BUILD/tool turns, but allow CLI XML tool-bridge fallback
+          // when no eligible BYOK/keyless HTTP candidates exist (and never when vision is required).
+          val hasHttpCandidates = byokQueues.isNotEmpty() || keylessQueues.isNotEmpty()
+          val allowCliXmlToolBridgeInGlobalAuto = !task.requiresVision && (!disallowNonToolModels || !hasHttpCandidates)
           val readyCliQueues =
-            if (!disallowNonToolModels && !task.requiresVision) {
+            if (allowCliXmlToolBridgeInGlobalAuto) {
+              val cliTask = if (disallowNonToolModels) task.copy(requiresTools = false, requiresVision = false) else task
               providers
                 .filter { it.protocol == LlmProviderType.CLI_BACKED && it.isCliReady }
                 .mapNotNull { provider ->
                   val rankedModels =
-                    rankModelsForProvider(provider, task, routingPreference, healthTracker)
+                    rankModelsForProvider(provider, cliTask, routingPreference, healthTracker)
                   val fallbackModels =
                     if (rankedModels.isNotEmpty()) {
                       emptyList()
@@ -504,21 +512,37 @@ internal object ProviderModelRouter {
         .take(MAX_SPECIFIC_MODEL_CANDIDATES)
     }
 
+    val allowCliXmlToolBridge =
+      effectiveSelection is ChatModelSelection.ProviderAuto ||
+        (effectiveSelection is ChatModelSelection.GlobalAuto &&
+          !task.requiresVision &&
+          nonExcluded.none { it.provider.protocol != LlmProviderType.CLI_BACKED && supportsToolCalling(it.provider, it.modelId) })
+
     val healthy =
       nonExcluded.filter { candidate ->
-        if (candidate.provider.protocol == LlmProviderType.CLI_BACKED && !candidate.provider.isCliReady) {
+        val isCli = candidate.provider.protocol == LlmProviderType.CLI_BACKED
+        if (isCli && !candidate.provider.isCliReady) {
           return@filter false
         }
-        healthTracker?.isAvailable(candidate) != false &&
-          (!disallowNonToolModels ||
+        val toolRequirementMet =
+          !disallowNonToolModels ||
             (candidate.provider.providerId != "ai-horde" &&
-              supportsToolCalling(candidate.provider, candidate.modelId))) &&
+              (supportsToolCalling(candidate.provider, candidate.modelId) ||
+                (isCli && allowCliXmlToolBridge)))
+        healthTracker?.isAvailable(candidate) != false &&
+          toolRequirementMet &&
           (routingPreference != RoutingPreference.ALWAYS_FREE ||
             candidate.provider.isAlwaysFreeModel(candidate.modelId))
       }
     val healthyEligible =
       healthy.filter { candidate ->
-        isEligible(candidate.provider, candidate.modelId, task, routingPreference)
+        val effectiveTask =
+          if (candidate.provider.protocol == LlmProviderType.CLI_BACKED && allowCliXmlToolBridge) {
+            task.copy(requiresTools = false, requiresVision = false)
+          } else {
+            task
+          }
+        isEligible(candidate.provider, candidate.modelId, effectiveTask, routingPreference)
       }
     val eligibleIds = healthyEligible.mapTo(HashSet()) { candidateIdentityKey(it) }
     val healthyByokEligible =

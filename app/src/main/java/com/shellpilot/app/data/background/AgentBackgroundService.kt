@@ -62,6 +62,7 @@ class AgentBackgroundService : Service() {
         loopState = AgentBackgroundBridge.loopState.value,
         projectName = AgentBackgroundBridge.activeProjectName.value,
         jarvisConfig = AgentBackgroundBridge.jarvisConfig.value,
+        cliInstallTitle = AgentBackgroundBridge.activeCliInstallTitle.value,
       )
 
     val startedForeground =
@@ -112,16 +113,21 @@ class AgentBackgroundService : Service() {
           jarvisState = jarvisState,
           config = config,
           alert = alert,
+          cliInstallTitle = AgentBackgroundBridge.activeCliInstallTitle.value,
         )
+      }.combine(AgentBackgroundBridge.activeCliInstallTitle) { snapshot, cliInstallTitle ->
+        snapshot.copy(cliInstallTitle = cliInstallTitle)
       }.collect { snapshot ->
         val keepWakeLock =
-          snapshot.config.backgroundAgentExecutionEnabled && snapshot.loopState.isActiveExecution()
+          (snapshot.config.backgroundAgentExecutionEnabled && snapshot.loopState.isActiveExecution()) ||
+            !snapshot.cliInstallTitle.isNullOrBlank()
         syncWakeLock(keepWakeLock)
 
         updateStatusNotification(
           loopState = snapshot.loopState,
           projectName = AgentBackgroundBridge.activeProjectName.value,
           jarvisConfig = snapshot.config,
+          cliInstallTitle = snapshot.cliInstallTitle,
         )
 
         val shouldShowOverlay =
@@ -218,12 +224,13 @@ class AgentBackgroundService : Service() {
     loopState: AgentLoopState,
     projectName: String,
     jarvisConfig: JarvisConfig,
+    cliInstallTitle: String? = null,
   ) {
     if (!canPostNotifications()) return
     val manager = getSystemService(NotificationManager::class.java) ?: return
     manager.notify(
       STATUS_NOTIFICATION_ID,
-      buildStatusNotification(loopState, projectName, jarvisConfig),
+      buildStatusNotification(loopState, projectName, jarvisConfig, cliInstallTitle),
     )
   }
 
@@ -231,6 +238,7 @@ class AgentBackgroundService : Service() {
     loopState: AgentLoopState,
     projectName: String,
     jarvisConfig: JarvisConfig,
+    cliInstallTitle: String? = null,
   ): Notification {
     val openIntent =
       Intent(this, MainActivity::class.java).apply {
@@ -257,17 +265,19 @@ class AgentBackgroundService : Service() {
 
     val title =
       when {
+        !cliInstallTitle.isNullOrBlank() -> "Installing $cliInstallTitle"
         loopState.isActiveExecution() -> "ShellPilot Agent Active · $projectName"
         jarvisConfig.systemOverlayEnabled -> "JARVIS Floating Overlay Ready"
         else -> getString(R.string.agent_bg_notif_title)
       }
     val body =
-      when (loopState) {
-        is AgentLoopState.Thinking -> "Thinking (step ${loopState.step}): ${loopState.detail}"
-        is AgentLoopState.ExecutingTool -> "Running ${loopState.toolName} on ${loopState.target}"
-        is AgentLoopState.Observing -> "Observing ${loopState.toolName}: ${loopState.summary}"
-        is AgentLoopState.AwaitingApproval -> "Waiting for permission: ${loopState.toolCall.toolName}"
-        is AgentLoopState.AwaitingConnectorApproval ->
+      when {
+        !cliInstallTitle.isNullOrBlank() -> "Downloading and verifying $cliInstallTitle packages..."
+        loopState is AgentLoopState.Thinking -> "Thinking (step ${loopState.step}): ${loopState.detail}"
+        loopState is AgentLoopState.ExecutingTool -> "Running ${loopState.toolName} on ${loopState.target}"
+        loopState is AgentLoopState.Observing -> "Observing ${loopState.toolName}: ${loopState.summary}"
+        loopState is AgentLoopState.AwaitingApproval -> "Waiting for permission: ${loopState.toolCall.toolName}"
+        loopState is AgentLoopState.AwaitingConnectorApproval ->
           "Waiting for connector permission: ${loopState.request.connectorName}"
         else -> "JARVIS stays active over apps for instant approvals, updates & status."
       }
@@ -428,6 +438,7 @@ class AgentBackgroundService : Service() {
     val jarvisState: com.shellpilot.app.domain.model.JarvisState,
     val config: JarvisConfig,
     val alert: BackgroundAlertState?,
+    val cliInstallTitle: String? = null,
   )
 
   companion object {

@@ -113,6 +113,7 @@
     <string name="cli_providers_subtitle">Expose local OpenCode &amp; Kilo Code CLIs as text-only model providers with built-in CLI tools disabled for HITL safety.</string>
     <string name="cli_action_recheck">Re-check</string>
     <string name="cli_action_install">Install CLI</string>
+    <string name="cli_action_cancel_install">Cancel</string>
     <string name="cli_action_sign_in">Sign In</string>
     <string name="cli_action_sign_out">Sign Out</string>
     <string name="cli_action_refresh_models">Models</string>

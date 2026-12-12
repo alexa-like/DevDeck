@@ -237,4 +237,57 @@ class FreeLlmAndAutoProbeTest {
     composeRule.onNodeWithTag("chat_ping_ready_models_button").performClick()
     assertTrue(pingTriggered)
   }
+
+  @Test
+  fun `modelAutoProbeCoordinator skips CLI_BACKED in global sweeps unless targeted`() = runTest {
+    val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val vault = createIsolatedVault(app, "cli_skip", dispatcher)
+    val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_cli_skip"), dispatcher)
+    val client =
+      LiveAgentLlmClient(
+        keyVault = vault,
+        fileRepository = repo,
+        okHttpClient = OkHttpClient(),
+        ioDispatcher = dispatcher,
+      )
+    val coordinator = ModelAutoProbeCoordinator(keyVault = vault, llmClient = client)
+    val cliProvider =
+      SavedProviderConfig(
+        providerId = "cli-opencode",
+        displayName = "OpenCode CLI",
+        slug = "opencode-cli",
+        protocol = LlmProviderType.CLI_BACKED,
+        baseUrl = "cli://opencode",
+        keystoreAlias = "cli_opencode_store",
+        defaultModel = "opencode/gpt-5-nano",
+        fetchedModels =
+          listOf(
+            ProviderModelInfo(
+              id = "opencode/gpt-5-nano",
+              displayName = "GPT-5 Nano",
+              tier = ModelTier.FREE,
+              isAlwaysFree = true,
+            )
+          ),
+        enabledModelIds = listOf("opencode/gpt-5-nano"),
+        requiresApiKey = false,
+        isCliReady = true,
+      )
+    val globalTargets =
+      coordinator.selectProbeTargets(
+        providers = listOf(cliProvider),
+        forceAll = true,
+        providerFilterId = null,
+      )
+    assertTrue(globalTargets.isEmpty())
+
+    val filteredTargets =
+      coordinator.selectProbeTargets(
+        providers = listOf(cliProvider),
+        forceAll = true,
+        providerFilterId = "cli-opencode",
+      )
+    assertEquals(listOf("cli-opencode" to "opencode/gpt-5-nano"), filteredTargets.map { it.provider.providerId to it.modelId })
+  }
 }

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import com.shellpilot.app.domain.model.ChatModelSelection
 import com.shellpilot.app.domain.model.CliAuthSessionState
 import com.shellpilot.app.domain.model.CliAuthStatus
 import com.shellpilot.app.domain.model.CliInstallStatus
@@ -287,5 +288,101 @@ class CliProvidersUiTest {
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("cli_error_opencode").assertIsDisplayed()
     composeRule.onNodeWithTag("cli_install_log_opencode").assertIsDisplayed()
+  }
+
+  @Test
+  fun `tapping Use on discovered CLI model persists defaultModel and selects model in chat`() {
+    val captured = mutableListOf<MainUiEvent>()
+    val state =
+      MainUiState(
+        activeProject = sampleProject,
+        projects = listOf(sampleProject),
+        activeSettingsSection = SettingsSection.CLI_PROVIDERS,
+        prootEnvironment = ProotEnvironmentSnapshot(hasProotBinary = true, hasProotLoaderBinary = true, isRootfsReady = true),
+        cliProviderStates =
+          mapOf(
+            "opencode" to
+              CliProviderRuntimeState(
+                definition = CliProviderCatalog.OPENCODE,
+                config = CliProviderConfig(cliId = "opencode", defaultModel = "openai/gpt-5"),
+                installStatus = CliInstallStatus.INSTALLED,
+                authStatus = CliAuthStatus.SIGNED_IN,
+                resolvedBinaryPath = "/usr/local/bin/opencode",
+                discoveredModels =
+                  listOf(
+                    ProviderModelInfo(
+                      id = "opencode/gpt-5-nano",
+                      displayName = "GPT-5 Nano",
+                      tier = ModelTier.FREE,
+                      supportsToolCalling = false,
+                      isAlwaysFree = true,
+                    )
+                  ),
+              )
+          ),
+      )
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = false) {
+        CliProvidersPane(uiState = state, onEvent = { captured.add(it) })
+      }
+    }
+
+    composeRule.onNodeWithTag("cli_providers_pane")
+      .performScrollToNode(hasTestTag("cli_models_toggle_opencode"))
+    composeRule.onNodeWithTag("cli_models_toggle_opencode").performClick()
+    composeRule.onNodeWithText("Use").performScrollTo().performClick()
+
+    assertTrue(
+      captured.any {
+        it is MainUiEvent.SaveCliProviderConfig &&
+          it.config.cliId == "opencode" &&
+          it.config.defaultModel == "opencode/gpt-5-nano"
+      }
+    )
+    assertTrue(
+      captured.contains(
+        MainUiEvent.SelectChatModel(
+          ChatModelSelection.SpecificModel(
+            providerId = "cli-opencode",
+            providerName = "OpenCode CLI",
+            modelId = "opencode/gpt-5-nano",
+          )
+        )
+      )
+    )
+  }
+
+  @Test
+  fun `CliProvidersPane shows progress bar and Cancel button during active install`() {
+    val captured = mutableListOf<MainUiEvent>()
+    val state =
+      MainUiState(
+        activeProject = sampleProject,
+        projects = listOf(sampleProject),
+        activeSettingsSection = SettingsSection.CLI_PROVIDERS,
+        prootEnvironment = ProotEnvironmentSnapshot(hasProotBinary = true, hasProotLoaderBinary = true, isRootfsReady = true),
+        cliProviderStates =
+          mapOf(
+            "opencode" to
+              CliProviderRuntimeState(
+                definition = CliProviderCatalog.OPENCODE,
+                installStatus = CliInstallStatus.MISSING,
+                isInstalling = true,
+                installLogLines = listOf("Downloading opencode-linux-arm64@1.19.6: 84.0 / 210.0 MB (40%)"),
+              )
+          ),
+      )
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = false) {
+        CliProvidersPane(uiState = state, onEvent = { captured.add(it) })
+      }
+    }
+
+    composeRule.onNodeWithTag("cli_install_progress_opencode").assertIsDisplayed()
+    composeRule.onNodeWithTag("cli_install_log_opencode").assertIsDisplayed()
+    composeRule.onNodeWithTag("cli_cancel_install_opencode").performScrollTo().assertIsDisplayed().performClick()
+    assertTrue(captured.contains(MainUiEvent.CancelCliInstall("opencode")))
   }
 }

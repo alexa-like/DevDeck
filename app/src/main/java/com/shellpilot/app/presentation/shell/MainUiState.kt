@@ -621,6 +621,7 @@ sealed interface MainUiEvent {
   data object RefreshCliProviders : MainUiEvent
   data class RefreshCliProvider(val cliId: String) : MainUiEvent
   data class InstallCliProvider(val cliId: String) : MainUiEvent
+  data class CancelCliInstall(val cliId: String) : MainUiEvent
   data class RefreshCliProviderModels(val cliId: String) : MainUiEvent
   data class StartCliSignIn(val cliId: String) : MainUiEvent
   data class SendCliSignInInput(val text: String) : MainUiEvent
