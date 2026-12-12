@@ -1210,7 +1210,7 @@ class ClaudeAgentEngine(
 
   private fun isHostToolAllowedInPlanMode(call: AgentToolCall): Boolean =
     when (call) {
-      is AgentToolCall.WebSearch,
+      is AgentToolCall.WebSearch -> true
       is AgentToolCall.GitSync -> call.action == com.shellpilot.app.domain.model.GitSyncAction.STATUS
       is AgentToolCall.Extension -> call.riskLevel == ToolRiskLevel.READ_ONLY
       else -> false

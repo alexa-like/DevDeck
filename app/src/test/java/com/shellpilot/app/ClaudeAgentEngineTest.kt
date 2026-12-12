@@ -574,6 +574,94 @@ class ClaudeAgentEngineTest {
       assertEquals(0, tmpDir.listFiles()?.size ?: 0)
     }
 
+  @Test
+  fun `plan mode allows read-only web search and git status but blocks mutating git actions`() =
+    runBlocking {
+      val dispatcher = Dispatchers.Default
+      val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_plan_mode"), dispatcher)
+      repo.ensureProjectInitialized(sampleProject.id)
+
+      val fakeBridge =
+        FakeClaudeBridgeTransport(tempFolder.newFolder("tmp_plan_mode")) { _, emit, awaitStdin ->
+          emit(JSONObject().put("type", "init").put("session_id", "sess-plan-1"))
+          // 1. Emit mutating git commit tool call -> should be blocked in plan mode
+          emit(
+            JSONObject()
+              .put("type", "mcp_tool_call")
+              .put("call_id", "mcp-git-commit")
+              .put("tool_name", "git_sync")
+              .put("arguments", JSONObject().put("action", "commit").put("commit_message", "test commit"))
+          )
+          val commitResp = awaitStdin { it.optString("call_id") == "mcp-git-commit" }
+          assertFalse(commitResp.getBoolean("success"))
+          assertTrue(commitResp.optString("summary").contains("Blocked in Plan Mode"))
+
+          // 2. Emit read-only web_search tool call -> allowed in plan mode
+          emit(
+            JSONObject()
+              .put("type", "mcp_tool_call")
+              .put("call_id", "mcp-web-search")
+              .put("tool_name", "web_search")
+              .put("arguments", JSONObject().put("query", "kotlin coroutines"))
+          )
+          val searchResp = awaitStdin { it.optString("call_id") == "mcp-web-search" }
+          assertTrue(searchResp.getBoolean("success"))
+
+          emit(
+            JSONObject()
+              .put("type", "result")
+              .put("is_error", false)
+              .put("result_text", "Plan inspection completed.")
+          )
+        }
+
+      val stubWebSearch =
+        object : com.shellpilot.app.domain.repository.WebSearchPort {
+          override suspend fun search(
+            query: String,
+            maxResults: Int,
+          ): Result<List<com.shellpilot.app.domain.model.WebSearchResult>> =
+            Result.success(
+              listOf(
+                com.shellpilot.app.domain.model.WebSearchResult(
+                  title = "Coroutines",
+                  url = "https://kotlinlang.org",
+                  description = "Async docs",
+                )
+              )
+            )
+        }
+
+      val toolExec = FileToolExecutor(repo, webSearchPort = stubWebSearch)
+      val engine =
+        ClaudeAgentEngine(
+          bridgeTransport = fakeBridge,
+          providerResolver = ClaudeProviderResolver(anthropicKeyVault("sk-ant-plan")),
+          fileRepository = repo,
+          toolExecutor = toolExec,
+        )
+      val orchestrator =
+        AgentOrchestrator(
+          fileRepository = repo,
+          toolExecutor = toolExec,
+          stepDelayMs = 0L,
+          dispatcher = dispatcher,
+          claudeAgentEngine = engine,
+        )
+
+      orchestrator.startTask(
+        project = sampleProject,
+        userPrompt = "Plan the changes",
+        mode = AgentMode.PLAN,
+      )
+
+      val completed =
+        withTimeout(3000) {
+          orchestrator.loopState.first { it is AgentLoopState.Completed }
+        }
+      assertTrue(completed is AgentLoopState.Completed)
+    }
+
   private class InMemorySessionStore : ClaudeSessionStore {
     private val map = mutableMapOf<String, String>()
     override suspend fun getSessionId(chatId: String): String? = map[chatId]
