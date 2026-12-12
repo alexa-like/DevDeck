@@ -20,8 +20,6 @@ import com.shellpilot.app.domain.model.ChatModelSelection
 import com.shellpilot.app.domain.model.ExecutionPlanStatus
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
-import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
-import com.shellpilot.app.domain.model.MarketTick
 import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.ProviderApiKeyEntry
@@ -31,7 +29,6 @@ import com.shellpilot.app.domain.model.ProviderModelInfo
 import com.shellpilot.app.domain.model.SavedProviderConfig
 import com.shellpilot.app.domain.model.SavedSandboxProviderConfig
 import com.shellpilot.app.domain.repository.KeyVaultRepository
-import com.shellpilot.app.domain.repository.MarketStreamSource
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -454,67 +451,6 @@ class ClaudeAgentEngineTest {
     }
 
   @Test
-  fun `mcp host tool bridge executes ShellPilot tools and abort terminates active bridge handle`() =
-    runBlocking {
-      val dispatcher = Dispatchers.Default
-      val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_mcp"), dispatcher)
-      repo.ensureProjectInitialized(sampleProject.id)
-      val sawCancel = AtomicBoolean(false)
-
-      val fakeBridge =
-        FakeClaudeBridgeTransport(tempFolder.newFolder("tmp_mcp")) { _, emit, awaitStdin ->
-          emit(JSONObject().put("type", "init").put("session_id", "sess-mcp"))
-          emit(
-            JSONObject()
-              .put("type", "mcp_tool_call")
-              .put("call_id", "mcp-1")
-              .put("tool_name", "query_market_snapshot")
-              .put("arguments", JSONObject().put("symbols_csv", "BTC-USD"))
-          )
-          val mcpResp = awaitStdin { it.optString("type") == "mcp_tool_result" }
-          assertTrue(mcpResp.getBoolean("success"))
-
-          // Block waiting for cancel from orchestrator.abort()
-          val cancelMsg = awaitStdin { it.optString("type") == "cancel" }
-          if (cancelMsg.optString("type") == "cancel") {
-            sawCancel.set(true)
-          }
-        }
-
-      val marketExecutor = FileToolExecutor(repo, marketStreamSource = StubMarketStreamSource())
-      val engine =
-        ClaudeAgentEngine(
-          bridgeTransport = fakeBridge,
-          providerResolver = ClaudeProviderResolver(anthropicKeyVault("sk-ant-mcp")),
-          fileRepository = repo,
-          toolExecutor = marketExecutor,
-        )
-      val orchestrator =
-        AgentOrchestrator(
-          fileRepository = repo,
-          toolExecutor = marketExecutor,
-          stepDelayMs = 0L,
-          dispatcher = dispatcher,
-          claudeAgentEngine = engine,
-        )
-
-      orchestrator.startTask(sampleProject, "Check BTC price then wait")
-      withTimeout(3000) {
-        orchestrator.messages.first { msgs ->
-          msgs.any { msg -> msg.toolResults.any { it.toolName == "query_market_snapshot" && it.success } }
-        }
-      }
-
-      orchestrator.abort()
-      val aborted =
-        withTimeout(3000) {
-          orchestrator.loopState.first { it is AgentLoopState.Aborted }
-        }
-      assertTrue(aborted is AgentLoopState.Aborted)
-      assertTrue(sawCancel.get() || fakeBridge.stoppedCount.get() > 0)
-    }
-
-  @Test
   fun `hitl reject sends deny behavior and operator feedback back to Claude bridge`() =
     runBlocking {
       val dispatcher = Dispatchers.Default
@@ -637,24 +573,6 @@ class ClaudeAgentEngineTest {
       }
       assertEquals(0, tmpDir.listFiles()?.size ?: 0)
     }
-
-  private class StubMarketStreamSource : MarketStreamSource {
-    override val telemetry: StateFlow<MarketTelemetrySnapshot> =
-      MutableStateFlow(
-        MarketTelemetrySnapshot(
-          latestBySymbol =
-            mapOf(
-              "BTC-USD" to MarketTick("BTC-USD", 95_000.0, 94_995.0, 95_005.0, 12.4, 1L, 1_700_000_000_000L)
-            ),
-          totalIngested = 1L,
-          ticksPerSecond = 10,
-        )
-      )
-    override fun startReplayStream() {}
-    override fun connectWebSocket(wssUrl: String) {}
-    override fun pauseStream() {}
-    override fun injectBurst(tickCount: Int) {}
-  }
 
   private class InMemorySessionStore : ClaudeSessionStore {
     private val map = mutableMapOf<String, String>()

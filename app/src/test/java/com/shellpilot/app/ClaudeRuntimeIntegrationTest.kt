@@ -13,7 +13,6 @@ import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
 import com.shellpilot.app.data.local.PersistentWorkspaceRepository
 import com.shellpilot.app.data.local.db.ShellPilotDatabase
 import com.shellpilot.app.data.local.prefs.UserPreferencesRepository
-import com.shellpilot.app.data.market.MarketStreamEngine
 import com.shellpilot.app.data.sandbox.ProotClaudeBridgeTransport
 import com.shellpilot.app.data.sandbox.SandboxTerminalClient
 import com.shellpilot.app.data.security.SecureKeyVault
@@ -594,7 +593,6 @@ class ClaudeRuntimeIntegrationTest {
           )
         val gitAuth = GitHubAuthManager(vault, gitClient)
         val sandbox = SandboxTerminalClient(fileRepo, Dispatchers.IO)
-        val market = MarketStreamEngine()
         val workspaceRepo = PersistentWorkspaceRepository(db.workspaceDao(), fileRepo)
         val llmClient =
           LiveAgentLlmClient(
@@ -615,7 +613,7 @@ class ClaudeRuntimeIntegrationTest {
               prefsRepo.clearClaudeSessionId(chatId)
             }
           }
-        val fileToolExecutor = FileToolExecutor(fileRepo, sandbox, market, gitClient)
+        val fileToolExecutor = FileToolExecutor(fileRepo, sandbox, gitClient)
         val claudeEngine =
           ClaudeAgentEngine(
             bridgeTransport = bridge,
@@ -639,7 +637,6 @@ class ClaudeRuntimeIntegrationTest {
           application = app,
           keyVaultRepository = vault,
           sandboxTransport = sandbox,
-          marketStreamSource = market,
           fileRepository = fileRepo,
           orchestrator = orchestrator,
           gitHubAuthPort = gitAuth,

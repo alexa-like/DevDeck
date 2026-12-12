@@ -381,17 +381,6 @@ class AgentToolRegistry(
           availableInPlanMode = true,
         ),
         AgentToolDefinition(
-          name = "query_market_snapshot",
-          description = "Query current market stream telemetry.",
-          propertySpecs =
-            mapOf(
-              "symbols_csv" to ToolPropertySchema("string", "Comma-separated ticker symbols, e.g. 'BTC-USD,ETH-USD'."),
-            ),
-          required = emptyList(),
-          riskLevel = ToolRiskLevel.READ_ONLY,
-          availableInPlanMode = true,
-        ),
-        AgentToolDefinition(
           name = "write_file",
           description = "Create a new workspace file or overwrite an entire file; requires operator approval. Prefer patch_file for surgical edits to existing files.",
           propertySpecs =

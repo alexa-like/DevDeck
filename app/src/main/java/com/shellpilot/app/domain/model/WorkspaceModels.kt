@@ -283,34 +283,6 @@ data class CommandExecutionResult(
   val sandboxMode: SandboxConnectionState,
 )
 
-enum class MarketStreamMode {
-  DISCONNECTED,
-  REPLAY_STREAM,
-  LIVE_WSS,
-  PAUSED,
-}
-
-data class MarketTick(
-  val symbol: String,
-  val price: Double,
-  val bid: Double,
-  val ask: Double,
-  val volume: Double,
-  val sequence: Long,
-  val timestampMs: Long,
-) {
-  val spreadBps: Double
-    get() = if (price > 0.0) ((ask - bid) / price) * 10_000.0 else 0.0
-}
-
-data class MarketTelemetrySnapshot(
-  val mode: MarketStreamMode = MarketStreamMode.REPLAY_STREAM,
-  val latestBySymbol: Map<String, MarketTick> = emptyMap(),
-  val totalIngested: Long = 0L,
-  val droppedOrConflated: Long = 0L,
-  val ticksPerSecond: Int = 0,
-)
-
 enum class KeyCategory {
   LLM_PROVIDER,
   GIT_PROVIDER,

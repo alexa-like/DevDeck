@@ -54,8 +54,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.shellpilot.app.R
 import com.shellpilot.app.domain.model.GitHubRepoSummary
-import com.shellpilot.app.domain.model.MarketStreamMode
-import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.ProviderKeySlot
 import com.shellpilot.app.domain.model.SandboxConnectionState
@@ -527,125 +525,6 @@ fun SandboxConnectionSheet(
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun MarketTelemetrySheet(
-  snapshot: MarketTelemetrySnapshot,
-  onStartReplay: () -> Unit,
-  onPauseStream: () -> Unit,
-  onInjectBurst: () -> Unit,
-  onDismiss: () -> Unit,
-) {
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  ModalBottomSheet(
-    onDismissRequest = onDismiss,
-    sheetState = sheetState,
-    containerColor = MaterialTheme.colorScheme.surface,
-    contentColor = MaterialTheme.colorScheme.onSurface,
-    tonalElevation = 0.dp,
-    dragHandle = null,
-  ) {
-    Column(
-      modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-          Text(
-            text = "MARKET STREAM ENGINE · ${snapshot.mode.name}",
-            style = ShellCodeTextStyles.toolBadge,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text =
-              "Ingested: ${snapshot.totalIngested} · Conflated/Dropped: ${snapshot.droppedOrConflated} · ${snapshot.ticksPerSecond} ticks/s",
-            style = MaterialTheme.typography.labelSmall,
-            color = ShellTheme.colors.secondaryText,
-          )
-        }
-        IconButton(onClick = onDismiss) {
-          Icon(
-            imageVector = Icons.Outlined.Close,
-            contentDescription = stringResource(R.string.cd_close_sheet),
-          )
-        }
-      }
-      HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-
-      Column(
-        modifier = Modifier.fillMaxWidth().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        snapshot.latestBySymbol.values.forEach { tick ->
-          Surface(
-            shape = MaterialTheme.shapes.extraSmall,
-            color = ShellTheme.colors.surfaceSubtle,
-            border = BorderStroke(1.dp, ShellTheme.colors.border),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Column {
-                Text(
-                  text = tick.symbol,
-                  style = ShellCodeTextStyles.toolBadge,
-                  color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                  text = "seq #${tick.sequence} · spread ${String.format(Locale.US, "%.2f", tick.spreadBps)} bps",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = ShellTheme.colors.secondaryText,
-                )
-              }
-              Text(
-                text = String.format(Locale.US, "%.2f", tick.price),
-                style = ShellCodeTextStyles.terminalLine,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-            }
-          }
-        }
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          OutlinedButton(
-            onClick = {
-              if (snapshot.mode == MarketStreamMode.PAUSED) onStartReplay() else onPauseStream()
-            },
-            shape = MaterialTheme.shapes.small,
-            border = BorderStroke(1.dp, ShellTheme.colors.border),
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-          ) {
-            Text(if (snapshot.mode == MarketStreamMode.PAUSED) "Resume Replay" else "Pause Stream")
-          }
-          Button(
-            onClick = onInjectBurst,
-            shape = MaterialTheme.shapes.small,
-            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-            colors =
-              ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-              ),
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("market_burst_btn"),
-          ) {
-            Text("Burst 500 Ticks")
-          }
-        }
-      }
-    }
-  }
-}
 
 
 

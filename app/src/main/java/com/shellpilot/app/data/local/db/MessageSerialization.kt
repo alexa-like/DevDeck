@@ -152,9 +152,6 @@ internal object MessageSerialization {
               if (call.connectorName != null) put("connectorName", call.connectorName)
               if (call.connectorType != null) put("connectorType", call.connectorType.name)
             }
-            is AgentToolCall.QueryMarketSnapshot -> {
-              put("symbols", JSONArray(call.symbols))
-            }
             is AgentToolCall.RunCommand -> {
               put("command", call.command)
               put("workingDir", call.workingDir)
@@ -293,11 +290,6 @@ internal object MessageSerialization {
                 )
               )
 
-            "query_market_snapshot" -> {
-              val symsArr = obj.optJSONArray("symbols") ?: JSONArray()
-              val syms = (0 until symsArr.length()).map { symsArr.optString(it) }
-              add(AgentToolCall.QueryMarketSnapshot(id = id, symbols = syms, approvalStatus = status))
-            }
 
             "run_command" ->
               add(

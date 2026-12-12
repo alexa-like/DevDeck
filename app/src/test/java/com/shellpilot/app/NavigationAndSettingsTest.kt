@@ -23,7 +23,6 @@ import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
 import com.shellpilot.app.data.local.PersistentWorkspaceRepository
 import com.shellpilot.app.data.local.db.ShellPilotDatabase
 import com.shellpilot.app.data.local.prefs.UserPreferencesRepository
-import com.shellpilot.app.data.market.MarketStreamEngine
 import com.shellpilot.app.data.sandbox.SandboxProviderClient
 import com.shellpilot.app.data.sandbox.SandboxTerminalClient
 import com.shellpilot.app.data.security.SecureKeyVault
@@ -107,14 +106,13 @@ class NavigationAndSettingsTest {
     val extClient =
       ExternalConnectorClient(vault, baseUrlOverrides = externalConnectorBaseUrls)
     val sandbox = SandboxTerminalClient(fileRepo, sandboxProviderClient = sbxClient)
-    val market = MarketStreamEngine()
     val llm = LiveAgentLlmClient(vault, fileRepo)
     val wsRepo = PersistentWorkspaceRepository(db.workspaceDao(), fileRepo)
     val prefsRepo = UserPreferencesRepository.create(app)
     val orchestrator =
       AgentOrchestrator(
         fileRepository = fileRepo,
-        toolExecutor = FileToolExecutor(fileRepo, sandbox, market, gitClient),
+        toolExecutor = FileToolExecutor(fileRepo, sandbox, gitClient),
         initialMessages = wsRepo.getInitialMessages(),
         llmClient = llm,
         sandboxTransport = sandbox,
@@ -124,7 +122,6 @@ class NavigationAndSettingsTest {
         application = app,
         keyVaultRepository = vault,
         sandboxTransport = sandbox,
-        marketStreamSource = market,
         fileRepository = fileRepo,
         orchestrator = orchestrator,
         gitHubAuthPort = gitAuth,

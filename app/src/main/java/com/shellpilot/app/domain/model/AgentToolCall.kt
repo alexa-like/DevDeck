@@ -269,24 +269,6 @@ sealed interface AgentToolCall {
       copy(approvalStatus = status)
   }
 
-  data class QueryMarketSnapshot(
-    override val id: String,
-    val symbols: List<String> = listOf("BTC-USD", "ETH-USD", "SOL-USD"),
-    override val approvalStatus: ApprovalStatus = ApprovalStatus.AUTO_PERMITTED,
-  ) : AgentToolCall {
-    override val toolName: String = "query_market_snapshot"
-    override val riskLevel: ToolRiskLevel = ToolRiskLevel.READ_ONLY
-    override val requiresHitlApproval: Boolean = false
-    override val schemaPayloadJson: String
-      get() =
-        toolSchemaPayload("query_market_snapshot") {
-          put("symbols_csv", symbols.joinToString(","))
-        }
-
-    override fun withApprovalStatus(status: ApprovalStatus): AgentToolCall =
-      copy(approvalStatus = status)
-  }
-
   data class RunCommand(
     override val id: String,
     val command: String,

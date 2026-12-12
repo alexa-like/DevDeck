@@ -977,7 +977,6 @@ private fun progressLabel(toolCall: AgentToolCall): String =
     is AgentToolCall.SearchFiles -> "Searching files for ${toolCall.query}"
     is AgentToolCall.WebSearch -> "Searching the web for ${toolCall.query}"
     is AgentToolCall.Extension -> "Running ${toolCall.toolName}"
-    is AgentToolCall.QueryMarketSnapshot -> "Reading market data: ${toolCall.symbols.joinToString(", ")}"
     is AgentToolCall.RunCommand -> "Executing ${toolCall.command}"
     is AgentToolCall.GitSync ->
       listOfNotNull(

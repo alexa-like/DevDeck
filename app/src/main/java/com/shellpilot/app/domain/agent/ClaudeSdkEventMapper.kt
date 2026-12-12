@@ -201,16 +201,6 @@ internal object ClaudeSdkEventMapper {
           approvalStatus = approvalStatus,
         )
 
-      "query_market_snapshot" -> {
-        val csv = input.optString("symbols_csv", "BTC-USD,ETH-USD,SOL-USD")
-        val symbols = csv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-        AgentToolCall.QueryMarketSnapshot(
-          id = id,
-          symbols = symbols.ifEmpty { listOf("BTC-USD", "ETH-USD", "SOL-USD") },
-          approvalStatus = approvalStatus,
-        )
-      }
-
       "git_sync" -> {
         val actionRaw = input.optString("action", "status").trim().lowercase(Locale.US)
         val action =

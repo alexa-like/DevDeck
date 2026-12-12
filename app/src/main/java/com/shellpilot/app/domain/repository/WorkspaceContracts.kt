@@ -14,7 +14,6 @@ import com.shellpilot.app.domain.model.GitHubRepoSummary
 import com.shellpilot.app.domain.model.GitWorkspaceSyncState
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
-import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
 import com.shellpilot.app.domain.model.ModelProbeResult
 import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.ProjectContext
@@ -488,17 +487,6 @@ interface SandboxTransport {
     onExit: (Int) -> Unit,
   ): Result<() -> Unit> =
     Result.failure(UnsupportedOperationException("Local PRoot dev server unavailable."))
-}
-
-/**
- * Non-blocking, backpressure-aware financial tick ingestion service.
- */
-interface MarketStreamSource {
-  val telemetry: StateFlow<MarketTelemetrySnapshot>
-  fun startReplayStream()
-  fun connectWebSocket(wssUrl: String)
-  fun pauseStream()
-  fun injectBurst(tickCount: Int = 500)
 }
 
 /**

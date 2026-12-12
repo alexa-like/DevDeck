@@ -2188,24 +2188,6 @@ class LiveAgentLlmClient(
           approvalStatus = ApprovalStatus.AUTO_PERMITTED,
         )
 
-      "query_market_snapshot" -> {
-        val symsArray = args.optJSONArray("symbols")
-        val csv = args.optString("symbols_csv", "")
-        val symbols =
-          when {
-            symsArray != null && symsArray.length() > 0 ->
-              (0 until symsArray.length())
-                .mapNotNull { symsArray.optString(it).trim().takeIf { s -> s.isNotEmpty() } }
-            csv.isNotBlank() ->
-              csv.split(',').mapNotNull { it.trim().takeIf { s -> s.isNotEmpty() } }
-            else -> listOf("BTC-USD", "ETH-USD", "SOL-USD")
-          }
-        AgentToolCall.QueryMarketSnapshot(
-          id = id,
-          symbols = symbols,
-          approvalStatus = ApprovalStatus.AUTO_PERMITTED,
-        )
-      }
 
       "write_file" -> {
         val path = args.optString("path", "untitled.txt")

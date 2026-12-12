@@ -1136,7 +1136,6 @@ internal fun MainViewModel.getOrCreateJarvisEngine(): JarvisEngine {
     FileToolExecutor(
       fileRepository = fileRepository,
       sandboxTransport = sandboxTransport,
-      marketStreamSource = marketStreamSource,
       gitSyncPort = gitSyncPort,
       webSearchPort = BraveWebSearchClient(keyVaultRepository),
     )

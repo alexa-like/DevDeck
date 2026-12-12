@@ -109,7 +109,6 @@ import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.ExternalConnectorType
-import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
 import com.shellpilot.app.domain.model.ModelTestStatus
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.SettingsSection
@@ -134,7 +133,6 @@ import com.shellpilot.app.presentation.shell.components.JarvisChatOverlay
 import com.shellpilot.app.presentation.shell.components.KeySlotEditorSheet
 import com.shellpilot.app.presentation.shell.components.LivePreviewModalDialog
 import com.shellpilot.app.presentation.shell.components.LivePreviewPaneContent
-import com.shellpilot.app.presentation.shell.components.MarketTelemetrySheet
 import com.shellpilot.app.presentation.shell.components.PagesSwitcherOverlay
 import com.shellpilot.app.presentation.shell.components.ProjectSwitcherSheet
 import com.shellpilot.app.presentation.shell.components.SandboxConnectionSheet
@@ -369,7 +367,6 @@ fun MainScreen(
                 },
                 onStartNewChat = { onEvent(MainUiEvent.StartNewChat) },
                 onOpenAgentDashboard = { onEvent(MainUiEvent.SetAgentMetricsDashboardOpen(true)) },
-                onOpenMarketSheet = { onEvent(MainUiEvent.SetMarketSheetOpen(true)) },
                 onOpenPendingApproval = openFirstPendingApproval,
                 onNavigateFilesUp = { onEvent(MainUiEvent.NavigateDirectoryUp) },
                 onNavigateFilesDir = { path -> onEvent(MainUiEvent.SetCurrentDirectory(path)) },
@@ -862,15 +859,6 @@ fun MainScreen(
     )
   }
 
-  if (uiState.isMarketSheetOpen) {
-    MarketTelemetrySheet(
-      snapshot = uiState.marketTelemetry,
-      onStartReplay = { onEvent(MainUiEvent.StartMarketReplay) },
-      onPauseStream = { onEvent(MainUiEvent.PauseMarketStream) },
-      onInjectBurst = { onEvent(MainUiEvent.InjectMarketBurst(500)) },
-      onDismiss = { onEvent(MainUiEvent.SetMarketSheetOpen(false)) },
-    )
-  }
 
   val pendingTool = uiState.selectedToolForApproval
   if (pendingTool != null) {
@@ -936,7 +924,6 @@ private fun ShellTopBar(
   onOpenProjectSwitcher: () -> Unit,
   onStartNewChat: () -> Unit,
   onOpenAgentDashboard: () -> Unit,
-  onOpenMarketSheet: () -> Unit,
   onOpenPendingApproval: () -> Unit,
   onNavigateFilesUp: () -> Unit,
   onNavigateFilesDir: (String) -> Unit,
@@ -1105,63 +1092,7 @@ private fun ShellTopBar(
           }
         }
       }
-      if (uiState.isMarketTelemetryEnabled) {
-        HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-        MarketTelemetryStrip(
-          snapshot = uiState.marketTelemetry,
-          onClick = onOpenMarketSheet,
-        )
-        HorizontalDivider(thickness = 1.dp, color = ShellTheme.colors.border)
-      }
     }
-  }
-}
-
-@Composable
-private fun MarketTelemetryStrip(
-  snapshot: MarketTelemetrySnapshot,
-  onClick: () -> Unit,
-) {
-  val leadTick = snapshot.latestBySymbol["BTC-USD"] ?: snapshot.latestBySymbol.values.firstOrNull()
-  val tickerSummary =
-    if (leadTick != null) {
-      "${leadTick.symbol} ${String.format(Locale.US, "%.2f", leadTick.price)}"
-    } else {
-      "FEED STANDBY"
-    }
-
-  Row(
-    modifier =
-      Modifier.fillMaxWidth()
-        .clickable(onClick = onClick)
-        .testTag("market_telemetry_strip")
-        .padding(horizontal = 16.dp, vertical = 6.dp),
-    horizontalArrangement = Arrangement.SpaceBetween,
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Icon(
-        imageVector = Icons.AutoMirrored.Outlined.ShowChart,
-        contentDescription = "Open market telemetry stream",
-        tint = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.size(14.dp),
-      )
-      Spacer(modifier = Modifier.width(6.dp))
-      Text(
-        text = tickerSummary,
-        style = ShellCodeTextStyles.toolBadge,
-        color = MaterialTheme.colorScheme.onSurface,
-      )
-    }
-
-    Text(
-      text =
-        "${snapshot.mode.name} · ${snapshot.totalIngested} IN / ${snapshot.droppedOrConflated} DROP",
-      style = ShellCodeTextStyles.toolBadge,
-      color = ShellTheme.colors.secondaryText,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
-    )
   }
 }
 

@@ -330,35 +330,31 @@ class WorkspacePersistenceAndEventsTest {
     }
 
   @Test
-  fun `userPreferencesRepository defaults telemetry off and persists settings`() = runTest {
+  fun `userPreferencesRepository persists core settings`() = runTest {
     val app = ApplicationProvider.getApplicationContext<Application>()
     val prefsRepo = UserPreferencesRepository.create(app)
 
     val initial = prefsRepo.preferencesFlow.first()
-    assertFalse(initial.isMarketTelemetryEnabled)
     assertEquals(ThemeMode.SYSTEM, initial.themeMode)
 
     prefsRepo.setThemeMode(ThemeMode.DARK)
     prefsRepo.setActiveProjectId("ws-custom")
     prefsRepo.setSandboxWssUrl("wss://runner.example.com/exec")
-    prefsRepo.setMarketTelemetryEnabled(true)
     prefsRepo.setFloatingSwitcherPosition(0.25f, 0.75f)
 
     val updated = prefsRepo.preferencesFlow.first()
     assertEquals(ThemeMode.DARK, updated.themeMode)
     assertEquals("ws-custom", updated.activeProjectId)
     assertEquals("wss://runner.example.com/exec", updated.sandboxWssUrl)
-    assertTrue(updated.isMarketTelemetryEnabled)
     assertEquals(0.25f, updated.floatingSwitcherXFraction, 0.001f)
     assertEquals(0.75f, updated.floatingSwitcherYFraction, 0.001f)
   }
 
   @Test
-  fun `mainViewModel workspace events create workspace save file clear chat and toggle telemetry`() {
+  fun `mainViewModel workspace events create workspace save file and clear chat`() {
     val app = ApplicationProvider.getApplicationContext<Application>()
     val vm = MainViewModel(app)
 
-    assertFalse(vm.uiState.value.isMarketTelemetryEnabled)
 
     vm.onEvent(MainUiEvent.CreateWorkspaceFile("notes.txt", "v1"))
     waitUntil { vm.uiState.value.selectedFilePreview?.content == "v1" }
@@ -367,8 +363,6 @@ class WorkspacePersistenceAndEventsTest {
     waitUntil { vm.uiState.value.selectedFilePreview?.content == "v2" }
     assertEquals("v2", vm.uiState.value.selectedFilePreview?.content)
 
-    vm.onEvent(MainUiEvent.SetMarketTelemetryEnabled(true))
-    assertTrue(vm.uiState.value.isMarketTelemetryEnabled)
 
     vm.onEvent(MainUiEvent.CreateProject("workspace-app", "main", "node:22-alpine"))
     waitUntil { vm.uiState.value.activeProject.name == "workspace-app" }

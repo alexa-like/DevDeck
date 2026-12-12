@@ -1,14 +1,12 @@
 package com.shellpilot.app
 
 import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
-import com.shellpilot.app.data.market.MarketStreamEngine
 import com.shellpilot.app.data.sandbox.SandboxTerminalClient
 import com.shellpilot.app.domain.agent.AgentOrchestrator
 import com.shellpilot.app.domain.agent.FileToolExecutor
 import com.shellpilot.app.domain.agent.HitlDecision
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentToolCall
-import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.CommandExecutionResult
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.SandboxConnectionState
@@ -28,7 +26,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class SandboxAndMarketStreamTest {
+class SandboxBehaviorTest {
   @get:Rule val tempFolder = TemporaryFolder()
 
   private val apiProject =
@@ -52,27 +50,6 @@ class SandboxAndMarketStreamTest {
   }
 
   @Test
-  fun `marketStreamEngine ring buffer absorbs high-frequency bursts without stalling`() = runTest {
-    val dispatcher = UnconfinedTestDispatcher(testScheduler)
-    val engine =
-      MarketStreamEngine(
-        dispatcher = dispatcher,
-        ringCapacity = 64,
-        flushIntervalMs = 50L,
-      )
-    try {
-      engine.injectBurst(250)
-      val snapshot = engine.telemetry.value
-      assertEquals(250L, snapshot.totalIngested)
-      assertTrue(snapshot.droppedOrConflated > 0L)
-      assertEquals(64, engine.recentRingTicks().size)
-      assertTrue(snapshot.latestBySymbol.containsKey("BTC-USD"))
-    } finally {
-      engine.close()
-    }
-  }
-
-  @Test
   fun `sandboxTerminalClient rejects insecure endpoints and does not fake command success`() = runTest {
     val dispatcher = UnconfinedTestDispatcher(testScheduler)
     val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws"), dispatcher)
@@ -93,30 +70,6 @@ class SandboxAndMarketStreamTest {
       assertTrue(client.observeTerminalStream().value.none { it.text.contains("simulated-exec", ignoreCase = true) })
     } finally {
       client.close()
-    }
-  }
-
-  @Test
-  fun `query_market_snapshot auto-executes as read-only tool and returns live ticks`() = runTest {
-    val dispatcher = UnconfinedTestDispatcher(testScheduler)
-    val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws"), dispatcher)
-    val market = MarketStreamEngine(dispatcher = dispatcher, flushIntervalMs = 50L)
-    try {
-      market.injectBurst(12)
-      val executor = FileToolExecutor(repo, marketStreamSource = market)
-
-      val call =
-        AgentToolCall.QueryMarketSnapshot(
-          id = "mkt-1",
-          symbols = listOf("BTC-USD", "ETH-USD"),
-          approvalStatus = ApprovalStatus.AUTO_PERMITTED,
-        )
-      val result = executor.dispatchToolCall(apiProject.id, call)
-      assertTrue(result.success)
-      assertTrue(result.jsonPayload.contains("BTC-USD"))
-      assertTrue(result.jsonPayload.contains("conflated_dropped"))
-    } finally {
-      market.close()
     }
   }
 
@@ -152,9 +105,8 @@ class SandboxAndMarketStreamTest {
           )
         }
       }
-    val market = MarketStreamEngine(dispatcher = dispatcher, flushIntervalMs = 50L)
     try {
-      val executor = FileToolExecutor(repo, sandboxTransport = sandbox, marketStreamSource = market)
+      val executor = FileToolExecutor(repo, sandboxTransport = sandbox)
       val orchestrator =
         AgentOrchestrator(
           fileRepository = repo,
@@ -165,7 +117,6 @@ class SandboxAndMarketStreamTest {
 
       orchestrator.startTask(apiProject, "Run test and self-debug")
 
-      // 1. Approve initial failing npm test
       val cmdPending1 =
         withTimeout(3000) {
           orchestrator.loopState.first { it is AgentLoopState.AwaitingApproval }
@@ -174,7 +125,6 @@ class SandboxAndMarketStreamTest {
       assertTrue(cmdPending1.toolCall is AgentToolCall.RunCommand)
       orchestrator.submitApprovalDecision(cmdPending1.toolCall.id, HitlDecision.Approve)
 
-      // 2. Agent observes exit code 1 and queues self-debug write_file patch
       val fixPending =
         withTimeout(3000) {
           orchestrator.loopState.first {
@@ -184,7 +134,6 @@ class SandboxAndMarketStreamTest {
       assertTrue(fixPending.toolCall is AgentToolCall.WriteFile)
       orchestrator.submitApprovalDecision(fixPending.toolCall.id, HitlDecision.Approve)
 
-      // 3. Agent re-queues npm test after applying fix
       val retryPending =
         withTimeout(3000) {
           orchestrator.loopState.first {
@@ -202,7 +151,6 @@ class SandboxAndMarketStreamTest {
       assertFalse(patched.contains("TODO: reject missing kid"))
     } finally {
       terminal.close()
-      market.close()
     }
   }
 }

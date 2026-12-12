@@ -5,7 +5,6 @@ import com.shellpilot.app.domain.model.ApprovalStatus
 import com.shellpilot.app.domain.model.GitSyncAction
 import com.shellpilot.app.domain.model.ToolExecutionResult
 import com.shellpilot.app.domain.repository.GitSyncPort
-import com.shellpilot.app.domain.repository.MarketStreamSource
 import com.shellpilot.app.domain.repository.SandboxTransport
 import com.shellpilot.app.domain.repository.ToolExecutor
 import com.shellpilot.app.domain.repository.WebSearchPort
@@ -36,14 +35,13 @@ internal object JsonUtils {
 
 /**
  * Permission-gated tool execution engine.
- * - Safe/Read-Only tools (`read_file`, `list_dir`, `query_market_snapshot`) auto-execute.
+ * - Safe/Read-Only tools (`read_file`, `list_dir`) auto-execute.
  * - Mutating/Destructive tools (`write_file`, `delete_file`, `create_dir`, `run_command`)
  *   refuse execution unless [ApprovalStatus.APPROVED] is set by HITL confirmation.
  */
 class FileToolExecutor(
   private val fileRepository: WorkspaceFileRepository,
   private val sandboxTransport: SandboxTransport? = null,
-  private val marketStreamSource: MarketStreamSource? = null,
   private val gitSyncPort: GitSyncPort? = null,
   private val webSearchPort: WebSearchPort? = null,
   private val toolRegistry: AgentToolRegistry = AgentToolRegistry(),
@@ -160,36 +158,6 @@ class FileToolExecutor(
         )
       }
 
-      is AgentToolCall.QueryMarketSnapshot -> {
-        val snapshot = marketStreamSource?.telemetry?.value
-        if (snapshot == null) {
-          return ToolExecutionResult(
-            toolCallId = toolCall.id,
-            toolName = toolCall.toolName,
-            success = false,
-            jsonPayload = """{"tool":"query_market_snapshot","status":"unavailable"}""",
-            summary = "Market stream telemetry engine is not attached.",
-          )
-        }
-        val filtered =
-          if (toolCall.symbols.isEmpty()) snapshot.latestBySymbol.values.toList()
-          else toolCall.symbols.mapNotNull { snapshot.latestBySymbol[it] }
-        val ticksJson =
-          filtered.joinToString(prefix = "[", postfix = "]") { tick ->
-            val spreadFormatted = String.format(Locale.US, "%.2f", tick.spreadBps)
-            """{"symbol":"${JsonUtils.escape(tick.symbol)}","price":${tick.price},"bid":${tick.bid},"ask":${tick.ask},"spread_bps":$spreadFormatted,"seq":${tick.sequence}}"""
-          }
-        val payload =
-          """{"tool":"query_market_snapshot","mode":"${snapshot.mode.name}","ingested":${snapshot.totalIngested},"conflated_dropped":${snapshot.droppedOrConflated},"ticks_per_sec":${snapshot.ticksPerSecond},"ticks":$ticksJson}"""
-        ToolExecutionResult(
-          toolCallId = toolCall.id,
-          toolName = toolCall.toolName,
-          success = true,
-          jsonPayload = payload,
-          summary =
-            "Queried ${filtered.size} symbols (${snapshot.totalIngested} ingested, ${snapshot.droppedOrConflated} conflated/dropped).",
-        )
-      }
 
       is AgentToolCall.Extension -> toolRegistry.execute(projectId, toolCall)
 

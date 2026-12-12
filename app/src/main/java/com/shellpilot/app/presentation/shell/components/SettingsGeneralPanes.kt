@@ -231,12 +231,10 @@ internal fun AppearanceSettingsPane(
   accentPreset: UiAccentPreset,
   fontScale: UiFontScale,
   chatBubbleStyle: ChatBubbleStyle,
-  isMarketTelemetryEnabled: Boolean,
   onSelectThemeMode: (ThemeMode) -> Unit,
   onSelectAccentPreset: (UiAccentPreset) -> Unit,
   onSelectFontScale: (UiFontScale) -> Unit,
   onSelectChatBubbleStyle: (ChatBubbleStyle) -> Unit,
-  onSetMarketTelemetryEnabled: (Boolean) -> Unit,
 ) {
   LazyColumn(
     modifier = Modifier.fillMaxSize().testTag("settings_appearance_pane"),
@@ -287,57 +285,6 @@ internal fun AppearanceSettingsPane(
       )
     }
 
-    item {
-      Surface(
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, ShellTheme.colors.border),
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f),
-          ) {
-            Icon(
-              imageVector = Icons.AutoMirrored.Outlined.ShowChart,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.size(20.dp),
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column {
-              Text(
-                text = "Developer Telemetry Strip",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-              Text(
-                text = "Show experimental market stream monitor in top bar",
-                style = MaterialTheme.typography.bodySmall,
-                color = ShellTheme.colors.secondaryText,
-              )
-            }
-          }
-          Switch(
-            checked = isMarketTelemetryEnabled,
-            onCheckedChange = onSetMarketTelemetryEnabled,
-            colors =
-              SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                checkedTrackColor = MaterialTheme.colorScheme.primary,
-              ),
-            modifier = Modifier.testTag("market_telemetry_toggle"),
-          )
-        }
-      }
-    }
   }
 }
 

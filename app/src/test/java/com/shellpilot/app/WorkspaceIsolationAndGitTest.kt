@@ -22,7 +22,6 @@ import com.shellpilot.app.data.local.PersistentWorkspaceRepository
 import com.shellpilot.app.data.local.db.GitBaselineEntity
 import com.shellpilot.app.data.local.db.ShellPilotDatabase
 import com.shellpilot.app.data.local.prefs.UserPreferencesRepository
-import com.shellpilot.app.data.market.MarketStreamEngine
 import com.shellpilot.app.data.sandbox.SandboxProviderClient
 import com.shellpilot.app.data.sandbox.SandboxTerminalClient
 import com.shellpilot.app.data.security.SecureKeyVault
@@ -145,14 +144,13 @@ class WorkspaceIsolationAndGitTest {
       val sbxClient = SandboxProviderClient(vault)
       val extClient = ExternalConnectorClient(vault)
       val sandbox = SandboxTerminalClient(fileRepo, dispatcher = Dispatchers.Unconfined, sandboxProviderClient = sbxClient)
-      val market = MarketStreamEngine()
       val llm = LiveAgentLlmClient(vault, fileRepo)
       val wsRepo = PersistentWorkspaceRepository(db.workspaceDao(), fileRepo, ioDispatcher = Dispatchers.Unconfined)
       val prefsRepo = UserPreferencesRepository.create(app)
       val orchestrator =
         AgentOrchestrator(
           fileRepository = fileRepo,
-          toolExecutor = FileToolExecutor(fileRepo, sandbox, market, gitClient),
+          toolExecutor = FileToolExecutor(fileRepo, sandbox, gitClient),
           initialMessages = wsRepo.getInitialMessages(),
           llmClient = llm,
           sandboxTransport = sandbox,
@@ -162,7 +160,6 @@ class WorkspaceIsolationAndGitTest {
           application = app,
           keyVaultRepository = vault,
           sandboxTransport = sandbox,
-          marketStreamSource = market,
           fileRepository = fileRepo,
           orchestrator = orchestrator,
           gitHubAuthPort = gitAuth,

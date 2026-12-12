@@ -32,7 +32,6 @@ import com.shellpilot.app.domain.model.JarvisState
 import com.shellpilot.app.domain.model.LivePreviewState
 import com.shellpilot.app.domain.model.LlmConfig
 import com.shellpilot.app.domain.model.LlmProviderType
-import com.shellpilot.app.domain.model.MarketTelemetrySnapshot
 import com.shellpilot.app.domain.model.McpTransport
 import com.shellpilot.app.domain.model.PreviewViewportMode
 import com.shellpilot.app.domain.model.ProjectContext
@@ -98,8 +97,6 @@ data class MainUiState(
   val commandHistory: List<String> = emptyList(),
   val isTerminalCommandRunning: Boolean = false,
   val isPtyActive: Boolean = false,
-  val marketTelemetry: MarketTelemetrySnapshot = MarketTelemetrySnapshot(),
-  val isMarketTelemetryEnabled: Boolean = false,
   val sandboxEndpointUrl: String = "",
   val keySlots: List<ProviderKeySlot> = emptyList(),
   val llmConfig: LlmConfig = LlmConfig(),
@@ -147,7 +144,6 @@ data class MainUiState(
   val lastAiPrDraft: Pair<String, String>? = null,
   val isProjectSwitcherOpen: Boolean = false,
   val isSandboxConfigOpen: Boolean = false,
-  val isMarketSheetOpen: Boolean = false,
   val isAgentMetricsDashboardOpen: Boolean = false,
   val selectedToolForApproval: AgentToolCall? = null,
   val selectedKeySlot: ProviderKeySlot? = null,
@@ -299,11 +295,6 @@ sealed interface MainUiEvent {
   data class SetSandboxConfigOpen(val open: Boolean) : MainUiEvent
   data class ConnectRemoteSandbox(val endpointWss: String, val sessionToken: String) : MainUiEvent
   data object DisconnectSandbox : MainUiEvent
-  data class SetMarketTelemetryEnabled(val enabled: Boolean) : MainUiEvent
-  data class SetMarketSheetOpen(val open: Boolean) : MainUiEvent
-  data object StartMarketReplay : MainUiEvent
-  data object PauseMarketStream : MainUiEvent
-  data class InjectMarketBurst(val count: Int = 500) : MainUiEvent
   data class SelectKeySlot(val slot: ProviderKeySlot?) : MainUiEvent
   data class StoreByokKey(val alias: String, val secret: String) : MainUiEvent
   data class RevokeByokKey(val alias: String) : MainUiEvent

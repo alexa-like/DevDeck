@@ -32,7 +32,6 @@ import com.shellpilot.app.data.local.PersistentWorkspaceRepository
 import com.shellpilot.app.data.local.db.ShellPilotDatabase
 import com.shellpilot.app.data.local.prefs.UserPreferences
 import com.shellpilot.app.data.local.prefs.UserPreferencesRepository
-import com.shellpilot.app.data.market.MarketStreamEngine
 import com.shellpilot.app.data.sandbox.ProotClaudeBridgeTransport
 import com.shellpilot.app.data.sandbox.SandboxProviderClient
 import com.shellpilot.app.data.sandbox.SandboxTerminalClient
@@ -58,7 +57,6 @@ import com.shellpilot.app.domain.model.BrowserState
 import com.shellpilot.app.domain.model.ExternalConnectorState
 import com.shellpilot.app.domain.model.ExternalConnectorType
 import com.shellpilot.app.domain.model.GitHubAuthState
-import com.shellpilot.app.domain.model.MarketStreamMode
 import com.shellpilot.app.domain.model.ProjectContext
 import com.shellpilot.app.domain.model.SettingsSection
 import com.shellpilot.app.domain.model.ThemeMode
@@ -69,7 +67,6 @@ import com.shellpilot.app.domain.repository.AgentLlmClient
 import com.shellpilot.app.domain.repository.GitHubAuthPort
 import com.shellpilot.app.domain.repository.GitSyncPort
 import com.shellpilot.app.domain.repository.KeyVaultRepository
-import com.shellpilot.app.domain.repository.MarketStreamSource
 import com.shellpilot.app.domain.repository.SandboxTransport
 import com.shellpilot.app.domain.repository.WorkspaceFileRepository
 import java.io.File
@@ -106,7 +103,6 @@ class MainViewModel(
   application: Application,
   internal val keyVaultRepository: KeyVaultRepository,
   internal val sandboxTransport: SandboxTransport,
-  internal val marketStreamSource: MarketStreamSource,
   internal val fileRepository: WorkspaceFileRepository,
   internal val orchestrator: AgentOrchestrator,
   internal val gitHubAuthPort: GitHubAuthPort,
@@ -180,7 +176,6 @@ class MainViewModel(
       )
     val gitAuthManager = GitHubAuthManager(keyVault, gitClient)
     val sandboxTransport: SandboxTransport = sandboxTerminalClient
-    val marketStreamSource: MarketStreamSource = MarketStreamEngine()
     val browserControllerService = BrowserControllerService(application)
     val healthTracker = ProviderHealthTracker()
     val backendClient = ShellPilotBackendClient()
@@ -245,7 +240,6 @@ class MainViewModel(
       FileToolExecutor(
         fileRepository = fileRepository,
         sandboxTransport = sandboxTransport,
-        marketStreamSource = marketStreamSource,
         gitSyncPort = gitClient,
         webSearchPort = BraveWebSearchClient(keyVault),
         toolRegistry = agentToolRegistry,
@@ -318,7 +312,6 @@ class MainViewModel(
     application = application,
     keyVaultRepository = deps.keyVault,
     sandboxTransport = deps.sandboxTransport,
-    marketStreamSource = deps.marketStreamSource,
     fileRepository = deps.fileRepository,
     orchestrator = deps.orchestrator,
     gitHubAuthPort = deps.gitAuthManager,
@@ -373,7 +366,6 @@ class MainViewModel(
   @Volatile private var hasUserModifiedAppearance: Boolean = false
   @Volatile internal var hasUserModifiedRoutingPreference: Boolean = false
   @Volatile private var hasUserModifiedAccount: Boolean = false
-  @Volatile private var hasUserModifiedTelemetry: Boolean = false
   @Volatile private var hasUserModifiedAlwaysAllow: Boolean = false
   @Volatile internal var hasUserSelectedProject: Boolean = false
   @Volatile private var hasUserMovedFloatingSwitcher: Boolean = false
@@ -594,9 +586,6 @@ class MainViewModel(
                 if (hasUserModifiedAccount) current.accountProfile else prefs.accountProfile,
               sandboxEndpointUrl =
                 current.sandboxEndpointUrl.ifBlank { prefs.sandboxWssUrl },
-              isMarketTelemetryEnabled =
-                if (hasUserModifiedTelemetry) current.isMarketTelemetryEnabled
-                else prefs.isMarketTelemetryEnabled,
               floatingSwitcherXFraction =
                 if (hasUserMovedFloatingSwitcher) current.floatingSwitcherXFraction
                 else prefs.floatingSwitcherXFraction,
@@ -629,9 +618,6 @@ class MainViewModel(
                 if (hasUserModifiedAccount) current.accountProfile else prefs.accountProfile,
               sandboxEndpointUrl =
                 current.sandboxEndpointUrl.ifBlank { prefs.sandboxWssUrl },
-              isMarketTelemetryEnabled =
-                if (hasUserModifiedTelemetry) current.isMarketTelemetryEnabled
-                else prefs.isMarketTelemetryEnabled,
               floatingSwitcherXFraction =
                 if (hasUserMovedFloatingSwitcher) current.floatingSwitcherXFraction
                 else prefs.floatingSwitcherXFraction,
@@ -649,11 +635,6 @@ class MainViewModel(
           orchestrator.setAlwaysAllowGlobal(prefs.alwaysAllowAgentChanges)
         }
 
-        if (_uiState.value.isMarketTelemetryEnabled) {
-          marketStreamSource.startReplayStream()
-        } else {
-          marketStreamSource.pauseStream()
-        }
         val effectiveJarvisConfig = _uiState.value.jarvisConfig
         AgentBackgroundBridge.updateJarvisConfig(effectiveJarvisConfig, getApplication())
         if (effectiveJarvisConfig.isEnabled && effectiveJarvisConfig.wakeWordEnabled && effectiveJarvisConfig.backgroundListeningEnabled) {
@@ -984,9 +965,6 @@ class MainViewModel(
       .onEach { progress -> _uiState.update { it.copy(prootSetupProgress = progress) } }
       .launchIn(viewModelScope)
 
-    marketStreamSource.telemetry
-      .onEach { snapshot -> _uiState.update { it.copy(marketTelemetry = snapshot) } }
-      .launchIn(viewModelScope)
 
     healthTracker.usageSnapshots
       .onEach { snapshots -> _uiState.update { it.copy(providerUsageSnapshots = snapshots) } }
@@ -1145,33 +1123,6 @@ class MainViewModel(
         viewModelScopeLaunch { userPreferencesRepository.setAlwaysAllowAgentChanges(event.enabled) }
       }
 
-      is MainUiEvent.SetMarketTelemetryEnabled -> {
-        hasUserModifiedTelemetry = true
-        _uiState.update {
-          it.copy(
-            isMarketTelemetryEnabled = event.enabled,
-            isMarketSheetOpen = if (!event.enabled) false else it.isMarketSheetOpen,
-          )
-        }
-        if (event.enabled) {
-          if (marketStreamSource.telemetry.value.mode == MarketStreamMode.PAUSED) {
-            marketStreamSource.startReplayStream()
-          }
-        } else {
-          marketStreamSource.pauseStream()
-        }
-        viewModelScopeLaunch {
-          userPreferencesRepository.setMarketTelemetryEnabled(event.enabled)
-        }
-      }
-
-      is MainUiEvent.SetMarketSheetOpen -> _uiState.update { it.copy(isMarketSheetOpen = event.open) }
-
-      is MainUiEvent.StartMarketReplay -> marketStreamSource.startReplayStream()
-
-      is MainUiEvent.PauseMarketStream -> marketStreamSource.pauseStream()
-
-      is MainUiEvent.InjectMarketBurst -> marketStreamSource.injectBurst(event.count)
 
       is MainUiEvent.ShowNotification -> {
         _uiState.update {
@@ -1552,7 +1503,6 @@ class MainViewModel(
     }
     cliProviderRegistry?.cancelActiveExecutions()
     managedAiProxyClient.close()
-    (marketStreamSource as? MarketStreamEngine)?.close()
     (sandboxTransport as? SandboxTerminalClient)?.close()
   }
 }

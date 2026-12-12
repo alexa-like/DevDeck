@@ -10,7 +10,6 @@ import com.shellpilot.app.data.local.LocalWorkspaceFileRepository
 import com.shellpilot.app.data.local.PersistentWorkspaceRepository
 import com.shellpilot.app.data.local.db.ShellPilotDatabase
 import com.shellpilot.app.data.local.prefs.UserPreferencesRepository
-import com.shellpilot.app.data.market.MarketStreamEngine
 import com.shellpilot.app.data.sandbox.SandboxTerminalClient
 import com.shellpilot.app.data.security.SecureKeyVault
 import com.shellpilot.app.domain.agent.AgentOrchestrator
@@ -657,7 +656,6 @@ class StreamingAndConnectionTest {
           )
         val gitAuth = GitHubAuthManager(vault, gitClient)
         val sandbox = SandboxTerminalClient(fileRepo, Dispatchers.IO)
-        val market = MarketStreamEngine()
         val llmClient =
           LiveAgentLlmClient(
             keyVault = vault,
@@ -671,7 +669,7 @@ class StreamingAndConnectionTest {
         val orchestrator =
           AgentOrchestrator(
             fileRepository = fileRepo,
-            toolExecutor = FileToolExecutor(fileRepo, sandbox, market, gitClient),
+            toolExecutor = FileToolExecutor(fileRepo, sandbox, gitClient),
             initialMessages = workspaceRepo.getInitialMessages(),
             stepDelayMs = 0L,
             llmClient = llmClient,
@@ -683,7 +681,6 @@ class StreamingAndConnectionTest {
             application = app,
             keyVaultRepository = vault,
             sandboxTransport = sandbox,
-            marketStreamSource = market,
             fileRepository = fileRepo,
             orchestrator = orchestrator,
             gitHubAuthPort = gitAuth,

@@ -29,7 +29,6 @@ data class UserPreferences(
   val activeProjectId: String? = null,
   val activeChatId: String? = null,
   val sandboxWssUrl: String = "",
-  val isMarketTelemetryEnabled: Boolean = false,
   val alwaysAllowAgentChanges: Boolean = false,
   val accentPreset: UiAccentPreset = UiAccentPreset.MONOCHROME,
   val fontScale: UiFontScale = UiFontScale.STANDARD,
@@ -85,7 +84,6 @@ class UserPreferencesRepository(
         activeProjectId = prefs[KEY_ACTIVE_PROJECT_ID],
         activeChatId = prefs[KEY_ACTIVE_CHAT_ID],
         sandboxWssUrl = prefs[KEY_SANDBOX_WSS_URL].orEmpty(),
-        isMarketTelemetryEnabled = prefs[KEY_MARKET_TELEMETRY_ENABLED] ?: false,
         alwaysAllowAgentChanges = prefs[KEY_ALWAYS_ALLOW_AGENT_CHANGES] ?: false,
         accentPreset = accent,
         fontScale = fontScale,
@@ -135,10 +133,6 @@ class UserPreferencesRepository(
 
   suspend fun setSandboxWssUrl(url: String) {
     dataStore.edit { it[KEY_SANDBOX_WSS_URL] = url.trim() }
-  }
-
-  suspend fun setMarketTelemetryEnabled(enabled: Boolean) {
-    dataStore.edit { it[KEY_MARKET_TELEMETRY_ENABLED] = enabled }
   }
 
   suspend fun setAlwaysAllowAgentChanges(enabled: Boolean) {
@@ -262,7 +256,6 @@ class UserPreferencesRepository(
     private val KEY_ACTIVE_PROJECT_ID = stringPreferencesKey("active_project_id")
     private val KEY_ACTIVE_CHAT_ID = stringPreferencesKey("active_chat_id")
     private val KEY_SANDBOX_WSS_URL = stringPreferencesKey("sandbox_wss_url")
-    private val KEY_MARKET_TELEMETRY_ENABLED = booleanPreferencesKey("market_telemetry_enabled")
     private val KEY_ALWAYS_ALLOW_AGENT_CHANGES = booleanPreferencesKey("always_allow_agent_changes")
     private val KEY_ACCENT_PRESET = stringPreferencesKey("ui_accent_preset")
     private val KEY_FONT_SCALE = stringPreferencesKey("ui_font_scale")

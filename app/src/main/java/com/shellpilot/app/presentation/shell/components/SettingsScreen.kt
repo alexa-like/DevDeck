@@ -601,14 +601,10 @@ private fun SettingsSectionContent(
         accentPreset = uiState.accentPreset,
         fontScale = uiState.fontScale,
         chatBubbleStyle = uiState.chatBubbleStyle,
-        isMarketTelemetryEnabled = uiState.isMarketTelemetryEnabled,
         onSelectThemeMode = { mode -> onEvent(MainUiEvent.SetThemeMode(mode)) },
         onSelectAccentPreset = { preset -> onEvent(MainUiEvent.SetAccentPreset(preset)) },
         onSelectFontScale = { scale -> onEvent(MainUiEvent.SetFontScale(scale)) },
         onSelectChatBubbleStyle = { style -> onEvent(MainUiEvent.SetChatBubbleStyle(style)) },
-        onSetMarketTelemetryEnabled = { enabled ->
-          onEvent(MainUiEvent.SetMarketTelemetryEnabled(enabled))
-        },
       )
 
     SettingsSection.JARVIS ->

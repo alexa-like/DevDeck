@@ -79,7 +79,6 @@ sealed interface HitlDecision {
 /**
  * Autonomous multi-step agent loop state machine:
  * Idle -> Thinking -> (ExecutingTool | AwaitingApproval) -> Observing -> Completed / Error / Aborted.
- * Supports safe read-only market snapshot queries and automatic self-debugging on non-zero exit codes.
  */
 class AgentOrchestrator(
   private val fileRepository: WorkspaceFileRepository,
@@ -712,29 +711,6 @@ class AgentOrchestrator(
     _loopState.value = AgentLoopState.Observing(listTool.toolName, listResult.summary)
     pauseCheckpoint()
 
-    // Optional safe market snapshot read when task references financial stream/ticks/latency
-    val lowerPrompt = prompt.lowercase()
-    if (lowerPrompt.contains("market") ||
-      lowerPrompt.contains("tick") ||
-      lowerPrompt.contains("price") ||
-      lowerPrompt.contains("stream")
-    ) {
-      step++
-      _loopState.value =
-        AgentLoopState.Thinking(step, "Querying conflated market telemetry via query_market_snapshot...")
-      pauseCheckpoint()
-      val marketTool =
-        AgentToolCall.QueryMarketSnapshot(
-          id = nextId("tc"),
-          symbols = listOf("BTC-USD", "ETH-USD", "SOL-USD", "SPY"),
-          approvalStatus = ApprovalStatus.AUTO_PERMITTED,
-        )
-      val marketResult =
-        executeSafeTool(project.id, marketTool, "Reading low-latency market snapshot...")
-      executedCount++
-      _loopState.value = AgentLoopState.Observing(marketTool.toolName, marketResult.summary)
-      pauseCheckpoint()
-    }
 
     // Step 2: Select and read target file
     step++
@@ -1529,8 +1505,7 @@ class AgentOrchestrator(
       is AgentToolCall.ReadFile,
       is AgentToolCall.ListDir,
       is AgentToolCall.SearchFiles,
-      is AgentToolCall.WebSearch,
-      is AgentToolCall.QueryMarketSnapshot -> true
+      is AgentToolCall.WebSearch -> true
       is AgentToolCall.Extension -> toolCall.riskLevel == ToolRiskLevel.READ_ONLY
       is AgentToolCall.GitSync -> toolCall.action == GitSyncAction.STATUS
       is AgentToolCall.WriteFile -> {

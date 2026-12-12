@@ -115,8 +115,7 @@ object JarvisPermissionGate {
       is AgentToolCall.ReadFile,
       is AgentToolCall.ListDir,
       is AgentToolCall.SearchFiles,
-      is AgentToolCall.WebSearch,
-      is AgentToolCall.QueryMarketSnapshot -> JarvisPermissionTier.BASIC
+      is AgentToolCall.WebSearch -> JarvisPermissionTier.BASIC
 
       is AgentToolCall.CreateDir -> JarvisPermissionTier.MID
 
