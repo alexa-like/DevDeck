@@ -67,7 +67,78 @@ object CliProviderCatalog {
       defaultTimeoutSeconds = 120,
     )
 
-  val DEFAULT_DEFINITIONS: List<CliProviderDefinition> = listOf(OPENCODE, KILO)
+  val CLAUDE =
+    CliProviderDefinition(
+      cliId = "claude",
+      providerId = "cli-claude",
+      slug = "claude-code-cli",
+      displayName = "Claude Code CLI",
+      binaryName = "claude",
+      configEnvVar = "CLAUDE_CONFIG_CONTENT",
+      authStoreHint = "~/.claude/config.json",
+      installHint = "npm install -g @anthropic-ai/claude-code",
+      npmPackageName = "@anthropic-ai/claude-code",
+      defaultTimeoutSeconds = 120,
+    )
+
+  val ANTIGRAVITY =
+    CliProviderDefinition(
+      cliId = "antigravity",
+      providerId = "cli-antigravity",
+      slug = "antigravity-cli",
+      displayName = "Google Antigravity CLI",
+      binaryName = "agy",
+      configEnvVar = "ANTIGRAVITY_CONFIG_CONTENT",
+      authStoreHint = "~/.config/antigravity/auth.json",
+      installHint = "npm install -g @google/antigravity-cli",
+      npmPackageName = "@google/antigravity-cli",
+      defaultTimeoutSeconds = 120,
+    )
+
+  val CODEX =
+    CliProviderDefinition(
+      cliId = "codex",
+      providerId = "cli-codex",
+      slug = "codex-cli",
+      displayName = "OpenAI Codex CLI",
+      binaryName = "codex",
+      configEnvVar = "CODEX_CONFIG_CONTENT",
+      authStoreHint = "~/.codex/auth.json",
+      installHint = "npm install -g @openai/codex",
+      npmPackageName = "@openai/codex",
+      defaultTimeoutSeconds = 120,
+    )
+
+  val DEEPSEEK =
+    CliProviderDefinition(
+      cliId = "deepseek",
+      providerId = "cli-deepseek",
+      slug = "deepseek-cli",
+      displayName = "DeepSeek CLI",
+      binaryName = "deepseek",
+      configEnvVar = "DEEPSEEK_CONFIG_CONTENT",
+      authStoreHint = "~/.deepseek/config.json",
+      installHint = "npm install -g deepseek-cli",
+      npmPackageName = "deepseek-cli",
+      defaultTimeoutSeconds = 120,
+    )
+
+  val AIDER =
+    CliProviderDefinition(
+      cliId = "aider",
+      providerId = "cli-aider",
+      slug = "aider-cli",
+      displayName = "Aider CLI",
+      binaryName = "aider",
+      configEnvVar = "AIDER_CONFIG_CONTENT",
+      authStoreHint = "~/.aider.conf.yml",
+      installHint = "pip install -U aider-chat",
+      npmPackageName = "",
+      defaultTimeoutSeconds = 180,
+    )
+
+  val DEFAULT_DEFINITIONS: List<CliProviderDefinition> =
+    listOf(OPENCODE, KILO, CLAUDE, ANTIGRAVITY, CODEX, DEEPSEEK, AIDER)
 }
 
 data class CliProviderConfig(
@@ -114,7 +185,6 @@ data class CliProviderRuntimeState(
   val isReady: Boolean
     get() =
       installStatus == CliInstallStatus.INSTALLED &&
-        authStatus == CliAuthStatus.SIGNED_IN &&
         !resolvedBinaryPath.isNullOrBlank()
 }
 

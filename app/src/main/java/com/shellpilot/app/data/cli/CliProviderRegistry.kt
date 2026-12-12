@@ -153,12 +153,7 @@ class CliProviderRegistry(
 
       val binaryPath = binaryProbe.resolvedBinaryPath
       val authResult = adapter.checkAuthStatus(executor, binaryPath, currentConfig)
-      val modelsResult =
-        if (authResult.authStatus == CliAuthStatus.SIGNED_IN) {
-          adapter.listModels(executor, binaryPath, currentConfig, refresh = false)
-        } else {
-          Result.success(emptyList())
-        }
+      val modelsResult = adapter.listModels(executor, binaryPath, currentConfig, refresh = false)
 
       val discovered =
         modelsResult.getOrElse {
@@ -167,17 +162,13 @@ class CliProviderRegistry(
       val errKind =
         when {
           authResult.errorKind != CliErrorKind.NONE -> authResult.errorKind
-          authResult.authStatus == CliAuthStatus.SIGNED_OUT -> CliErrorKind.NOT_AUTHENTICATED
           binaryProbe.errorKind != CliErrorKind.NONE -> binaryProbe.errorKind
           else -> CliErrorKind.NONE
         }
       val errMsg =
         authResult.errorMessage
-          ?: if (authResult.authStatus == CliAuthStatus.SIGNED_OUT) {
-            "Signed out. Sign in with ${adapter.definition.displayName} to enable its models."
-          } else {
-            modelsResult.exceptionOrNull()?.message ?: binaryProbe.errorMessage
-          }
+          ?: modelsResult.exceptionOrNull()?.message
+          ?: binaryProbe.errorMessage
 
       var configChanged = false
       updateState(cliId) { state ->
@@ -242,7 +233,8 @@ class CliProviderRegistry(
       adapters[cliId]
         ?: return Result.failure(IllegalArgumentException("Unknown CLI provider '$cliId'."))
     val pkgName = adapter.definition.npmPackageName.trim()
-    if (pkgName.isEmpty()) {
+    val isPip = adapter.definition.installHint.startsWith("pip")
+    if (pkgName.isEmpty() && !isPip) {
       return Result.failure(
         IllegalStateException("In-app installation is unavailable for ${adapter.definition.displayName}.")
       )
@@ -302,88 +294,25 @@ class CliProviderRegistry(
       updateState(cliId) {
         it.copy(
           isInstalling = true,
-          installLogLines = listOf("Preparing installation for $pkgName..."),
+          installLogLines = listOf("Preparing installation for ${if (isPip) adapter.definition.displayName else pkgName}..."),
           lastError = null,
           lastErrorKind = CliErrorKind.NONE,
         )
       }
 
       try {
-        var installedByFastNativePath = false
-        if (packageInstaller != null) {
-          val outcome =
-            packageInstaller.installPackage(
-              packageName = pkgName,
-              binaryName = adapter.definition.binaryName,
-            ) { line ->
-              recordLogLine(line)
-            }
-          when (outcome) {
-            is CliPackageInstallOutcome.Installed -> {
-              installedByFastNativePath = true
-              recordLogLine(
-                "Installed $pkgName@${outcome.version} -> ${outcome.resolvedBinaryPath}. Verifying in PRoot...",
-                forceEmit = true,
-              )
-              flushFinalLogs()
-            }
-            is CliPackageInstallOutcome.FallbackToNpm -> {
-              recordLogLine("Fast installer fallback: ${outcome.reason}", forceEmit = true)
-            }
-          }
-        }
-
-        if (!installedByFastNativePath) {
-          recordLogLine("Checking npm inside PRoot...", forceEmit = true)
-          val npmCheck =
-            executor.runBuffered(
-              CliExecutionSpec(
-                command =
-                  "export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:/usr/local/bin:\$PATH\"; " +
-                    "NPM_BIN=\"\$(command -v npm 2>/dev/null || true)\"; " +
-                    "if [ -z \"\$NPM_BIN\" ]; then exit 127; fi; " +
-                    "echo \"\$NPM_BIN\"; " +
-                    "\"\$NPM_BIN\" --version 2>&1",
-                timeoutMs = 20_000L,
-              )
-            )
-          if (npmCheck.exitCode != 0 || npmCheck.stdout.trim().isEmpty()) {
-            val brokenDetail =
-              (npmCheck.stderr.ifBlank { npmCheck.stdout })
-                .lines()
-                .map { CliCommandSafety.stripAnsi(it).trim() }
-                .lastOrNull { line ->
-                  line.isNotBlank() &&
-                    !(line.startsWith("/") && !line.contains(' ') && !line.contains(':'))
-                }
-            val msg =
-              if (brokenDetail != null && npmCheck.exitCode != 0 && npmCheck.exitCode != 127) {
-                "npm in Ubuntu PRoot failed to start ($brokenDetail). Repair Developer Packages in Runtime Setup."
-              } else {
-                "npm is not installed inside Ubuntu PRoot. Install Developer Packages (Node.js/npm) in Runtime Setup first."
-              }
-            updateState(cliId) {
-              it.copy(
-                isInstalling = false,
-                lastError = msg,
-                lastErrorKind = CliErrorKind.MISSING_BINARY,
-              )
-            }
-            return@withLock Result.failure(CliInvocationException(CliErrorKind.MISSING_BINARY, msg))
-          }
-
+        if (isPip) {
+          val pipTarget =
+            adapter.definition.installHint
+              .removePrefix("pip install -U ")
+              .removePrefix("pip install ")
+              .trim()
+          recordLogLine("Running in PRoot: ${adapter.definition.installHint}...", forceEmit = true)
           val installCmd =
             "export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:/usr/local/bin:\$PATH\"; " +
-              "export HOME=\"/root\" NO_COLOR=1 NODE_OPTIONS=\"\${NODE_OPTIONS:---dns-result-order=ipv4first}\"; " +
-              "export npm_config_prefix=\"/root/.npm-global\" npm_config_cache=\"/root/.npm\"; " +
-              "export npm_config_fund=false npm_config_audit=false npm_config_update_notifier=false npm_config_progress=false; " +
-              "export npm_config_fetch_retries=3 npm_config_fetch_retry_mintimeout=1500 npm_config_fetch_retry_maxtimeout=10000 npm_config_fetch_timeout=30000 npm_config_maxsockets=4; " +
-              "mkdir -p \"\$HOME/.npm-global/lib/node_modules\" \"\$HOME/.npm/_logs\"; " +
-              "find \"\$HOME/.npm-global/lib/node_modules\" -maxdepth 2 -mindepth 1 -type d -name '.*' ! -name '.bin' -exec rm -rf {} + 2>/dev/null || true; " +
-              "rm -rf \"\$HOME/.npm/_locks\" 2>/dev/null || true; " +
-              "npm install -g ${CliCommandSafety.shellQuote(pkgName)} --no-audit --no-fund --progress=false --foreground-scripts --loglevel=http"
-          recordLogLine("Running: ${adapter.definition.installHint}", forceEmit = true)
-
+              "export HOME=\"/root\" NO_COLOR=1; " +
+              "pip3 install --break-system-packages -U ${CliCommandSafety.shellQuote(pipTarget)} 2>&1 || " +
+              "pip install --break-system-packages -U ${CliCommandSafety.shellQuote(pipTarget)} 2>&1"
           val exitCode =
             executor.runStreaming(
               CliExecutionSpec(
@@ -394,7 +323,6 @@ class CliProviderRegistry(
             ) { _, rawLine ->
               recordLogLine(rawLine)
             }
-
           val finalLogs = flushFinalLogs()
           if (exitCode != 0) {
             val errDetail = extractMeaningfulInstallError(finalLogs, exitCode)
@@ -415,6 +343,114 @@ class CliProviderRegistry(
               )
             )
           }
+        } else {
+          var installedByFastNativePath = false
+          if (packageInstaller != null) {
+            val outcome =
+              packageInstaller.installPackage(
+                packageName = pkgName,
+                binaryName = adapter.definition.binaryName,
+              ) { line ->
+                recordLogLine(line)
+              }
+            when (outcome) {
+              is CliPackageInstallOutcome.Installed -> {
+                installedByFastNativePath = true
+                recordLogLine(
+                  "Installed $pkgName@${outcome.version} -> ${outcome.resolvedBinaryPath}. Verifying in PRoot...",
+                  forceEmit = true,
+                )
+                flushFinalLogs()
+              }
+              is CliPackageInstallOutcome.FallbackToNpm -> {
+                recordLogLine("Fast installer fallback: ${outcome.reason}", forceEmit = true)
+              }
+            }
+          }
+
+          if (!installedByFastNativePath) {
+            recordLogLine("Checking npm inside PRoot...", forceEmit = true)
+            val npmCheck =
+              executor.runBuffered(
+                CliExecutionSpec(
+                  command =
+                    "export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:/usr/local/bin:\$PATH\"; " +
+                      "NPM_BIN=\"\$(command -v npm 2>/dev/null || true)\"; " +
+                      "if [ -z \"\$NPM_BIN\" ]; then exit 127; fi; " +
+                      "echo \"\$NPM_BIN\"; " +
+                      "\"\$NPM_BIN\" --version 2>&1",
+                  timeoutMs = 20_000L,
+                )
+              )
+            if (npmCheck.exitCode != 0 || npmCheck.stdout.trim().isEmpty()) {
+              val brokenDetail =
+                (npmCheck.stderr.ifBlank { npmCheck.stdout })
+                  .lines()
+                  .map { CliCommandSafety.stripAnsi(it).trim() }
+                  .lastOrNull { line ->
+                    line.isNotBlank() &&
+                      !(line.startsWith("/") && !line.contains(' ') && !line.contains(':'))
+                  }
+              val msg =
+                if (brokenDetail != null && npmCheck.exitCode != 0 && npmCheck.exitCode != 127) {
+                  "npm in Ubuntu PRoot failed to start ($brokenDetail). Repair Developer Packages in Runtime Setup."
+                } else {
+                  "npm is not installed inside Ubuntu PRoot. Install Developer Packages (Node.js/npm) in Runtime Setup first."
+                }
+              updateState(cliId) {
+                it.copy(
+                  isInstalling = false,
+                  lastError = msg,
+                  lastErrorKind = CliErrorKind.MISSING_BINARY,
+                )
+              }
+              return@withLock Result.failure(CliInvocationException(CliErrorKind.MISSING_BINARY, msg))
+            }
+
+            val installCmd =
+              "export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:/usr/local/bin:\$PATH\"; " +
+                "export HOME=\"/root\" NO_COLOR=1 NODE_OPTIONS=\"\${NODE_OPTIONS:---dns-result-order=ipv4first}\"; " +
+                "export npm_config_prefix=\"/root/.npm-global\" npm_config_cache=\"/root/.npm\"; " +
+                "export npm_config_fund=false npm_config_audit=false npm_config_update_notifier=false npm_config_progress=false; " +
+                "export npm_config_fetch_retries=3 npm_config_fetch_retry_mintimeout=1500 npm_config_fetch_retry_maxtimeout=10000 npm_config_fetch_timeout=30000 npm_config_maxsockets=4; " +
+                "mkdir -p \"\$HOME/.npm-global/lib/node_modules\" \"\$HOME/.npm/_logs\"; " +
+                "find \"\$HOME/.npm-global/lib/node_modules\" -maxdepth 2 -mindepth 1 -type d -name '.*' ! -name '.bin' -exec rm -rf {} + 2>/dev/null || true; " +
+                "rm -rf \"\$HOME/.npm/_locks\" 2>/dev/null || true; " +
+                "npm install -g ${CliCommandSafety.shellQuote(pkgName)} --no-audit --no-fund --progress=false --foreground-scripts --loglevel=http"
+            recordLogLine("Running: ${adapter.definition.installHint}", forceEmit = true)
+
+            val exitCode =
+              executor.runStreaming(
+                CliExecutionSpec(
+                  command = installCmd,
+                  workingDir = "/root",
+                  timeoutMs = 600_000L,
+                )
+              ) { _, rawLine ->
+                recordLogLine(rawLine)
+              }
+
+            val finalLogs = flushFinalLogs()
+            if (exitCode != 0) {
+              val errDetail = extractMeaningfulInstallError(finalLogs, exitCode)
+              updateState(cliId) {
+                it.copy(
+                  isInstalling = false,
+                  installStatus = CliInstallStatus.ERROR,
+                  installLogLines = if (finalLogs.isNotEmpty()) finalLogs else it.installLogLines,
+                  lastError = errDetail,
+                  lastErrorKind = CliErrorKind.PROCESS_FAILED,
+                )
+              }
+              return@withLock Result.failure(
+                CliInvocationException(
+                  kind = CliErrorKind.PROCESS_FAILED,
+                  message = errDetail,
+                  exitCode = exitCode,
+                )
+              )
+            }
+          }
         }
 
         updateState(cliId) { it.copy(isInstalling = false) }
@@ -424,7 +460,7 @@ class CliProviderRegistry(
         } else {
           val errMsg =
             refreshed?.lastError
-              ?: "Installed $pkgName, but '${adapter.definition.binaryName}' was not found in PRoot PATH."
+              ?: "Installed ${if (isPip) adapter.definition.displayName else pkgName}, but '${adapter.definition.binaryName}' was not found in PRoot PATH."
           updateState(cliId) {
             it.copy(
               isInstalling = false,
@@ -506,14 +542,6 @@ class CliProviderRegistry(
               message = "${adapter.definition.displayName} is not installed in PRoot.",
             )
           )
-      if (state.authStatus != CliAuthStatus.SIGNED_IN) {
-        return@withLock Result.failure(
-          CliInvocationException(
-            kind = CliErrorKind.NOT_AUTHENTICATED,
-            message = "Sign in to ${adapter.definition.displayName} before listing models.",
-          )
-        )
-      }
       updateState(cliId) { it.copy(isChecking = true, lastError = null) }
       try {
         val result = adapter.listModels(executor, binaryPath, state.config, refresh = true)
@@ -768,14 +796,7 @@ class CliProviderRegistry(
               message = state?.lastError ?: "${adapter.definition.displayName} is not installed.",
             )
           )
-      if (state.authStatus != CliAuthStatus.SIGNED_IN) {
-        return@withLock Result.failure(
-          CliInvocationException(
-            kind = CliErrorKind.NOT_AUTHENTICATED,
-            message = "Sign in to ${adapter.definition.displayName} before testing prompts.",
-          )
-        )
-      }
+
 
       val chosenModel =
         modelOverride?.trim()?.takeIf { it.isNotEmpty() }
@@ -909,16 +930,13 @@ class CliProviderRegistry(
             state.lastError ?: "Ubuntu PRoot runtime is not ready."
           state.installStatus != CliInstallStatus.INSTALLED || state.resolvedBinaryPath.isNullOrBlank() ->
             state.lastError ?: "${adapter.definition.displayName} is not installed."
-          state.authStatus != CliAuthStatus.SIGNED_IN ->
-            "${adapter.definition.displayName} is signed out."
           else -> "${adapter.definition.displayName} is not ready."
         }
       throw CliInvocationException(
         kind =
           when {
             state?.installStatus == CliInstallStatus.PROOT_NOT_READY -> CliErrorKind.PROOT_NOT_READY
-            state?.installStatus != CliInstallStatus.INSTALLED -> CliErrorKind.MISSING_BINARY
-            else -> CliErrorKind.NOT_AUTHENTICATED
+            else -> CliErrorKind.MISSING_BINARY
           },
         message = reason,
       )

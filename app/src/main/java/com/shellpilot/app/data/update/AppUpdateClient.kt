@@ -30,9 +30,22 @@ class AppUpdateClient(
 ) {
   suspend fun fetchLatestRelease(): AppUpdateRelease =
     withContext(Dispatchers.IO) {
-      val releasesBody = fetchResponseBody(LATEST_RELEASES_API_URL, "application/vnd.github+json")
-      val manifestUrl = latestReleaseManifestUrl(releasesBody)
-      parseReleaseManifest(fetchResponseBody(manifestUrl, "application/json"))
+      val directManifestUrl =
+        "https://github.com/$OWNER/$REPOSITORY/releases/latest/download/app-update.json"
+      try {
+        val body = fetchResponseBody(directManifestUrl, "application/json")
+        return@withContext parseReleaseManifest(body)
+      } catch (directError: Exception) {
+        try {
+          val releasesBody = fetchResponseBody(LATEST_RELEASES_API_URL, "application/vnd.github+json")
+          val manifestUrl = latestReleaseManifestUrl(releasesBody)
+          parseReleaseManifest(fetchResponseBody(manifestUrl, "application/json"))
+        } catch (apiError: Exception) {
+          throw IllegalStateException(
+            directError.message ?: apiError.message ?: "Could not check for app updates."
+          )
+        }
+      }
     }
 
   private fun fetchResponseBody(url: String, accept: String): String {
@@ -374,7 +387,8 @@ class AppUpdateClient(
           uri.port == -1 &&
           uri.rawQuery == null &&
           uri.rawFragment == null &&
-          uri.path.startsWith("/$OWNER/$REPOSITORY/releases/download/")
+          (uri.path.startsWith("/$OWNER/$REPOSITORY/releases/download/") ||
+            uri.path.startsWith("/$OWNER/$REPOSITORY/releases/latest/download/"))
       }.getOrDefault(false)
   }
 }

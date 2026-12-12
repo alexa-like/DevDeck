@@ -64,7 +64,7 @@ class CliProviderRegistryAndGatingTest {
   }
 
   @Test
-  fun `missing, unauthenticated, or PRoot-unready CLI never enters GlobalAuto, ALWAYS_FREE, or deserialize`() =
+  fun `missing or PRoot-unready CLI never enters GlobalAuto, ALWAYS_FREE, or deserialize`() =
     runTest {
       val vault = InMemoryKeyVaultRepository()
       val fakeOpenCode =
@@ -82,24 +82,9 @@ class CliProviderRegistryAndGatingTest {
           definition = CliProviderCatalog.KILO,
           probe =
             CliBinaryProbeResult(
-              installStatus = CliInstallStatus.INSTALLED,
-              resolvedBinaryPath = "/usr/local/bin/kilo",
-              version = "7.8.40",
-            ),
-          auth =
-            CliAuthCheckResult(
-              authStatus = CliAuthStatus.SIGNED_OUT,
-              authDetail = "0 credentials",
-            ),
-          models =
-            listOf(
-              ProviderModelInfo(
-                id = "kilo/kilo-auto/free",
-                displayName = "Kilo Auto Free",
-                tier = ModelTier.FREE,
-                supportsToolCalling = false,
-                isAlwaysFree = true,
-              )
+              installStatus = CliInstallStatus.MISSING,
+              errorKind = CliErrorKind.MISSING_BINARY,
+              errorMessage = "Kilo not installed",
             ),
         )
 
@@ -229,13 +214,12 @@ class CliProviderRegistryAndGatingTest {
           .fetchedModels.first { it.id == "kilo/kilo-auto/free" }.testStatus,
       )
 
-      // Sign out and verify readiness gate disables CLI and resets pinned selection back to GlobalAuto
+      // Sign out and verify CLI remains ready since sign-in is optional
       val logoutRes = registry.logout("kilo")
       assertTrue(logoutRes.isSuccess)
       assertEquals(listOf("Kilo Gateway oauth"), fakeKilo.loggedOutAccounts)
-      assertFalse(registry.runtimeStates.value["kilo"]!!.isReady)
-      assertFalse(vault.observeProviderConfigs().value.first { it.providerId == "cli-kilo" }.isReadyForSelection)
-      assertEquals(ChatModelSelection.GlobalAuto, vault.observeChatModelSelection().value)
+      assertTrue(registry.runtimeStates.value["kilo"]!!.isReady)
+      assertTrue(vault.observeProviderConfigs().value.first { it.providerId == "cli-kilo" }.isReadyForSelection)
     }
 
   @Test

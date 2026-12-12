@@ -480,7 +480,7 @@ private fun CliProviderCard(
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         if (
-          def.npmPackageName.isNotBlank() &&
+          (def.npmPackageName.isNotBlank() || def.installHint.startsWith("pip")) &&
             (state.installStatus == CliInstallStatus.MISSING ||
               state.installStatus == CliInstallStatus.ERROR ||
               state.isInstalling)
@@ -742,6 +742,26 @@ private fun CliProviderCard(
               ),
             modifier = Modifier.fillMaxWidth().testTag("cli_extra_args_input_$cliId"),
           )
+
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            listOf("--print-logs", "--verbose", "--stream", "--pure").forEach { flag ->
+              FilterChip(
+                selected = extraArgsDraft.contains(flag),
+                onClick = {
+                  extraArgsDraft =
+                    if (extraArgsDraft.contains(flag)) {
+                      extraArgsDraft.replace(flag, "").trim()
+                    } else {
+                      if (extraArgsDraft.isBlank()) flag else "$extraArgsDraft $flag"
+                    }
+                },
+                label = { Text(flag) },
+              )
+            }
+          }
 
           OutlinedTextField(
             value = timeoutDraft,

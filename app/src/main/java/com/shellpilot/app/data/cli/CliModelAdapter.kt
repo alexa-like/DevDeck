@@ -126,7 +126,7 @@ class OpenCodeKiloCliAdapter(
         "if [ -x $quoted ]; then echo $quoted; fi"
       } else {
         val bin = CliCommandSafety.shellQuote(definition.binaryName)
-        "export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:\$HOME/.opencode/bin:\$HOME/.kilo/bin:/usr/local/bin:\$PATH\"; command -v $bin 2>/dev/null || true"
+        "export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:\$HOME/.opencode/bin:\$HOME/.kilo/bin:\$HOME/.claude/bin:\$HOME/.antigravity/bin:\$HOME/.codex/bin:\$HOME/.deepseek/bin:/usr/local/bin:\$PATH\"; command -v $bin 2>/dev/null || true"
       }
 
     val lookupResult =
@@ -221,7 +221,14 @@ class OpenCodeKiloCliAdapter(
     binaryPath: String,
     config: CliProviderConfig,
   ): CliAuthCheckResult {
-    val cmd = "${CliCommandSafety.shellQuote(binaryPath)} --pure auth list </dev/null"
+    val cmd =
+      when (definition.cliId) {
+        "opencode", "kilo" -> "${CliCommandSafety.shellQuote(binaryPath)} --pure auth list </dev/null"
+        "claude" -> "${CliCommandSafety.shellQuote(binaryPath)} auth status </dev/null 2>&1 || ${CliCommandSafety.shellQuote(binaryPath)} whoami </dev/null 2>&1 || true"
+        "antigravity", "codex", "deepseek" -> "${CliCommandSafety.shellQuote(binaryPath)} auth list </dev/null 2>&1 || ${CliCommandSafety.shellQuote(binaryPath)} auth status </dev/null 2>&1 || true"
+        "aider" -> "export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:/usr/local/bin:\$PATH\"; if [ -f ~/.aider.conf.yml ] || [ -n \"\$OPENAI_API_KEY\" ] || [ -n \"\$ANTHROPIC_API_KEY\" ] || [ -n \"\$GEMINI_API_KEY\" ] || [ -n \"\$DEEPSEEK_API_KEY\" ]; then echo \"Configured\"; else echo \"0 credentials\"; fi"
+        else -> "${CliCommandSafety.shellQuote(binaryPath)} --version </dev/null 2>&1"
+      }
     val res =
       try {
         executor.runBuffered(
@@ -254,6 +261,10 @@ class OpenCodeKiloCliAdapter(
     refresh: Boolean,
   ): Result<List<ProviderModelInfo>> =
     runCatching {
+      val defaultModels = defaultModelsFor(definition.cliId, definition.providerId)
+      if (definition.cliId !in listOf("opencode", "kilo")) {
+        return@runCatching defaultModels
+      }
       val refreshFlag = if (refresh) " --refresh" else ""
       val cmd = "${CliCommandSafety.shellQuote(binaryPath)} --pure models --verbose$refreshFlag </dev/null"
       val res =
@@ -267,16 +278,30 @@ class OpenCodeKiloCliAdapter(
         val msg = CliCommandSafety.stripAnsi(res.stderr).trim().ifBlank {
           "${definition.displayName} models failed (exit ${res.exitCode})."
         }
+        if (defaultModels.isNotEmpty()) {
+          return@runCatching defaultModels
+        }
         throw CliInvocationException(CliErrorKind.PROCESS_FAILED, msg, exitCode = res.exitCode)
       }
-      parseModelsVerboseOutput(res.stdout, definition.providerId)
+      val parsed = parseModelsVerboseOutput(res.stdout, definition.providerId)
+      if (parsed.isEmpty() && defaultModels.isNotEmpty()) defaultModels else parsed
     }
 
   override fun buildInteractiveLoginSpec(
     binaryPath: String,
     config: CliProviderConfig,
   ): Pair<String, Map<String, String>> {
-    val cmd = "${CliCommandSafety.shellQuote(binaryPath)} --pure auth login"
+    val quoted = CliCommandSafety.shellQuote(binaryPath)
+    val cmd =
+      when (definition.cliId) {
+        "opencode", "kilo" -> "$quoted --pure auth login"
+        "claude" -> "$quoted login"
+        "antigravity" -> "$quoted auth login"
+        "codex" -> "$quoted auth login"
+        "deepseek" -> "$quoted auth login"
+        "aider" -> "$quoted --help"
+        else -> "$quoted auth login"
+      }
     return cmd to emptyMap()
   }
 
@@ -292,11 +317,18 @@ class OpenCodeKiloCliAdapter(
           .mapNotNull { extractLogoutProviderTarget(it) }
           .distinct()
       val commands =
-        if (targets.isEmpty()) {
-          listOf("$quotedBin --pure auth logout </dev/null")
-        } else {
-          targets.map { target ->
-            "$quotedBin --pure auth logout ${CliCommandSafety.shellQuote(target)} </dev/null"
+        when (definition.cliId) {
+          "claude" -> listOf("$quotedBin logout </dev/null 2>&1 || true")
+          "antigravity", "codex", "deepseek" -> listOf("$quotedBin auth logout </dev/null 2>&1 || true")
+          "aider" -> listOf("rm -f ~/.aider.conf.yml")
+          else -> {
+            if (targets.isEmpty()) {
+              listOf("$quotedBin --pure auth logout </dev/null")
+            } else {
+              targets.map { target ->
+                "$quotedBin --pure auth logout ${CliCommandSafety.shellQuote(target)} </dev/null"
+              }
+            }
           }
         }
       for (cmd in commands) {
@@ -307,7 +339,7 @@ class OpenCodeKiloCliAdapter(
               timeoutMs = SHORT_PROBE_TIMEOUT_MS,
             )
           )
-        if (res.exitCode != 0) {
+        if (res.exitCode != 0 && definition.cliId in listOf("opencode", "kilo")) {
           val detail = CliCommandSafety.stripAnsi(res.stderr.ifBlank { res.stdout }).trim()
           throw CliInvocationException(
             kind = CliErrorKind.PROCESS_FAILED,
@@ -337,28 +369,95 @@ class OpenCodeKiloCliAdapter(
 
       val commandParts = buildList {
         add(CliCommandSafety.shellQuote(binaryPath))
-        add("--pure")
-        add("run")
-        add("--format")
-        add("json")
-        add("--agent")
-        add(TOOLS_DISABLED_AGENT_ID)
-        if (resolvedModel != null) {
-          add("-m")
-          add(CliCommandSafety.shellQuote(resolvedModel))
-        }
-        if (thinkingEnabled) {
-          add("--thinking")
-        }
-        val effortVariant = mapEffortToVariant(effort)
-        if (effortVariant != null && safeExtraArgs.none { it == "--variant" || it.startsWith("--variant=") }) {
-          add("--variant")
-          add(effortVariant)
+        when (definition.cliId) {
+          "opencode", "kilo" -> {
+            add("--pure")
+            add("run")
+            add("--format")
+            add("json")
+            add("--agent")
+            add(TOOLS_DISABLED_AGENT_ID)
+            if (resolvedModel != null) {
+              add("-m")
+              add(CliCommandSafety.shellQuote(resolvedModel))
+            }
+            if (thinkingEnabled) {
+              add("--thinking")
+            }
+            val effortVariant = mapEffortToVariant(effort)
+            if (effortVariant != null && safeExtraArgs.none { it == "--variant" || it.startsWith("--variant=") }) {
+              add("--variant")
+              add(effortVariant)
+            }
+          }
+          "claude" -> {
+            add("-p")
+            add(CliCommandSafety.shellQuote(prompt))
+            add("--output-format")
+            add("json")
+            if (resolvedModel != null) {
+              add("--model")
+              add(CliCommandSafety.shellQuote(resolvedModel))
+            }
+          }
+          "antigravity" -> {
+            add("run")
+            add("--format")
+            add("json")
+            if (resolvedModel != null) {
+              add("-m")
+              add(CliCommandSafety.shellQuote(resolvedModel))
+            }
+          }
+          "codex" -> {
+            add("run")
+            add("--format")
+            add("json")
+            if (resolvedModel != null) {
+              add("-m")
+              add(CliCommandSafety.shellQuote(resolvedModel))
+            }
+          }
+          "deepseek" -> {
+            add("chat")
+            add("--format")
+            add("json")
+            if (resolvedModel != null) {
+              add("-m")
+              add(CliCommandSafety.shellQuote(resolvedModel))
+            }
+          }
+          "aider" -> {
+            add("--message")
+            add(CliCommandSafety.shellQuote(prompt))
+            add("--no-git")
+            add("--yes-always")
+            if (resolvedModel != null) {
+              add("--model")
+              add(CliCommandSafety.shellQuote(resolvedModel))
+            }
+          }
+          else -> {
+            add("run")
+            add("--format")
+            add("json")
+            if (resolvedModel != null) {
+              add("-m")
+              add(CliCommandSafety.shellQuote(resolvedModel))
+            }
+          }
         }
         safeExtraArgs.forEach { add(CliCommandSafety.shellQuote(it)) }
       }
       val fullCommand = commandParts.joinToString(" ")
-      val env = mapOf(definition.configEnvVar to TOOLS_DISABLED_CONFIG_JSON)
+      val env =
+        if (definition.configEnvVar.isNotEmpty()) {
+          mapOf(definition.configEnvVar to TOOLS_DISABLED_CONFIG_JSON)
+        } else {
+          emptyMap()
+        }
+      val stdinToSend =
+        if (definition.cliId in listOf("claude", "aider")) null else prompt
 
       val textBuilder = StringBuilder()
       val reasoningBuilder = StringBuilder()
@@ -374,7 +473,7 @@ class OpenCodeKiloCliAdapter(
             workingDir = workingDir,
             projectId = projectId,
             extraEnv = env,
-            stdinText = prompt,
+            stdinText = stdinToSend,
             timeoutMs = config.sanitizedTimeoutSeconds * 1000L,
           )
         ) { isStderr, rawLine ->
@@ -388,36 +487,68 @@ class OpenCodeKiloCliAdapter(
             return@runStreaming
           }
 
-          val eventJson = parseJsonObjectLine(cleanLine) ?: return@runStreaming
-          when (eventJson.optString("type")) {
-            "text" -> {
-              val text = eventJson.optJSONObject("part")?.optString("text").orEmpty()
-              if (text.isNotEmpty()) {
-                textBuilder.append(text)
-                onEvent(LlmStreamEvent.TextDelta(text))
+          val eventJson = parseJsonObjectLine(cleanLine)
+          if (eventJson != null) {
+            when (eventJson.optString("type")) {
+              "text" -> {
+                val text = eventJson.optJSONObject("part")?.optString("text")
+                  ?: eventJson.optString("text").takeIf { it.isNotEmpty() }
+                  ?: eventJson.optString("content").takeIf { it.isNotEmpty() }
+                if (!text.isNullOrEmpty()) {
+                  textBuilder.append(text)
+                  onEvent(LlmStreamEvent.TextDelta(text))
+                }
               }
-            }
-            "reasoning" -> {
-              val reasoning = eventJson.optJSONObject("part")?.optString("text").orEmpty()
-              if (reasoning.isNotEmpty()) {
-                reasoningBuilder.append(reasoning)
-                onEvent(LlmStreamEvent.ReasoningDelta(reasoning))
+              "content_block_delta" -> {
+                val text = eventJson.optJSONObject("delta")?.optString("text").orEmpty()
+                if (text.isNotEmpty()) {
+                  textBuilder.append(text)
+                  onEvent(LlmStreamEvent.TextDelta(text))
+                }
               }
-            }
-            "step_finish" -> {
-              val tokensObj = eventJson.optJSONObject("part")?.optJSONObject("tokens")
-              if (tokensObj != null) {
-                val inTok = tokensObj.optInt("input", -1).takeIf { it >= 0 }
-                val outTok = tokensObj.optInt("output", -1).takeIf { it >= 0 }
-                if (inTok != null) inputTokens = (inputTokens ?: 0) + inTok
-                if (outTok != null) outputTokens = (outputTokens ?: 0) + outTok
-                if (inTok != null || outTok != null) {
-                  onEvent(LlmStreamEvent.Usage(inputTokens = inTok, outputTokens = outTok))
+              "reasoning" -> {
+                val reasoning = eventJson.optJSONObject("part")?.optString("text")
+                  ?: eventJson.optString("reasoning").takeIf { it.isNotEmpty() }
+                  ?: eventJson.optJSONObject("delta")?.optString("reasoning_content").orEmpty()
+                if (reasoning.isNotEmpty()) {
+                  reasoningBuilder.append(reasoning)
+                  onEvent(LlmStreamEvent.ReasoningDelta(reasoning))
+                }
+              }
+              "step_finish", "message_delta" -> {
+                val tokensObj = eventJson.optJSONObject("part")?.optJSONObject("tokens")
+                  ?: eventJson.optJSONObject("usage")
+                if (tokensObj != null) {
+                  val inTok = tokensObj.optInt("input", -1).takeIf { it >= 0 }
+                    ?: tokensObj.optInt("input_tokens", -1).takeIf { it >= 0 }
+                  val outTok = tokensObj.optInt("output", -1).takeIf { it >= 0 }
+                    ?: tokensObj.optInt("output_tokens", -1).takeIf { it >= 0 }
+                  if (inTok != null) inputTokens = (inputTokens ?: 0) + inTok
+                  if (outTok != null) outputTokens = (outputTokens ?: 0) + outTok
+                  if (inTok != null || outTok != null) {
+                    onEvent(LlmStreamEvent.Usage(inputTokens = inTok, outputTokens = outTok))
+                  }
+                }
+              }
+              "error" -> {
+                streamError = classifyJsonErrorEvent(eventJson)
+              }
+              else -> {
+                val topText = eventJson.optString("response").ifEmpty {
+                  eventJson.optString("output").ifEmpty {
+                    eventJson.optString("result")
+                  }
+                }
+                if (topText.isNotEmpty()) {
+                  textBuilder.append(topText)
+                  onEvent(LlmStreamEvent.TextDelta(topText))
                 }
               }
             }
-            "error" -> {
-              streamError = classifyJsonErrorEvent(eventJson)
+          } else {
+            if (definition.cliId == "aider" && !cleanLine.startsWith("//") && !cleanLine.startsWith("Debugger listening")) {
+              textBuilder.appendLine(cleanLine)
+              onEvent(LlmStreamEvent.TextDelta(cleanLine + "\n"))
             }
           }
         }
@@ -720,6 +851,60 @@ class OpenCodeKiloCliAdapter(
           ),
       )
     }
+
+    internal fun defaultModelsFor(cliId: String, providerId: String): List<ProviderModelInfo> =
+      when (cliId) {
+        "opencode" ->
+          listOf(
+            synthesizePlainCliModel("openai/gpt-5.4-mini", providerId),
+            synthesizePlainCliModel("openai/gpt-5-nano", providerId),
+            synthesizePlainCliModel("anthropic/claude-3-7-sonnet", providerId),
+            synthesizePlainCliModel("google/gemini-2.0-flash", providerId),
+          )
+        "kilo" ->
+          listOf(
+            synthesizePlainCliModel("kilo/free", providerId),
+            synthesizePlainCliModel("anthropic/claude-3-7-sonnet", providerId),
+            synthesizePlainCliModel("google/gemini-2.5-pro", providerId),
+            synthesizePlainCliModel("deepseek/deepseek-r1", providerId),
+          )
+        "claude" ->
+          listOf(
+            synthesizePlainCliModel("claude-3-7-sonnet-20250219", providerId),
+            synthesizePlainCliModel("claude-3-5-sonnet-20241022", providerId),
+            synthesizePlainCliModel("claude-3-5-haiku-20241022", providerId),
+            synthesizePlainCliModel("claude-3-opus-20240229", providerId),
+          )
+        "antigravity" ->
+          listOf(
+            synthesizePlainCliModel("gemini-2.5-pro", providerId),
+            synthesizePlainCliModel("gemini-2.5-flash", providerId),
+            synthesizePlainCliModel("gemini-2.0-flash", providerId),
+            synthesizePlainCliModel("gemini-2.0-flash-thinking-exp", providerId),
+          )
+        "codex" ->
+          listOf(
+            synthesizePlainCliModel("gpt-4o", providerId),
+            synthesizePlainCliModel("gpt-4o-mini", providerId),
+            synthesizePlainCliModel("o3-mini", providerId),
+            synthesizePlainCliModel("o1", providerId),
+            synthesizePlainCliModel("gpt-4.5-preview", providerId),
+          )
+        "deepseek" ->
+          listOf(
+            synthesizePlainCliModel("deepseek-chat", providerId),
+            synthesizePlainCliModel("deepseek-reasoner", providerId),
+            synthesizePlainCliModel("deepseek-r1", providerId),
+          )
+        "aider" ->
+          listOf(
+            synthesizePlainCliModel("claude-3-7-sonnet-20250219", providerId),
+            synthesizePlainCliModel("gpt-4o", providerId),
+            synthesizePlainCliModel("deepseek/deepseek-r1", providerId),
+            synthesizePlainCliModel("gemini/gemini-2.0-flash", providerId),
+          )
+        else -> emptyList()
+      }
 
     internal fun parseJsonObjectLine(line: String): JSONObject? {
       if (!line.startsWith("{") || !line.endsWith("}")) return null

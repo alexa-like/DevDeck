@@ -365,6 +365,101 @@ class OpenCodeAndKiloAdapterTest {
     assertEquals(LlmStreamEvent.Finished, events.last())
   }
 
+  @Test
+  fun `CliProviderCatalog defines all 7 CLI providers with unique cliId and providerId`() {
+    val defs = CliProviderCatalog.DEFAULT_DEFINITIONS
+    assertEquals(7, defs.size)
+    val cliIds = defs.map { it.cliId }
+    assertEquals(listOf("opencode", "kilo", "claude", "antigravity", "codex", "deepseek", "aider"), cliIds)
+    val providerIds = defs.map { it.providerId }
+    assertEquals(7, providerIds.distinct().size)
+  }
+
+  @Test
+  fun `adapters for all 7 CLIs produce default flagship models without probing`() = runTest {
+    val fakeExecutor = RecordingCliExecutor()
+    val defs = CliProviderCatalog.DEFAULT_DEFINITIONS
+
+    for (def in defs) {
+      val adapter = OpenCodeKiloCliAdapter(def)
+      val modelsResult = adapter.listModels(
+        executor = fakeExecutor,
+        binaryPath = "/bin/${def.binaryName}",
+        config = CliProviderConfig(cliId = def.cliId),
+      )
+      assertTrue("Models for ${def.cliId} should succeed", modelsResult.isSuccess)
+      val models = modelsResult.getOrThrow()
+      assertTrue("Models for ${def.cliId} should not be empty", models.isNotEmpty())
+    }
+  }
+
+  @Test
+  fun `Claude Code adapter builds -p command and parses Claude JSON stream`() = runTest {
+    val fakeExecutor =
+      RecordingCliExecutor(
+        streamLines =
+          listOf(
+            false to """{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello from Claude"}}""",
+            false to """{"type":"message_delta","usage":{"output_tokens":12}}""",
+          ),
+      )
+    val adapter = OpenCodeKiloCliAdapter(CliProviderCatalog.CLAUDE)
+    val events = mutableListOf<LlmStreamEvent>()
+
+    val result =
+      adapter.runStreamingTurn(
+        executor = fakeExecutor,
+        binaryPath = "/root/.npm-global/bin/claude",
+        config = CliProviderConfig(cliId = "claude"),
+        modelId = "claude-3-7-sonnet-20250219",
+        prompt = "Explain quantum computing",
+        workingDir = "/root",
+      ) { events.add(it) }
+
+    assertTrue(result.isSuccess)
+    val turn = result.getOrThrow()
+    assertEquals("Hello from Claude", turn.text)
+    assertEquals(12, turn.outputTokens)
+    val executedCmd = fakeExecutor.lastStreamingSpec!!.command
+    assertTrue(executedCmd.contains("-p 'Explain quantum computing'"))
+    assertTrue(executedCmd.contains("--output-format json"))
+    assertTrue(executedCmd.contains("--model 'claude-3-7-sonnet-20250219'"))
+  }
+
+  @Test
+  fun `Aider adapter builds --message command and streams plain text lines`() = runTest {
+    val fakeExecutor =
+      RecordingCliExecutor(
+        streamLines =
+          listOf(
+            false to "Applied changes to src/main.rs",
+            false to "All unit tests passed successfully.",
+          ),
+      )
+    val adapter = OpenCodeKiloCliAdapter(CliProviderCatalog.AIDER)
+    val events = mutableListOf<LlmStreamEvent>()
+
+    val result =
+      adapter.runStreamingTurn(
+        executor = fakeExecutor,
+        binaryPath = "/usr/local/bin/aider",
+        config = CliProviderConfig(cliId = "aider"),
+        modelId = "gpt-4o",
+        prompt = "Fix the build",
+        workingDir = "/root",
+      ) { events.add(it) }
+
+    assertTrue(result.isSuccess)
+    val turn = result.getOrThrow()
+    assertTrue(turn.text.contains("Applied changes to src/main.rs"))
+    assertTrue(turn.text.contains("All unit tests passed successfully."))
+    val executedCmd = fakeExecutor.lastStreamingSpec!!.command
+    assertTrue(executedCmd.contains("--message 'Fix the build'"))
+    assertTrue(executedCmd.contains("--no-git"))
+    assertTrue(executedCmd.contains("--yes-always"))
+    assertTrue(executedCmd.contains("--model 'gpt-4o'"))
+  }
+
   private class RecordingCliExecutor(
     private val envStatus: CliEnvironmentStatus = CliEnvironmentStatus(isReady = true),
     private val streamLines: List<Pair<Boolean, String>> = emptyList(),

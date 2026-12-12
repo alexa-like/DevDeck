@@ -72,6 +72,11 @@ fun ProviderBrandAvatar(
         "ai-horde" -> Canvas(modifier = Modifier.fillMaxSize()) { drawAiHordeMark(style.glyphColor) }
         "cli-opencode" -> Canvas(modifier = Modifier.fillMaxSize()) { drawCliTerminalMark(style.glyphColor) }
         "cli-kilo" -> Canvas(modifier = Modifier.fillMaxSize()) { drawKiloMark(style.glyphColor) }
+        "cli-claude" -> Canvas(modifier = Modifier.fillMaxSize()) { drawAnthropicMark(style.glyphColor) }
+        "cli-antigravity" -> Canvas(modifier = Modifier.fillMaxSize()) { drawGeminiSparkle() }
+        "cli-codex" -> Canvas(modifier = Modifier.fillMaxSize()) { drawOpenAiMark(style.glyphColor) }
+        "cli-deepseek" -> Canvas(modifier = Modifier.fillMaxSize()) { drawDeepSeekMark(style.glyphColor) }
+        "cli-aider" -> Canvas(modifier = Modifier.fillMaxSize()) { drawCliTerminalMark(style.glyphColor) }
         else -> {
           val initials =
             displayName
@@ -241,6 +246,36 @@ private fun resolveBrandStyle(providerId: String): BrandVisualStyle =
         containerColor = Color(0xFF2E1065),
         borderColor = Color(0xFFA855F7),
         glyphColor = Color(0xFFF3E8FF),
+      )
+    "cli-claude" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFFCC6848),
+        borderColor = Color(0xFFE48667),
+        glyphColor = Color(0xFFFFF8F3),
+      )
+    "cli-antigravity" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF1D3557),
+        borderColor = Color(0xFF4F8FF7),
+        glyphColor = Color(0xFF93C5FD),
+      )
+    "cli-codex" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF0E7C66),
+        borderColor = Color(0xFF19A98C),
+        glyphColor = Color.White,
+      )
+    "cli-deepseek" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF1E40AF),
+        borderColor = Color(0xFF60A5FA),
+        glyphColor = Color(0xFFEFF6FF),
+      )
+    "cli-aider" ->
+      BrandVisualStyle(
+        containerColor = Color(0xFF4A1D96),
+        borderColor = Color(0xFFA78BFA),
+        glyphColor = Color(0xFFE9D5FF),
       )
     "orcarouter" ->
       BrandVisualStyle(
