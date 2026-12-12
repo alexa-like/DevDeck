@@ -43,7 +43,7 @@ internal class VercelOAuthPkce(
   fun beginAuthorization(backendBaseUrl: String): String {
     val normalizedBase = backendBaseUrl.trim().trimEnd('/')
     require(normalizedBase.startsWith("https://") || normalizedBase.startsWith("http://localhost") || normalizedBase.startsWith("http://127.0.0.1")) {
-      "Configure a valid HTTPS ShellPilot backend URL first."
+      "Configure a valid HTTPS DevDeck backend URL first."
     }
     val verifier = randomBase64Url(secureRandom, 32)
     val state = randomBase64Url(secureRandom, 32)

@@ -20,7 +20,7 @@ class ShellPilotApplication : Application() {
       SupervisorJob() +
         Dispatchers.IO +
         CoroutineExceptionHandler { _, t ->
-          Log.e("ShellPilotApplication", "Unhandled appScope error", t)
+          Log.e("DevDeckApplication", "Unhandled appScope error", t)
         }
     )
   private var startedActivityCount = 0

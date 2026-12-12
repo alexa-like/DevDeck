@@ -767,7 +767,7 @@ class SandboxTerminalClient(
             )
           prootRunner == null ->
             throw IllegalStateException(
-              "On-device Ubuntu is unavailable in this app process. Restart ShellPilot and retry."
+              "On-device Ubuntu is unavailable in this app process. Restart DevDeck and retry."
             )
           !prootRunner.isReadyForExecution() ->
             throw IllegalStateException(

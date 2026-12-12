@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">ShellPilot</string>
+    <string name="app_name">DevDeck</string>
     <string name="cd_toggle_theme">Toggle light or dark theme</string>
     <string name="cd_switch_project">Switch active project</string>
     <string name="cd_open_approvals">Review pending approvals</string>
@@ -125,11 +125,11 @@
     <string name="ai_dashboard_title">AI Provider &amp; Usage Graph</string>
     <string name="ai_dashboard_subtitle">Live provider rankings, token usage, and non-responding models</string>
     <string name="action_retest_unresponsive">Re-test Unresponsive</string>
-    <string name="agent_bg_status_channel_name">ShellPilot Background Execution</string>
+    <string name="agent_bg_status_channel_name">DevDeck Background Execution</string>
     <string name="agent_bg_status_channel_desc">Keeps autonomous coding agent tasks and floating JARVIS status running smoothly when minimized</string>
     <string name="agent_bg_alerts_channel_name">Agent Approvals &amp; Alerts</string>
     <string name="agent_bg_alerts_channel_desc">High-priority prompts for tool permissions, completed tasks, and app updates</string>
-    <string name="agent_bg_notif_title">ShellPilot Running in Background</string>
+    <string name="agent_bg_notif_title">DevDeck Running in Background</string>
     <string name="action_stop_background">Stop</string>
     <string name="action_session_short">Session</string>
     <string name="action_dismiss">Dismiss</string>
@@ -142,7 +142,7 @@
     <string name="runtime_notif_packages_progress_title">Installing Developer Packages</string>
     <string name="runtime_notif_updates_progress_title">Updating Ubuntu Packages</string>
     <string name="runtime_notif_ubuntu_done_title">Ubuntu 24.04 Ready</string>
-    <string name="runtime_notif_ubuntu_done_body">Base Linux container installed. Open ShellPilot to install developer packages.</string>
+    <string name="runtime_notif_ubuntu_done_body">Base Linux container installed. Open DevDeck to install developer packages.</string>
     <string name="runtime_notif_packages_done_title">Developer Packages Ready</string>
     <string name="runtime_notif_packages_done_body">Node.js, npm, Python 3, Git, and build tools are installed and verified.</string>
     <string name="runtime_notif_updates_done_title">Ubuntu Updates Installed</string>
@@ -150,5 +150,5 @@
     <string name="runtime_notif_ubuntu_fail_title">Ubuntu Setup Failed</string>
     <string name="runtime_notif_packages_fail_title">Package Install Failed</string>
     <string name="runtime_notif_updates_fail_title">Ubuntu Update Failed</string>
-    <string name="runtime_notif_generic_fail_body">Open Runtime Setup in ShellPilot to view details and retry.</string>
+    <string name="runtime_notif_generic_fail_body">Open Runtime Setup in DevDeck to view details and retry.</string>
 </resources>

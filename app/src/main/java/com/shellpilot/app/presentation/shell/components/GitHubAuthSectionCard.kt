@@ -92,7 +92,7 @@ internal fun GitHubAuthSectionCard(
       when (authState) {
         is GitHubAuthState.AwaitingDeviceAuthorization -> {
           Text(
-            text = "Enter this one-time code on GitHub to authorize ShellPilot:",
+            text = "Enter this one-time code on GitHub to authorize DevDeck:",
             style = MaterialTheme.typography.bodySmall,
             color = ShellTheme.colors.secondaryText,
           )
@@ -298,7 +298,7 @@ internal fun GitHubAuthSectionCard(
               is GitHubAuthState.Error -> authState.message
               GitHubAuthState.Authenticating -> "Starting direct GitHub device sign-in..."
               GitHubAuthState.SignedOut ->
-                "Sign in directly with GitHub. You will approve ShellPilot using a one-time device code."
+                "Sign in directly with GitHub. You will approve DevDeck using a one-time device code."
               is GitHubAuthState.AwaitingDeviceAuthorization -> ""
               is GitHubAuthState.Connected -> ""
             }

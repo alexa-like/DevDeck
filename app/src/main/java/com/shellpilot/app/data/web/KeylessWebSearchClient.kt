@@ -331,7 +331,7 @@ class KeylessWebSearchClient(
     const val MAX_QUERY_LENGTH = 400
     const val MAX_RESULTS = 5
 
-    private const val APP_TITLE = "ShellPilot Android"
+    private const val APP_TITLE = "DevDeck Android"
     private const val CLIENT_VERSION = "1.0"
     private const val JSON_RPC_VERSION = "2.0"
     private const val MCP_PROTOCOL_VERSION = "2025-03-26"
@@ -345,7 +345,7 @@ class KeylessWebSearchClient(
     private const val MAX_URL_LENGTH = 2_048
     private const val MAX_FIELD_LENGTH = 1_200
     private const val MAX_RESPONSE_BYTES = 524_288L
-    private const val USER_AGENT = "ShellPilot-Android/1.0"
+    private const val USER_AGENT = "DevDeck-Android/1.0"
     private const val KEENABLE_TIMEOUT_SECONDS = 8L
     private const val PARALLEL_TIMEOUT_SECONDS = 12L
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()

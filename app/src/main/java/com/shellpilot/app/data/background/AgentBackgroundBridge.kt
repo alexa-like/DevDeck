@@ -94,7 +94,7 @@ object AgentBackgroundBridge {
   private val _appUpdateState = MutableStateFlow(AppUpdateState())
   val appUpdateState: StateFlow<AppUpdateState> = _appUpdateState.asStateFlow()
 
-  private val _activeProjectName = MutableStateFlow("ShellPilot")
+    private val _activeProjectName = MutableStateFlow("DevDeck")
   val activeProjectName: StateFlow<String> = _activeProjectName.asStateFlow()
 
   private val _activeAlert = MutableStateFlow<BackgroundAlertState?>(null)
@@ -397,7 +397,7 @@ object AgentBackgroundBridge {
     _jarvisState.value = JarvisState.IDLE
     _jarvisConfig.value = JarvisConfig()
     _appUpdateState.value = AppUpdateState()
-    _activeProjectName.value = "ShellPilot"
+    _activeProjectName.value = "DevDeck"
     _activeAlert.value = null
     _pendingLaunchAction.value = null
     _activeCliInstallTitle.value = null

@@ -697,7 +697,7 @@ internal fun MainViewModel.handleWorkspaceAndGitEvent(event: MainUiEvent): Boole
           action = GitSyncAction.PUSH,
           repoFullName = boundRepo,
           branch = state.gitSyncState.branch,
-          commitMessage = event.commitMessage.ifBlank { "Update ${state.activeProject.name} via ShellPilot" },
+          commitMessage = event.commitMessage.ifBlank { "Update ${state.activeProject.name} via DevDeck" },
           changedFiles = changed,
           diffSummary = "${changed.size} file(s) staged for commit & push to $boundRepo@${state.gitSyncState.branch}",
         )

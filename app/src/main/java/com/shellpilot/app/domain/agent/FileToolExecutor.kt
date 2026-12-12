@@ -323,7 +323,7 @@ class FileToolExecutor(
               repoFullName = toolCall.repoFullName,
               branch = toolCall.branch,
               commitMessage =
-                toolCall.commitMessage.ifBlank { "ShellPilot automated workspace sync" },
+                toolCall.commitMessage.ifBlank { "DevDeck automated workspace sync" },
             ).fold(
               onSuccess = { commitMsg ->
                 val payload =

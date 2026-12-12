@@ -29,7 +29,7 @@ object BrowserToolPlugins {
       AgentToolDefinition(
         name = "browser_navigate",
         description =
-          "Navigate ShellPilot's active embedded Chromium WebView tab to a URL or local dev server URL (e.g. http://127.0.0.1:3000), wait for load settle, and return an Accessibility Tree ([ref=eN]), recent console/network error logs, and screenshot.",
+          "Navigate DevDeck's active embedded Chromium WebView tab to a URL or local dev server URL (e.g. http://127.0.0.1:3000), wait for load settle, and return an Accessibility Tree ([ref=eN]), recent console/network error logs, and screenshot.",
         propertySpecs =
           mapOf(
             "url" to ToolPropertySchema("string", "Target HTTP/HTTPS/file URL to load in the embedded browser."),
@@ -59,7 +59,7 @@ object BrowserToolPlugins {
       AgentToolDefinition(
         name = "browser_observe",
         description =
-          "Observe the current page in ShellPilot's embedded browser: returns URL, title, annotated Accessibility Tree with deterministic [ref=eN] element IDs, recent console/page/network errors since the last action, and a visual screenshot.",
+          "Observe the current page in DevDeck's embedded browser: returns URL, title, annotated Accessibility Tree with deterministic [ref=eN] element IDs, recent console/page/network errors since the last action, and a visual screenshot.",
         propertySpecs =
           mapOf(
             "full_page" to ToolPropertySchema("boolean", "Capture full scrollable page screenshot instead of viewport only."),

@@ -146,7 +146,7 @@ internal class GitHubOAuthDeviceFlow(
         Request.Builder()
           .url("${baseUrl.trimEnd('/')}$path")
           .header("Accept", "application/json")
-          .header("User-Agent", "ShellPilot-Android")
+          .header("User-Agent", "DevDeck-Android")
           .post(form)
           .build()
       httpClient.newCall(request).execute().use { response ->

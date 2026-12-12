@@ -44,7 +44,7 @@ internal class OpenRouterOAuthPkce(
       .appendQueryParameter("callback_url", CALLBACK_URI)
       .appendQueryParameter("code_challenge", challenge)
       .appendQueryParameter("code_challenge_method", "S256")
-      .appendQueryParameter("key_label", "ShellPilot")
+      .appendQueryParameter("key_label", "DevDeck")
       .appendQueryParameter("state", state)
       .build()
       .toString()

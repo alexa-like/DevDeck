@@ -61,7 +61,7 @@ fun AppUpdatesPane(
           verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
           Text(
-            text = "SHELLPILOT APP UPDATES",
+            text = "DEVDECK APP UPDATES",
             style = ShellCodeTextStyles.toolBadge,
             color = MaterialTheme.colorScheme.onSurface,
           )
@@ -138,8 +138,8 @@ fun AppUpdatesPane(
           }
           Text(
             text =
-              "ShellPilot checks for updates on startup (up to every 6 hours) and whenever you check manually. Android will ask you to confirm installation. " +
-                "If prompted, allow ShellPilot to install apps from this source.",
+              "DevDeck checks for updates on startup (up to every 6 hours) and whenever you check manually. Android will ask you to confirm installation. " +
+                "If prompted, allow DevDeck to install apps from this source.",
             style = MaterialTheme.typography.bodySmall,
             color = ShellTheme.colors.secondaryText,
           )

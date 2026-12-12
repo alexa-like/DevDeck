@@ -23,7 +23,7 @@ object BiometricUnlockHelper {
 
   fun promptUnlock(
     activity: FragmentActivity,
-    title: String = "Unlock ShellPilot Key Vault",
+    title: String = "Unlock DevDeck Key Vault",
     subtitle: String = "Authenticate to reveal or modify hardware-backed BYOK secrets",
     onSuccess: () -> Unit,
     onError: (String) -> Unit,

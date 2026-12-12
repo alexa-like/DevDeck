@@ -192,7 +192,7 @@ class JarvisBackgroundService : Service() {
               val fallbackProject =
                 ProjectContext(
                   id = "default",
-                  name = "ShellPilot",
+                  name = "DevDeck",
                   branch = "main",
                   sandboxImage = "ubuntu:24.04",
                   remotePath = "/root/projects/default",

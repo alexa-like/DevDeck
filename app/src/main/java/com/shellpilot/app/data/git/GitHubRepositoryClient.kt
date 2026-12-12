@@ -264,7 +264,7 @@ class GitHubRepositoryClient(
 
           val bodyJson =
             JSONObject().apply {
-              put("message", commitMessage.ifBlank { "Update $path via ShellPilot" })
+              put("message", commitMessage.ifBlank { "Update $path via DevDeck" })
               put("content", content.encodeUtf8().base64())
               put("branch", branch)
               if (existingSha != null) {
@@ -601,7 +601,7 @@ class GitHubRepositoryClient(
       projectId = projectId,
       repoFullName = binding.first,
       branch = targetBranch,
-      commitMessage = "Update workspace via ShellPilot",
+      commitMessage = "Update workspace via DevDeck",
     )
   }
 
@@ -800,7 +800,7 @@ class GitHubRepositoryClient(
       .header("Authorization", "Bearer $token")
       .header("Accept", accept)
       .header("X-GitHub-Api-Version", "2022-11-28")
-      .header("User-Agent", "ShellPilot-Android")
+      .header("User-Agent", "DevDeck-Android")
   }
 
   private suspend fun requireToken(): String {

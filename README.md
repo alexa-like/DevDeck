@@ -1,6 +1,6 @@
-# ShellPilot
+# DevDeck
 
-**ShellPilot** is an Android workspace for working on software projects from your phone. It brings an AI-assisted agent, project files, a terminal, GitHub access, and live previews together in one app.
+**DevDeck** is an Android workspace for working on software projects from your phone. It brings an AI-assisted agent, project files, a terminal, GitHub access, and live previews together in one app.
 
 > **Version 1.0 · Android Developer Workspace**
 
@@ -21,9 +21,9 @@ Some integrations require credentials or a compatible sandbox configured by the 
 
 ### Ubuntu / Termux-style Linux runtime
 
-The Linux environment runs inside ShellPilot's app-private Ubuntu 24.04 ARM64 PRoot rootfs; it does not install or modify the separate Termux app. Initial setup downloads the Ubuntu Base archive, checks it against Ubuntu's adjacent `SHA256SUMS` file, then extracts and configures it. Interrupted downloads can resume when the server supports byte ranges. Setup preflights storage and needs at least about 2 GiB for rootfs expansion, plus the archive and existing project files.
+The Linux environment runs inside DevDeck's app-private Ubuntu 24.04 ARM64 PRoot rootfs; it does not install or modify the separate Termux app. Initial setup downloads the Ubuntu Base archive, checks it against Ubuntu's adjacent `SHA256SUMS` file, then extracts and configures it. Interrupted downloads can resume when the server supports byte ranges. Setup preflights storage and needs at least about 2 GiB for rootfs expansion, plus the archive and existing project files.
 
-Reinstalling Ubuntu stages and validates the replacement before activating it, and preserves files under `/root/projects`. Linux setup installs general developer tools (curl, Git, Python, Node.js/npm, and build tools) only; it does not install or require Claude Code, Codex, or other AI command-line clients. Setup refreshes package lists, calculates the required package archive size when apt can report it, downloads archives into apt's reusable cache, configures packages, and verifies that all requested packages are installed. Package-list downloads are additional and vary by mirror. Pause takes effect after the current safe setup step completes; it never kills dpkg mid-transaction. Apt waits up to three minutes for another package operation, and setup errors explicitly advise against deleting lock files. The built-in runtime diagnostic checks Ubuntu and those general tools. ShellPilot's in-app AI provider integration is separate from the Linux runtime.
+Reinstalling Ubuntu stages and validates the replacement before activating it, and preserves files under `/root/projects`. Linux setup installs general developer tools (curl, Git, Python, Node.js/npm, and build tools) only; it does not install or require Claude Code, Codex, or other AI command-line clients. Setup refreshes package lists, calculates the required package archive size when apt can report it, downloads archives into apt's reusable cache, configures packages, and verifies that all requested packages are installed. Package-list downloads are additional and vary by mirror. Pause takes effect after the current safe setup step completes; it never kills dpkg mid-transaction. Apt waits up to three minutes for another package operation, and setup errors explicitly advise against deleting lock files. The built-in runtime diagnostic checks Ubuntu and those general tools. DevDeck's in-app AI provider integration is separate from the Linux runtime.
 
 ## Build locally
 
@@ -56,7 +56,7 @@ The in-app updater checks releases in `ShellPilot-Download`. Do not add source l
 
 GitHub sign-in uses GitHub's OAuth device flow directly; it does not depend on Firebase. Create a GitHub OAuth App under **GitHub → Settings → Developer settings → OAuth Apps**, enable **Device flow**, and add its client ID as the repository Actions variable `SHELLPILOT_GITHUB_OAUTH_CLIENT_ID` in the private source repository (**Settings → Secrets and variables → Actions → Variables**). The client ID is public app configuration, not a secret. For local builds, set the `SHELLPILOT_GITHUB_OAUTH_CLIENT_ID` environment variable or the Gradle property `githubOAuthClientId`.
 
-The app shows a one-time code and opens GitHub's device authorization page. After the user approves, the access and rotating refresh tokens are stored in the encrypted Android key vault. ShellPilot requests `repo`, `read:user`, and `offline_access` to read and update private repositories, identify the user, and refresh expiring access tokens. GitHub OAuth Apps do not offer per-repository token restrictions: a user's approval grants this scope for repositories available to that account, even though the app lets them select which repository to work on. For strict selected-repository-only access, use a GitHub App with a backend token broker instead.
+The app shows a one-time code and opens GitHub's device authorization page. After the user approves, the access and rotating refresh tokens are stored in the encrypted Android key vault. DevDeck requests `repo`, `read:user`, and `offline_access` to read and update private repositories, identify the user, and refresh expiring access tokens. GitHub OAuth Apps do not offer per-repository token restrictions: a user's approval grants this scope for repositories available to that account, even though the app lets them select which repository to work on. For strict selected-repository-only access, use a GitHub App with a backend token broker instead.
 
 ## License
 

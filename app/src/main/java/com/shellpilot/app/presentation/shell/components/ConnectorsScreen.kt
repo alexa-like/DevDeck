@@ -88,7 +88,7 @@ fun ConnectorsScreen(
   var activeTab by rememberSaveable { mutableStateOf(ConnectorHubTab.BROWSE) }
   var activeFilter by rememberSaveable { mutableStateOf(ConnectorFilterCategory.ALL) }
   var commitMessageInput by rememberSaveable {
-    mutableStateOf("Sync workspace changes from ShellPilot")
+    mutableStateOf("Sync workspace changes from DevDeck")
   }
 
   val matchesFilter: (ConnectorItem) -> Boolean = { item ->

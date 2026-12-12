@@ -162,7 +162,7 @@ object CliCommandSafety {
       }
       val normalizedFlag = token.substringBefore('=').lowercase(Locale.US)
       require(normalizedFlag !in BLOCKED_EXTRA_FLAGS) {
-        "Flag '$normalizedFlag' is managed by ShellPilot to preserve streaming & HITL safety."
+        "Flag '$normalizedFlag' is managed by DevDeck to preserve streaming & HITL safety."
       }
     }
     return tokens

@@ -740,7 +740,7 @@ fun JarvisSettingsPane(
                 Text(text = "Device Default AI Assistant", style = MaterialTheme.typography.bodyMedium)
                 Text(
                   text =
-                    if (isDefaultAssistant) "ShellPilot / JARVIS is set as your default digital assistant"
+                    if (isDefaultAssistant) "DevDeck / JARVIS is set as your default digital assistant"
                     else "Launch JARVIS from Android's power button or corner assist gesture",
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,

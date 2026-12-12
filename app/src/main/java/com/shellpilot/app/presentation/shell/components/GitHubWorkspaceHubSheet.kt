@@ -685,7 +685,7 @@ private fun GitHubCreateRepoTabContent(
         fontWeight = FontWeight.SemiBold,
       )
       Text(
-        text = "Connect your GitHub account to create new remote repositories directly from ShellPilot with custom visibility and auto-initialization.",
+        text = "Connect your GitHub account to create new remote repositories directly from DevDeck with custom visibility and auto-initialization.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -752,7 +752,7 @@ private fun GitHubCreateRepoTabContent(
       value = repoDesc,
       onValueChange = { repoDesc = it },
       label = { Text("Description (optional)") },
-      placeholder = { Text("Created via ShellPilot Android") },
+      placeholder = { Text("Created via DevDeck Android") },
       singleLine = true,
       textStyle = ShellCodeTextStyles.codeSnippet,
       modifier = Modifier.fillMaxWidth().testTag("github_hub_create_desc_input"),

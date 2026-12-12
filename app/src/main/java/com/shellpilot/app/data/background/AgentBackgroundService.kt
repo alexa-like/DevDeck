@@ -266,7 +266,7 @@ class AgentBackgroundService : Service() {
     val title =
       when {
         !cliInstallTitle.isNullOrBlank() -> "Installing $cliInstallTitle"
-        loopState.isActiveExecution() -> "ShellPilot Agent Active · $projectName"
+        loopState.isActiveExecution() -> "DevDeck Agent Active · $projectName"
         jarvisConfig.systemOverlayEnabled -> "JARVIS Floating Overlay Ready"
         else -> getString(R.string.agent_bg_notif_title)
       }
@@ -409,7 +409,7 @@ class AgentBackgroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
           )
         builder
-          .setContentTitle("ShellPilot Update Available · v${alert.versionName}")
+          .setContentTitle("DevDeck Update Available · v${alert.versionName}")
           .setContentText(alert.summary)
           .setContentIntent(openPending)
       }

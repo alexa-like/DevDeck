@@ -447,7 +447,7 @@ internal fun ConnectorsSettingsDetailPane(
   onConnectExternalTool: (ExternalConnectorType, String) -> Unit,
   onDisconnectExternalTool: (ExternalConnectorType) -> Unit,
 ) {
-  var commitMessageInput by remember { mutableStateOf("Sync workspace changes from ShellPilot") }
+  var commitMessageInput by remember { mutableStateOf("Sync workspace changes from DevDeck") }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize().testTag("settings_connectors_pane"),

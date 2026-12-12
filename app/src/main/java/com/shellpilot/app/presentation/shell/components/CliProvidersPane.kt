@@ -286,7 +286,7 @@ private fun CliProotBannerCard(
         )
       }
       Text(
-        text = "OpenCode and Kilo CLIs execute inside ShellPilot's Ubuntu PRoot sandbox so credentials and CLI binaries stay isolated from Android.",
+        text = "OpenCode and Kilo CLIs execute inside DevDeck's Ubuntu PRoot sandbox so credentials and CLI binaries stay isolated from Android.",
         style = MaterialTheme.typography.bodySmall,
         color = ShellTheme.colors.secondaryText,
       )

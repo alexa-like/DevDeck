@@ -28,6 +28,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "ShellPilot"
+rootProject.name = "DevDeck"
 
 include(":app")

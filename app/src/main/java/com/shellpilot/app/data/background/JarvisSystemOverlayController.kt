@@ -52,7 +52,7 @@ class JarvisSystemOverlayController(private val context: Context) {
   private var latestJarvisState: JarvisState = JarvisState.IDLE
   private var latestConfig: JarvisConfig = JarvisConfig()
   private var latestAlert: BackgroundAlertState? = null
-  private var latestProjectName: String = "ShellPilot"
+  private var latestProjectName: String = "DevDeck"
 
   fun showOrUpdate(
     loopState: AgentLoopState,

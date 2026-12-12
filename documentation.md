@@ -1,16 +1,16 @@
-# ShellPilot Engineering Fix & Capability Roadmap
+# DevDeck Engineering Fix & Capability Roadmap
 
-This document outlines the implementation plan for resolving identified defects in ShellPilot's CLI provider subsystem and expanding the platform's runtime, agent, desktop-bridge, and developer-tooling capabilities through structured engineering milestones.
+This document outlines the implementation plan for resolving identified defects in DevDeck's CLI provider subsystem and expanding the platform's runtime, agent, desktop-bridge, and developer-tooling capabilities through structured engineering milestones.
 
 ---
 
 ## Executive Summary
 
-ShellPilot currently provides a strong foundation for mobile software development: an app-private Ubuntu 24.04 ARM64 PRoot environment (`ProotLinuxManager.kt`), a Claude Agent SDK Node.js bridge with MCP and HITL diff approvals (`ClaudeAgentEngine.kt`, `bridge.mjs`), multi-provider HTTP/BYOK routing (`ProviderModelRouter.kt`), GitHub Device Flow & PR management, an in-app browser controller, local loopback live previews, and a biometric-gated Keystore vault (`SecureKeyVault.kt`).
+DevDeck currently provides a strong foundation for mobile software development: an app-private Ubuntu 24.04 ARM64 PRoot environment (`ProotLinuxManager.kt`), a Claude Agent SDK Node.js bridge with MCP and HITL diff approvals (`ClaudeAgentEngine.kt`, `bridge.mjs`), multi-provider HTTP/BYOK routing (`ProviderModelRouter.kt`), GitHub Device Flow & PR management, an in-app browser controller, local loopback live previews, and a biometric-gated Keystore vault (`SecureKeyVault.kt`).
 
 However, an audit of the CLI subsystem and platform capabilities shows two priorities:
 1. **Immediate Stabilization (Milestone 1):** Fixing routing, streaming, lazy initialization, process cancellation, and interactive PTY sign-in bugs in the `CLI_BACKED` pipeline (`CliProviderRegistry.kt`, `CliModelAdapter.kt`, `CliProcessExecutor.kt`, `ProviderModelRouter.kt`, `LiveAgentLlmClient.kt`, `CliProvidersPane.kt`).
-2. **Platform Expansion (Milestones 2–6):** Consolidating multi-CLI agent harnesses, reducing Linux bootstrap footprint with modular Termux-compatible and optional rooted chroot tiers, introducing a desktop companion bridge (`Connect PC`), enabling installable developer skill packs and mini-apps, and adding hardware/GUI bridges while preserving ShellPilot's security boundaries and release contract (`AGENTS.md`).
+2. **Platform Expansion (Milestones 2–6):** Consolidating multi-CLI agent harnesses, reducing Linux bootstrap footprint with modular Termux-compatible and optional rooted chroot tiers, introducing a desktop companion bridge (`Connect PC`), enabling installable developer skill packs and mini-apps, and adding hardware/GUI bridges while preserving DevDeck's security boundaries and release contract (`AGENTS.md`).
 
 ---
 
@@ -80,7 +80,7 @@ However, an audit of the CLI subsystem and platform capabilities shows two prior
 
 ## Milestone 2 — Unified Multi-CLI Agent Harness Support
 
-**Goal:** Expand ShellPilot from two tool-disabled CLI wrappers (`opencode`, `kilo`) plus a standalone Claude SDK bridge into a unified, extensible CLI agent layer covering major coding CLIs with native tool execution under ShellPilot's workspace and HITL safety controls.
+**Goal:** Expand DevDeck from two tool-disabled CLI wrappers (`opencode`, `kilo`) plus a standalone Claude SDK bridge into a unified, extensible CLI agent layer covering major coding CLIs with native tool execution under ShellPilot's workspace and HITL safety controls.
 
 ### What ShellPilot Currently Lacks
 - Native `CliModelAdapter` implementations for **Codex CLI**, **Gemini CLI**, **Claude Code CLI** (direct CLI wrapper alongside the bundled `@anthropic-ai/claude-agent-sdk` bridge), and **DeepSeek / open-agent harnesses**. (Currently `MainViewModelSandboxAndRuntime.kt:965–968` recognizes `claude`, `codex`, and `gemini` only for interactive terminal PTY launching.)
@@ -129,10 +129,10 @@ However, an audit of the CLI subsystem and platform capabilities shows two prior
 
 ## Milestone 4 — Desktop Companion Bridge (`Connect PC`) & Remote Browser Relay
 
-**Goal:** Enable mobile-to-desktop offloading so developers can use ShellPilot on Android as a portable control plane for heavier builds, IDE sessions, and desktop browser testing running on their workstation.
+**Goal:** Enable mobile-to-desktop offloading so developers can use DevDeck on Android as a portable control plane for heavier builds, IDE sessions, and desktop browser testing running on their workstation.
 
 ### What ShellPilot Currently Lacks
-- **PC / VS Code Companion Bridge:** ShellPilot supports cloud sandboxes (`SandboxProviderClient`) and local PRoot, but has no local-network / tunneled companion bridge to connect to a user's own PC or VS Code workspace.
+- **PC / VS Code Companion Bridge:** DevDeck supports cloud sandboxes (`SandboxProviderClient`) and local PRoot, but has no local-network / tunneled companion bridge to connect to a user's own PC or VS Code workspace.
 - **Desktop Browser Extension Relay:** `BrowserControllerService` only controls an in-app Android `WebView`, with no relay to drive a desktop Chrome instance when running remote/PC workflows.
 
 ### Implementation Plan
@@ -169,7 +169,7 @@ However, an audit of the CLI subsystem and platform capabilities shows two prior
    - **APK & Binary Inspection Pack (`apk-inspect`):** `apktool`/`jadx`/manifest inspection commands wired as read-only agent tools.
 3. **Sandboxed Mini-Apps Runtime:**
    - Add an isolated `WebView` mini-app runner (`WebViewSanitizer`-hardened, origin-isolated per app ID, explicit permission grants for local storage and notifications) accessible from the workspace switcher.
-   - Allow the AI agent in `BUILD` mode to scaffold, install, and launch mini-apps directly inside ShellPilot.
+   - Allow the AI agent in `BUILD` mode to scaffold, install, and launch mini-apps directly inside DevDeck.
 
 **Milestone 5 Exit Criteria:**
 - Users can install, verify checksums, grant/revoke permissions, and uninstall skill packs from Settings → Connectors.
