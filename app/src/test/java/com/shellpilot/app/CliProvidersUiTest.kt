@@ -3,6 +3,7 @@ package com.shellpilot.app
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -17,6 +18,7 @@ import com.shellpilot.app.domain.model.ChatModelSelection
 import com.shellpilot.app.domain.model.CliAuthSessionState
 import com.shellpilot.app.domain.model.CliAuthStatus
 import com.shellpilot.app.domain.model.CliInstallStatus
+import com.shellpilot.app.domain.model.CliPackageDownloadProgress
 import com.shellpilot.app.domain.model.CliProviderCatalog
 import com.shellpilot.app.domain.model.CliProviderConfig
 import com.shellpilot.app.domain.model.CliProviderRuntimeState
@@ -370,6 +372,12 @@ class CliProvidersUiTest {
                 installStatus = CliInstallStatus.MISSING,
                 isInstalling = true,
                 installLogLines = listOf("Downloading opencode-linux-arm64@1.19.6: 84.0 / 210.0 MB (40%)"),
+                installDownloadProgress =
+                  CliPackageDownloadProgress(
+                    packageName = "opencode-linux-arm64",
+                    downloadedBytes = 84L * 1024L * 1024L,
+                    totalBytes = 210L * 1024L * 1024L,
+                  ),
               )
           ),
       )
@@ -381,9 +389,43 @@ class CliProvidersUiTest {
     }
 
     composeRule.onNodeWithTag("cli_install_progress_opencode").assertIsDisplayed()
-    composeRule.onNodeWithTag("cli_install_log_opencode").assertIsDisplayed()
+    composeRule.onNodeWithTag("cli_install_progress_label_opencode")
+      .assertTextEquals("Downloading opencode-linux-arm64: 84.0 / 210.0 MB (40%)")
+    composeRule.onNodeWithTag("cli_install_log_opencode").assertDoesNotExist()
     composeRule.onNodeWithTag("cli_cancel_install_opencode").performScrollTo().assertIsDisplayed().performClick()
     assertTrue(captured.contains(MainUiEvent.CancelCliInstall("opencode")))
+  }
+
+  @Test
+  fun `CliProvidersPane shows estimated npm download size before install`() {
+    val state =
+      MainUiState(
+        activeProject = sampleProject,
+        projects = listOf(sampleProject),
+        activeSettingsSection = SettingsSection.CLI_PROVIDERS,
+        prootEnvironment = ProotEnvironmentSnapshot(hasProotBinary = true, hasProotLoaderBinary = true, isRootfsReady = true),
+        cliProviderStates =
+          mapOf(
+            "opencode" to
+              CliProviderRuntimeState(
+                definition = CliProviderCatalog.OPENCODE,
+                installStatus = CliInstallStatus.MISSING,
+                installDownloadEstimateBytes = 8L * 1024L * 1024L,
+                installDownloadEstimateIsComplete = true,
+              )
+          ),
+      )
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = false) {
+        CliProvidersPane(uiState = state, onEvent = {})
+      }
+    }
+
+    composeRule.onNodeWithTag("cli_install_size_opencode")
+      .performScrollTo()
+      .assertTextEquals("Estimated download: about 8.0 MB")
+    composeRule.onNodeWithTag("cli_install_opencode").assertIsDisplayed()
   }
 
   @Test

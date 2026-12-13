@@ -5,6 +5,7 @@ import android.os.StatFs
 import android.system.Os
 import com.shellpilot.app.data.sandbox.TarGzExtractor
 import com.shellpilot.app.domain.model.CliErrorKind
+import com.shellpilot.app.domain.model.CliPackageDownloadProgress
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -34,6 +35,11 @@ sealed interface CliPackageInstallOutcome {
   ) : CliPackageInstallOutcome
 }
 
+data class CliPackageDownloadEstimate(
+  val downloadBytes: Long,
+  val isComplete: Boolean,
+)
+
 /**
  * Installs CLI npm packages (such as `opencode-ai` and `@kilocode/cli`) directly using Android's
  * native [OkHttpClient] and [TarGzExtractor] rather than executing `npm install -g` + nested
@@ -53,6 +59,7 @@ class CliPackageInstaller(
   suspend fun installPackage(
     packageName: String,
     binaryName: String,
+    onDownloadProgress: suspend (CliPackageDownloadProgress) -> Unit = {},
     onLog: suspend (String) -> Unit,
   ): CliPackageInstallOutcome =
     withContext(Dispatchers.IO) {
@@ -128,17 +135,36 @@ class CliPackageInstaller(
         platformMeta?.let { File(cacheRoot, "${sanitizeFileName(it.name)}-${it.version}.tgz") }
 
       try {
-        downloadAndVerifyTarball(
-          meta = mainMeta,
-          destination = mainArchive,
-          onLog = onLog,
-        )
-        if (platformMeta != null && platformArchive != null) {
+        val totalDownloadBytes =
+          mainMeta.downloadSizeBytes?.let { mainSize ->
+            platformMeta?.downloadSizeBytes?.let { platformSize -> mainSize + platformSize }
+              ?: if (platformMeta == null) mainSize else null
+          }
+        var completedDownloadBytes = 0L
+
+        suspend fun downloadArchive(meta: NpmVersionMetadata, archive: File) {
+          var archiveDownloadedBytes = 0L
           downloadAndVerifyTarball(
-            meta = platformMeta,
-            destination = platformArchive,
+            meta = meta,
+            destination = archive,
             onLog = onLog,
+            onProgress = { progress ->
+              archiveDownloadedBytes = progress.downloadedBytes
+              onDownloadProgress(
+                CliPackageDownloadProgress(
+                  packageName = normalizedPkg,
+                  downloadedBytes = completedDownloadBytes + progress.downloadedBytes,
+                  totalBytes = totalDownloadBytes,
+                )
+              )
+            },
           )
+          completedDownloadBytes += archiveDownloadedBytes
+        }
+
+        downloadArchive(mainMeta, mainArchive)
+        if (platformMeta != null && platformArchive != null) {
+          downloadArchive(platformMeta, platformArchive)
         }
 
         coroutineContext.ensureActive()
@@ -172,6 +198,52 @@ class CliPackageInstaller(
         runCatching { mainArchive.delete() }
         runCatching { platformArchive?.delete() }
         cleanStaleStagingDirs(nodeModulesDir)
+      }
+    }
+
+  suspend fun estimatePackageDownload(packageName: String): Result<CliPackageDownloadEstimate> =
+    withContext(Dispatchers.IO) {
+      try {
+        val normalizedPkg = packageName.trim()
+        if (!isValidNpmPackageName(normalizedPkg)) {
+          throw IllegalArgumentException("Unsupported package name format.")
+        }
+
+        val mainMeta = fetchPackageVersionMetadata(normalizedPkg, "latest")
+        val isMusl = rootfsDirProvider()?.let { File(it, "etc/alpine-release").exists() } ?: false
+        val guestArch = resolveGuestArch(supportedAbisProvider())
+        val platformCandidate = selectPlatformOptionalDependency(mainMeta.optionalDependencies, guestArch, isMusl)
+        val platformMeta =
+          platformCandidate?.let { (name, versionRange) ->
+            fetchPackageVersionMetadata(name, normalizeExactVersionOrTag(versionRange))
+          }
+        val mainSize =
+          mainMeta.downloadSizeBytes
+            ?: throw CliInvocationException(
+              kind = CliErrorKind.PROCESS_FAILED,
+              message = "npm registry did not provide a download size for $normalizedPkg@${mainMeta.version}.",
+            )
+        val platformSize =
+          platformMeta?.downloadSizeBytes
+            ?: if (platformMeta == null) 0L
+            else {
+              throw CliInvocationException(
+                kind = CliErrorKind.PROCESS_FAILED,
+                message = "npm registry did not provide a download size for ${platformMeta.name}@${platformMeta.version}.",
+              )
+            }
+        Result.success(
+          CliPackageDownloadEstimate(
+            downloadBytes = mainSize + platformSize,
+            isComplete =
+              !mainMeta.hasRuntimeDependencies &&
+                !(mainMeta.hasPostinstall && platformCandidate == null && mainMeta.optionalDependencies.isNotEmpty()),
+          )
+        )
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (error: Exception) {
+        Result.failure(error)
       }
     }
 
@@ -283,6 +355,7 @@ class CliPackageInstaller(
       tarballUrl = tarballUrl,
       shasum = dist?.optString("shasum")?.trim()?.takeIf { it.isNotBlank() },
       integrity = dist?.optString("integrity")?.trim()?.takeIf { it.isNotBlank() },
+      downloadSizeBytes = dist?.optLong("size", -1L)?.takeIf { it > 0L },
       unpackedSizeBytes = dist?.optLong("unpackedSize", -1L)?.takeIf { it >= 0L } ?: 0L,
       binEntries = binMap,
       hasRuntimeDependencies = hasRuntimeDeps,
@@ -295,6 +368,7 @@ class CliPackageInstaller(
     meta: NpmVersionMetadata,
     destination: File,
     onLog: suspend (String) -> Unit,
+    onProgress: suspend (CliPackageDownloadProgress) -> Unit,
   ) {
     val partFile = File(destination.parentFile, "${destination.name}.part")
     runCatching { partFile.delete() }
@@ -324,8 +398,11 @@ class CliPackageInstaller(
             )
         val totalBytes = body.contentLength()
         var receivedBytes = 0L
-        var lastLoggedPct = -10
-        var lastLogMs = 0L
+        var lastProgressPct = -1
+        var lastProgressMs = 0L
+
+        onProgress(CliPackageDownloadProgress(meta.name, 0L, totalBytes.takeIf { it > 0L }))
+        onLog("Downloading ${meta.name}@${meta.version}...")
 
         body.byteStream().use { input ->
           FileOutputStream(partFile).use { output ->
@@ -341,20 +418,19 @@ class CliPackageInstaller(
               val nowMs = System.currentTimeMillis()
               if (totalBytes > 0L) {
                 val pct = ((receivedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                if (pct - lastLoggedPct >= 10 || (nowMs - lastLogMs >= 1500L && pct > lastLoggedPct) || pct == 100) {
-                  lastLoggedPct = pct
-                  lastLogMs = nowMs
-                  onLog(
-                    "Downloading ${meta.name}@${meta.version}: ${formatMb(receivedBytes)} / ${formatMb(totalBytes)} MB ($pct%)"
-                  )
+                if (pct != lastProgressPct || nowMs - lastProgressMs >= 200L || pct == 100) {
+                  lastProgressPct = pct
+                  lastProgressMs = nowMs
+                  onProgress(CliPackageDownloadProgress(meta.name, receivedBytes, totalBytes))
                 }
-              } else if (nowMs - lastLogMs >= 1500L) {
-                lastLogMs = nowMs
-                onLog("Downloading ${meta.name}@${meta.version}: ${formatMb(receivedBytes)} MB...")
+              } else if (nowMs - lastProgressMs >= 200L) {
+                lastProgressMs = nowMs
+                onProgress(CliPackageDownloadProgress(meta.name, receivedBytes, null))
               }
             }
           }
         }
+        onProgress(CliPackageDownloadProgress(meta.name, receivedBytes, totalBytes.takeIf { it > 0L }))
 
         if (totalBytes > 0L && receivedBytes != totalBytes) {
           throw CliInvocationException(
@@ -678,6 +754,7 @@ class CliPackageInstaller(
     val tarballUrl: String,
     val shasum: String?,
     val integrity: String?,
+    val downloadSizeBytes: Long?,
     val unpackedSizeBytes: Long,
     val binEntries: Map<String, String>,
     val hasRuntimeDependencies: Boolean,

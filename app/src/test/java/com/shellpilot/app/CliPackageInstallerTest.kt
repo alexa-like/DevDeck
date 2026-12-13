@@ -181,6 +181,7 @@ class CliPackageInstallerTest {
                         "tarball": "$baseUrl/tarballs/opencode-ai-1.19.6.tgz",
                         "shasum": "${sha1Hex(wrapperTgz)}",
                         "integrity": "${sha512Integrity(wrapperTgz)}",
+                        "size": ${wrapperTgz.size},
                         "unpackedSize": 1024
                       }
                     }
@@ -198,6 +199,7 @@ class CliPackageInstallerTest {
                         "tarball": "$baseUrl/tarballs/opencode-linux-arm64-1.19.6.tgz",
                         "shasum": "${sha1Hex(platformTgz)}",
                         "integrity": "${sha512Integrity(platformTgz)}",
+                        "size": ${platformTgz.size},
                         "unpackedSize": 4096
                       }
                     }
@@ -211,7 +213,6 @@ class CliPackageInstallerTest {
             }
         }
 
-      val logs = mutableListOf<String>()
       val installer =
         CliPackageInstaller(
           rootfsDirProvider = { rootfs },
@@ -221,11 +222,17 @@ class CliPackageInstallerTest {
           supportedAbisProvider = { arrayOf("arm64-v8a") },
         )
 
+      val estimate = installer.estimatePackageDownload("opencode-ai").getOrThrow()
+      assertEquals((wrapperTgz.size + platformTgz.size).toLong(), estimate.downloadBytes)
+      assertTrue(estimate.isComplete)
+
+      val downloadProgress = mutableListOf<com.shellpilot.app.domain.model.CliPackageDownloadProgress>()
       val outcome =
         installer.installPackage(
           packageName = "opencode-ai",
           binaryName = "opencode",
-          onLog = { logs.add(it) },
+          onLog = {},
+          onDownloadProgress = { downloadProgress.add(it) },
         )
 
       assertTrue(outcome is CliPackageInstallOutcome.Installed)
@@ -240,7 +247,15 @@ class CliPackageInstallerTest {
 
       val globalBin = File(rootfs, "root/.npm-global/bin/opencode")
       assertTrue(globalBin.exists() || Files.isSymbolicLink(globalBin.toPath()))
-      assertTrue(logs.any { it.contains("Downloading opencode-linux-arm64@1.19.6") && it.contains("100%") })
+      assertTrue(downloadProgress.any { it.packageName == "opencode-ai" && it.downloadedBytes > 0L })
+      assertTrue(
+        downloadProgress.any {
+          it.packageName == "opencode-ai" &&
+            it.totalBytes != null &&
+            it.totalBytes == (wrapperTgz.size + platformTgz.size).toLong() &&
+            it.downloadedBytes == it.totalBytes
+        }
+      )
 
       val installCache = File(cache, "cli-install-cache")
       assertEquals(0, installCache.listFiles()?.size ?: 0)

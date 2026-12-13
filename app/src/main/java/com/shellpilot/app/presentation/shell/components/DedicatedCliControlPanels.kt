@@ -204,7 +204,7 @@ fun AnthropicCliControlPanel(
       )
 
       // Install progress bar & logs
-      InstallProgressSection(state = state, cliId = cliId)
+      CliInstallProgressSection(state = state, cliId = cliId)
 
       // Primary Action Row (Install / Sign In / Recheck)
       PrimaryActionButtonsRow(
@@ -636,7 +636,7 @@ fun OpenAiCliControlPanel(
         cliId = cliId,
       )
 
-      InstallProgressSection(state = state, cliId = cliId)
+      CliInstallProgressSection(state = state, cliId = cliId)
 
       PrimaryActionButtonsRow(
         state = state,
@@ -1037,7 +1037,7 @@ fun AntigravityCliControlCard(
         cliId = cliId,
       )
 
-      InstallProgressSection(state = state, cliId = cliId)
+      CliInstallProgressSection(state = state, cliId = cliId)
 
       PrimaryActionButtonsRow(
         state = state,
@@ -1365,50 +1365,6 @@ private fun StatusResultBanner(
   }
 }
 
-@Composable
-private fun InstallProgressSection(
-  state: CliProviderRuntimeState,
-  cliId: String,
-) {
-  if (state.isInstalling) {
-    val progressFraction = remember(state.installLogLines) {
-      state.installLogLines.lastOrNull()?.let { line ->
-        Regex("""\((\d{1,3})%\)""").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
-          ?.coerceIn(0, 100)
-          ?.div(100f)
-      }
-    }
-    if (progressFraction != null) {
-      LinearProgressIndicator(
-        progress = { progressFraction },
-        modifier = Modifier.fillMaxWidth().testTag("cli_install_progress_$cliId"),
-      )
-    } else {
-      LinearProgressIndicator(
-        modifier = Modifier.fillMaxWidth().testTag("cli_install_progress_$cliId"),
-      )
-    }
-  }
-
-  val showInstallLogs = state.installLogLines.isNotEmpty() &&
-    (state.isInstalling || state.installStatus == CliInstallStatus.ERROR || !state.lastError.isNullOrBlank())
-  if (showInstallLogs) {
-    Surface(
-      shape = MaterialTheme.shapes.extraSmall,
-      color = ShellTheme.colors.surfaceSubtle,
-      border = BorderStroke(1.dp, ShellTheme.colors.border),
-      modifier = Modifier.fillMaxWidth().testTag("cli_install_log_$cliId"),
-    ) {
-      Text(
-        text = state.installLogLines.takeLast(if (state.isInstalling) 12 else 8).joinToString("\n"),
-        style = ShellCodeTextStyles.codeSnippet,
-        color = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.padding(10.dp),
-      )
-    }
-  }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PrimaryActionButtonsRow(
@@ -1417,6 +1373,7 @@ private fun PrimaryActionButtonsRow(
   cliId: String,
   onEvent: (MainUiEvent) -> Unit,
 ) {
+  CliInstallSizeEstimate(state = state, cliId = cliId)
   FlowRow(
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1427,7 +1384,7 @@ private fun PrimaryActionButtonsRow(
     ) {
       Button(
         onClick = { onEvent(MainUiEvent.InstallCliProvider(cliId)) },
-        enabled = !state.isInstalling && !state.isChecking,
+        enabled = !state.isInstalling && !state.isChecking && !state.isCheckingInstallSize,
         modifier = Modifier.heightIn(min = 48.dp).testTag("cli_install_$cliId"),
       ) {
         if (state.isInstalling) {

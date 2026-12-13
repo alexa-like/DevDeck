@@ -157,6 +157,12 @@ data class CliProviderConfig(
   }
 }
 
+data class CliPackageDownloadProgress(
+  val packageName: String,
+  val downloadedBytes: Long,
+  val totalBytes: Long?,
+)
+
 data class CliProviderRuntimeState(
   val definition: CliProviderDefinition,
   val config: CliProviderConfig =
@@ -174,6 +180,11 @@ data class CliProviderRuntimeState(
   val isChecking: Boolean = false,
   val isInstalling: Boolean = false,
   val installLogLines: List<String> = emptyList(),
+  val isCheckingInstallSize: Boolean = false,
+  val installDownloadEstimateBytes: Long? = null,
+  val installDownloadEstimateIsComplete: Boolean = false,
+  val installDownloadEstimateError: String? = null,
+  val installDownloadProgress: CliPackageDownloadProgress? = null,
   val isLoggingIn: Boolean = false,
   val isTestingPrompt: Boolean = false,
   val lastTestSummary: String? = null,

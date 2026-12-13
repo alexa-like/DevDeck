@@ -147,6 +147,15 @@ class CliProviderRegistry(
             lastCheckedAtMs = System.currentTimeMillis(),
           )
         }
+        if (
+          binaryProbe.installStatus == CliInstallStatus.MISSING &&
+            !adapter.definition.npmPackageName.isBlank() &&
+            packageInstaller != null &&
+            _runtimeStates.value[cliId]?.installDownloadEstimateBytes == null &&
+            _runtimeStates.value[cliId]?.isCheckingInstallSize != true
+        ) {
+          scheduleInstallSizeEstimate(cliId, adapter.definition.npmPackageName)
+        }
         pushSyncedProvidersToVault()
         return _runtimeStates.value[cliId]
       }
@@ -228,6 +237,43 @@ class CliProviderRegistry(
     activeInstallJobs.remove(cliId)?.cancel(CancellationException("Installation cancelled by user."))
   }
 
+  private fun scheduleInstallSizeEstimate(cliId: String, packageName: String) {
+    val installer = packageInstaller ?: return
+    updateState(cliId) {
+      it.copy(
+        isCheckingInstallSize = true,
+        installDownloadEstimateError = null,
+      )
+    }
+    scope.launch {
+      try {
+        installer.estimatePackageDownload(packageName).fold(
+          onSuccess = { estimate ->
+            updateState(cliId) {
+              it.copy(
+                isCheckingInstallSize = false,
+                installDownloadEstimateBytes = estimate.downloadBytes,
+                installDownloadEstimateIsComplete = estimate.isComplete,
+                installDownloadEstimateError = null,
+              )
+            }
+          },
+          onFailure = { error ->
+            updateState(cliId) {
+              it.copy(
+                isCheckingInstallSize = false,
+                installDownloadEstimateError = error.message ?: "Package download size unavailable.",
+              )
+            }
+          },
+        )
+      } catch (ce: CancellationException) {
+        updateState(cliId) { it.copy(isCheckingInstallSize = false) }
+        throw ce
+      }
+    }
+  }
+
   suspend fun installProvider(cliId: String): Result<Unit> {
     val adapter =
       adapters[cliId]
@@ -295,6 +341,7 @@ class CliProviderRegistry(
         it.copy(
           isInstalling = true,
           installLogLines = listOf("Preparing installation for ${if (isPip) adapter.definition.displayName else pkgName}..."),
+          installDownloadProgress = null,
           lastError = null,
           lastErrorKind = CliErrorKind.NONE,
         )
@@ -350,9 +397,11 @@ class CliProviderRegistry(
               packageInstaller.installPackage(
                 packageName = pkgName,
                 binaryName = adapter.definition.binaryName,
-              ) { line ->
-                recordLogLine(line)
-              }
+                onLog = { line -> recordLogLine(line) },
+                onDownloadProgress = { progress ->
+                  updateState(cliId) { it.copy(installDownloadProgress = progress) }
+                },
+              )
             when (outcome) {
               is CliPackageInstallOutcome.Installed -> {
                 installedByFastNativePath = true

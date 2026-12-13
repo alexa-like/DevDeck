@@ -174,6 +174,104 @@ fun CliProvidersPane(
 }
 
 @Composable
+internal fun CliInstallSizeEstimate(
+  state: CliProviderRuntimeState,
+  cliId: String,
+) {
+  if (
+    state.definition.npmPackageName.isBlank() ||
+      state.isInstalling ||
+      (state.installStatus != CliInstallStatus.MISSING && state.installStatus != CliInstallStatus.ERROR)
+  ) return
+
+  val estimate = state.installDownloadEstimateBytes
+  val text =
+    when {
+      state.isCheckingInstallSize -> "Checking package download size…"
+      estimate != null -> {
+        val qualifier = if (state.installDownloadEstimateIsComplete) "" else " (dependencies may add more)"
+        "Estimated download: about ${formatCliMegabytes(estimate)} MB$qualifier"
+      }
+      !state.installDownloadEstimateError.isNullOrBlank() -> "Download size estimate unavailable"
+      else -> null
+    } ?: return
+
+  Text(
+    text = text,
+    style = MaterialTheme.typography.bodySmall,
+    color = ShellTheme.colors.secondaryText,
+    modifier = Modifier.testTag("cli_install_size_$cliId"),
+  )
+}
+
+@Composable
+internal fun CliInstallProgressSection(
+  state: CliProviderRuntimeState,
+  cliId: String,
+) {
+  if (state.isInstalling) {
+    val progress = state.installDownloadProgress
+    val totalBytes = progress?.totalBytes?.takeIf { it > 0L }
+    val fraction =
+      if (progress != null && totalBytes != null) {
+        (progress.downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
+      } else {
+        null
+      }
+    if (fraction != null) {
+      LinearProgressIndicator(
+        progress = { fraction },
+        modifier = Modifier.fillMaxWidth().testTag("cli_install_progress_$cliId"),
+      )
+    } else {
+      LinearProgressIndicator(
+        modifier = Modifier.fillMaxWidth().testTag("cli_install_progress_$cliId"),
+      )
+    }
+
+    val status =
+      if (progress == null) {
+        "Installing in Ubuntu…"
+      } else if (totalBytes != null) {
+        val percent = (progress.downloadedBytes * 100L / totalBytes).toInt().coerceIn(0, 100)
+        "Downloading ${progress.packageName}: ${formatCliMegabytes(progress.downloadedBytes)} / " +
+          "${formatCliMegabytes(totalBytes)} MB ($percent%)"
+      } else {
+        "Downloading ${progress.packageName}: ${formatCliMegabytes(progress.downloadedBytes)} MB"
+      }
+    Text(
+      text = status,
+      style = ShellCodeTextStyles.codeSnippet,
+      color = MaterialTheme.colorScheme.onSurface,
+      modifier = Modifier.testTag("cli_install_progress_label_$cliId"),
+    )
+  }
+
+  if (
+    !state.isInstalling &&
+      state.installLogLines.isNotEmpty() &&
+      (state.installStatus == CliInstallStatus.ERROR || !state.lastError.isNullOrBlank())
+  ) {
+    Surface(
+      shape = MaterialTheme.shapes.extraSmall,
+      color = ShellTheme.colors.surfaceSubtle,
+      border = BorderStroke(1.dp, ShellTheme.colors.border),
+      modifier = Modifier.fillMaxWidth().testTag("cli_install_log_$cliId"),
+    ) {
+      Text(
+        text = state.installLogLines.takeLast(8).joinToString("\n"),
+        style = ShellCodeTextStyles.codeSnippet,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(10.dp),
+      )
+    }
+  }
+}
+
+private fun formatCliMegabytes(bytes: Long): String =
+  String.format(java.util.Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
+
+@Composable
 private fun CliHeaderCard(
   isRefreshing: Boolean,
   onRefreshAll: () -> Unit,
@@ -451,51 +549,9 @@ private fun CliProviderCard(
         }
       }
 
-      if (state.isInstalling) {
-        val progressFraction =
-          remember(state.installLogLines) {
-            state.installLogLines.lastOrNull()?.let { line ->
-              Regex("""\((\d{1,3})%\)""").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?.coerceIn(0, 100)
-                ?.div(100f)
-            }
-          }
-        if (progressFraction != null) {
-          LinearProgressIndicator(
-            progress = { progressFraction },
-            modifier = Modifier.fillMaxWidth().testTag("cli_install_progress_$cliId"),
-          )
-        } else {
-          LinearProgressIndicator(
-            modifier = Modifier.fillMaxWidth().testTag("cli_install_progress_$cliId"),
-          )
-        }
-      }
+      CliInstallProgressSection(state = state, cliId = cliId)
 
-      val showInstallLogs =
-        state.installLogLines.isNotEmpty() &&
-          (state.isInstalling ||
-            state.installStatus == CliInstallStatus.ERROR ||
-            !state.lastError.isNullOrBlank())
-      if (showInstallLogs) {
-        Surface(
-          shape = MaterialTheme.shapes.extraSmall,
-          color = ShellTheme.colors.surfaceSubtle,
-          border = BorderStroke(1.dp, ShellTheme.colors.border),
-          modifier = Modifier.fillMaxWidth().testTag("cli_install_log_$cliId"),
-        ) {
-          Text(
-            text =
-              state.installLogLines
-                .takeLast(if (state.isInstalling) 12 else 8)
-                .joinToString("\n"),
-            style = ShellCodeTextStyles.codeSnippet,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(10.dp),
-          )
-        }
-      }
-
+      CliInstallSizeEstimate(state = state, cliId = cliId)
       FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -508,7 +564,7 @@ private fun CliProviderCard(
         ) {
           Button(
             onClick = { onEvent(MainUiEvent.InstallCliProvider(cliId)) },
-            enabled = !state.isInstalling && !state.isChecking,
+            enabled = !state.isInstalling && !state.isChecking && !state.isCheckingInstallSize,
             modifier = Modifier.heightIn(min = 48.dp).testTag("cli_install_$cliId"),
           ) {
             if (state.isInstalling) {
@@ -529,6 +585,7 @@ private fun CliProviderCard(
               Text(stringResource(R.string.cli_action_cancel_install))
             }
           }
+
         }
 
         if (state.authStatus == CliAuthStatus.SIGNED_IN) {
