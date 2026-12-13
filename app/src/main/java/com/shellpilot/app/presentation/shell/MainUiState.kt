@@ -10,6 +10,7 @@ import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
 import com.shellpilot.app.domain.model.AgentToolCall
 import com.shellpilot.app.domain.model.ApprovalStatus
+import com.shellpilot.app.domain.model.AppUpdateState
 import com.shellpilot.app.domain.model.ChatBubbleStyle
 import com.shellpilot.app.domain.model.ChatModelSelection
 import com.shellpilot.app.domain.model.CliAuthSessionState
@@ -171,6 +172,7 @@ data class MainUiState(
   val jarvisVoiceError: String? = null,
   val prootDiagnosticReport: ProotDiagnosticReport = ProotDiagnosticReport(),
   val isRuntimeDiagnosticOpen: Boolean = false,
+  val appUpdateState: AppUpdateState = AppUpdateState(),
   val floatingSwitcherXFraction: Float = 1.0f,
   val floatingSwitcherYFraction: Float = 0.5f,
   val themeId: String = com.shellpilot.app.ui.theme.DEFAULT_THEME_ID,
@@ -490,6 +492,8 @@ sealed interface MainUiEvent {
   data object RefreshProotEnvironment : MainUiEvent
   data object CheckProotPackageUpdates : MainUiEvent
   data object UpdateProotPackages : MainUiEvent
+  data object CheckForAppUpdates : MainUiEvent
+  data object DownloadAppUpdate : MainUiEvent
   data class InstallUbuntuBase(val forceReinstall: Boolean = false) : MainUiEvent
   data class InstallDeveloperPackages(val forceReinstall: Boolean = false) : MainUiEvent
   data class StartProotProvisioning(val forceReinstall: Boolean = false) : MainUiEvent

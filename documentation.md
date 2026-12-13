@@ -73,7 +73,7 @@ However, an audit of the CLI subsystem and platform capabilities shows two prior
 - **Clean Error/Model State Reset:** Clear stale `discoveredModels` when binary detection reports `MISSING` or `PROOT_NOT_READY`, and record `ModelTestStatus.FAILED` in `testPrompt`'s `catch (t: Throwable)` block (`CliProviderRegistry.kt:750–762`).
 
 **Milestone 1 Exit Criteria:**
-- Existing CI-gated tests pass (`CliProviderRegistryAndGatingTest`, `OpenCodeAndKiloAdapterTest`, `CliProvidersUiTest`, `ProviderRoutingAndModelsTest`).
+- Existing CI-gated tests pass (`CliProviderRegistryAndGatingTest`, `OpenCodeAndKiloAdapterTest`, `CliProvidersUiTest`, `AppUpdateClientTest`, `ProviderRoutingAndModelsTest`).
 - New unit tests verify: `ProviderAuto` in `BUILD` mode routes to ready CLI models; `<shellpilot_tool_call>` blocks are suppressed from live `TextDelta` emissions; `refreshModels`/`testPrompt` probe lazily from `UNKNOWN`; cancelling one turn leaves concurrent CLI processes alive; `http://127.0.0.1` login URLs and `80x28` VT frames render accurately.
 
 ---
@@ -221,7 +221,8 @@ All work across Milestones 1–6 must preserve the repository's release and safe
        --tests "com.shellpilot.app.VercelAndBackendIntegrationTest" \
        --tests "com.shellpilot.app.OpenCodeAndKiloAdapterTest" \
        --tests "com.shellpilot.app.CliProviderRegistryAndGatingTest" \
-       --tests "com.shellpilot.app.CliProvidersUiTest"
+       --tests "com.shellpilot.app.CliProvidersUiTest" \
+       --tests "com.shellpilot.app.AppUpdateClientTest"
      ```
    - Verify backend changes via:
      ```sh

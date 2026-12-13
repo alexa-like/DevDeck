@@ -22,6 +22,8 @@ import com.shellpilot.app.domain.model.CliPackageDownloadProgress
 import com.shellpilot.app.domain.model.CliProviderCatalog
 import com.shellpilot.app.domain.model.CliProviderConfig
 import com.shellpilot.app.domain.model.CliProviderRuntimeState
+import com.shellpilot.app.domain.model.AppUpdateRelease
+import com.shellpilot.app.domain.model.AppUpdateState
 import com.shellpilot.app.domain.model.LlmProviderType
 import com.shellpilot.app.domain.model.ModelTier
 import com.shellpilot.app.domain.model.ProjectContext
@@ -32,6 +34,7 @@ import com.shellpilot.app.domain.model.SettingsSection
 import com.shellpilot.app.presentation.shell.MainUiEvent
 import com.shellpilot.app.presentation.shell.MainUiState
 import com.shellpilot.app.presentation.shell.components.CliProvidersPane
+import com.shellpilot.app.presentation.shell.components.AppUpdatesPane
 import com.shellpilot.app.presentation.shell.components.ProviderConfigSection
 import com.shellpilot.app.presentation.shell.components.SettingsScreen
 import com.shellpilot.app.ui.theme.ShellPilotTheme
@@ -56,6 +59,44 @@ class CliProvidersUiTest {
       branch = "main",
       sandboxImage = "ubuntu-proot",
     )
+
+  @Test
+  fun `App updates pane shows release notes and starts download from Settings`() {
+    var downloadRequested = false
+    val release =
+      AppUpdateRelease(
+        versionName = "1.0.6",
+        versionCode = 2_000_000_420L,
+        releaseNotes = "Added reliable in-app updates.",
+        releaseUrl = "https://github.com/alexa-like/DevDeck/releases/tag/devdeck-beta-build-420",
+        apkUrl =
+          "https://github.com/alexa-like/DevDeck/releases/download/devdeck-beta-build-420/" +
+            "DevDeck-Beta-v1.0.6-build-420.apk",
+        apkFileName = "DevDeck-Beta-v1.0.6-build-420.apk",
+        apkSha256 = "b".repeat(64),
+        buildNumber = 420L,
+        signingCertSha256 = "c".repeat(64),
+      )
+    composeRule.setContent {
+      ShellPilotTheme {
+        AppUpdatesPane(
+          state =
+            AppUpdateState(
+              currentVersionName = "1.0.6",
+              currentVersionCode = 2_000_000_001L,
+              latestRelease = release,
+              isUpdateAvailable = true,
+            ),
+          onCheckForUpdates = {},
+          onDownloadUpdate = { downloadRequested = true },
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("app_update_release_notes").assertTextEquals(release.releaseNotes)
+    composeRule.onNodeWithText("Download DevDeck Beta").performClick()
+    assertTrue(downloadRequested)
+  }
 
   @Test
   fun `SettingsScreen shows CLI Providers section and routes to CliProvidersPane with flags and auth dialog`() {

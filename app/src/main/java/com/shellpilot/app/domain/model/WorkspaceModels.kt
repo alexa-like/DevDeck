@@ -24,6 +24,7 @@ enum class SettingsSection(
   ENVIRONMENT_VARIABLES("Environmental Variables", "Workspace .env & secret injection"),
   CONNECTORS("Connectors", "Skills, MCP servers, plugins & developer integrations"),
   SECURITY("Security", "Biometric lock, key vault gate & approval policy"),
+  UPDATES("Updates", "Check, download & install DevDeck Beta versions"),
 }
 
 enum class UiAccentPreset(val label: String) {

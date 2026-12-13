@@ -37,6 +37,7 @@ import com.shellpilot.app.data.sandbox.ProotClaudeBridgeTransport
 import com.shellpilot.app.data.sandbox.SandboxProviderClient
 import com.shellpilot.app.data.sandbox.SandboxTerminalClient
 import com.shellpilot.app.data.security.SecureKeyVault
+import com.shellpilot.app.data.update.AppUpdateClient
 import com.shellpilot.app.data.web.BraveWebSearchClient
 import com.shellpilot.app.data.web.KeylessWebSearchClient
 import com.shellpilot.app.domain.agent.AgentOrchestrator
@@ -52,6 +53,7 @@ import com.shellpilot.app.domain.agent.PermissionGateManager
 import com.shellpilot.app.domain.agent.VercelToolPlugins
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
+import com.shellpilot.app.domain.model.AppUpdateState
 import com.shellpilot.app.domain.model.BrowserState
 import com.shellpilot.app.domain.model.ExternalConnectorState
 import com.shellpilot.app.domain.model.ExternalConnectorType
@@ -133,6 +135,7 @@ class MainViewModel(
     ),
   internal val cliProviderRegistry: CliProviderRegistry? = null,
   internal val enableStartupAutoProbe: Boolean = false,
+  internal val appUpdateClient: AppUpdateClient = AppUpdateClient(application),
 ) : AndroidViewModel(application) {
 
   internal val openRouterOAuthPkce = OpenRouterOAuthPkce()
@@ -410,6 +413,11 @@ class MainViewModel(
         activeProject = initialProjects.first(),
         projects = initialProjects,
         messages = workspaceRepository.getInitialMessages(),
+        appUpdateState =
+          AppUpdateState(
+            currentVersionName = BuildConfig.VERSION_NAME,
+            currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
+          ),
       )
     )
   val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -1188,6 +1196,10 @@ class MainViewModel(
         }
       }
 
+      is MainUiEvent.CheckForAppUpdates -> checkForAppUpdates()
+
+      is MainUiEvent.DownloadAppUpdate -> downloadAppUpdate()
+
       is MainUiEvent.SetThemeMode -> {
         hasUserModifiedTheme = true
         _uiState.update { current ->
@@ -1358,6 +1370,122 @@ class MainViewModel(
       )
     }
     return true
+  }
+
+  private fun checkForAppUpdates() {
+    val current = _uiState.value.appUpdateState
+    if (current.isChecking || current.isDownloading) return
+    _uiState.update {
+      it.copy(
+        appUpdateState =
+          it.appUpdateState.copy(
+            isChecking = true,
+            message = null,
+            downloadedApkPath = null,
+            downloadProgress = 0f,
+          )
+      )
+    }
+    viewModelScopeLaunch {
+      try {
+        val release = appUpdateClient.fetchLatestRelease()
+        val isAvailable = release.versionCode > _uiState.value.appUpdateState.currentVersionCode
+        _uiState.update { state ->
+          state.copy(
+            appUpdateState =
+              state.appUpdateState.copy(
+                latestRelease = release,
+                isUpdateAvailable = isAvailable,
+                isChecking = false,
+                message =
+                  if (isAvailable) {
+                    "DevDeck Beta ${release.versionName} (build ${release.buildNumber}) is ready."
+                  } else {
+                    "You are using the latest DevDeck Beta version."
+                  },
+              )
+          )
+        }
+      } catch (cancelled: CancellationException) {
+        _uiState.update {
+          it.copy(appUpdateState = it.appUpdateState.copy(isChecking = false))
+        }
+        throw cancelled
+      } catch (error: Exception) {
+        _uiState.update {
+          it.copy(
+            appUpdateState =
+              it.appUpdateState.copy(
+                isChecking = false,
+                latestRelease = null,
+                isUpdateAvailable = false,
+                message = error.message ?: "Could not check for DevDeck Beta updates.",
+              )
+          )
+        }
+      }
+    }
+  }
+
+  private fun downloadAppUpdate() {
+    val state = _uiState.value.appUpdateState
+    val release = state.latestRelease ?: return
+    if (!state.isUpdateAvailable || state.isDownloading || state.isChecking) return
+
+    _uiState.update {
+      it.copy(
+        appUpdateState =
+          it.appUpdateState.copy(
+            isDownloading = true,
+            downloadProgress = 0f,
+            downloadedApkPath = null,
+            message = "Downloading DevDeck Beta ${release.versionName}…",
+          )
+      )
+    }
+    viewModelScopeLaunch {
+      try {
+        val apk =
+          appUpdateClient.downloadReleaseApk(release) { progress ->
+            _uiState.update {
+              it.copy(
+                appUpdateState =
+                  it.appUpdateState.copy(downloadProgress = progress.coerceIn(0f, 1f))
+              )
+            }
+          }
+        _uiState.update {
+          it.copy(
+            appUpdateState =
+              it.appUpdateState.copy(
+                isDownloading = false,
+                downloadProgress = 1f,
+                downloadedApkPath = apk.absolutePath,
+                message = "Verified ${release.apkFileName}. Android will ask you to confirm installation.",
+              )
+          )
+        }
+      } catch (cancelled: CancellationException) {
+        _uiState.update {
+          it.copy(
+            appUpdateState =
+              it.appUpdateState.copy(isDownloading = false, downloadProgress = 0f)
+          )
+        }
+        throw cancelled
+      } catch (error: Exception) {
+        _uiState.update {
+          it.copy(
+            appUpdateState =
+              it.appUpdateState.copy(
+                isDownloading = false,
+                downloadProgress = 0f,
+                message = error.message ?: "Could not download the DevDeck Beta update.",
+              )
+          )
+        }
+      }
+    }
   }
 
   override fun onCleared() {

@@ -1,4 +1,4 @@
-name: Build and verify DevDeck APK
+name: Build and verify DevDeck Beta
 
 on:
   push:
@@ -17,9 +17,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-branch-apk:
-    name: Test and build install-compatible APK
-    if: github.ref != 'refs/heads/main'
+  verify:
+    name: Run focused Android tests
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -54,7 +53,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-robolectric-
 
-      - name: Run unit tests
+      - name: Run focused unit tests
         run: >-
           ./gradlew :app:testDebugUnitTest
           --tests "com.shellpilot.app.ProotRuntimeAndProvisionerTest"
@@ -68,6 +67,39 @@ jobs:
           --tests "com.shellpilot.app.OpenCodeAndKiloAdapterTest"
           --tests "com.shellpilot.app.CliProviderRegistryAndGatingTest"
           --tests "com.shellpilot.app.CliProvidersUiTest"
+          --tests "com.shellpilot.app.AppUpdateClientTest"
+
+  publish-release:
+    name: Build and publish DevDeck Beta update
+    if: github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    env:
+      SHELLPILOT_GITHUB_OAUTH_CLIENT_ID: ${{ vars.SHELLPILOT_GITHUB_OAUTH_CLIENT_ID }}
+      SHELLPILOT_BACKEND_URL: ${{ vars.SHELLPILOT_BACKEND_URL }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-36.1 build-tools;36.0.0
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Check signing secrets and decode keystore
         id: signing
@@ -80,12 +112,12 @@ jobs:
           set +x
           if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" ||
                 -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
-            echo "::notice::Android signing secrets are unavailable; unit tests will run, but the signed APK build and artifact upload are skipped."
+            echo "::notice::Android signing secrets are unavailable; tests passed, but no signed update was published."
             echo "configured=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          KEYSTORE_PATH="$RUNNER_TEMP/shellpilot-branch-${GITHUB_RUN_ID}.jks"
+          KEYSTORE_PATH="$RUNNER_TEMP/devdeck-release-${GITHUB_RUN_ID}.jks"
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
           chmod 600 "$KEYSTORE_PATH"
           if [[ ! -s "$KEYSTORE_PATH" ]]; then
@@ -96,126 +128,6 @@ jobs:
           echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
           echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
-          echo "configured=true" >> "$GITHUB_OUTPUT"
-
-      - name: Determine Android build code
-        id: build_identity
-        if: steps.signing.outputs.configured == 'true'
-        run: |
-          APP_BUILD_CODE=$((2000000000 + GITHUB_RUN_NUMBER))
-          if (( APP_BUILD_CODE < 1 || APP_BUILD_CODE > 2100000000 )); then
-            echo "::error::Generated Android build code is outside the supported range."
-            exit 1
-          fi
-          echo "app_build_code=$APP_BUILD_CODE" >> "$GITHUB_OUTPUT"
-
-      - name: Build install-compatible release APK
-        if: steps.signing.outputs.configured == 'true'
-        run: >-
-          ./gradlew :app:assembleRelease
-          -PappBuildCode=${{ steps.build_identity.outputs.app_build_code }}
-
-      - name: Verify release signing certificate
-        if: steps.signing.outputs.configured == 'true'
-        env:
-          EXPECTED_CERT_SHA256: 58f6642b54c000b09448ee0a918f8e75e0ed15ec5f4281aaa08b425a9f5e9210
-        run: |
-          APK_PATH="app/build/outputs/apk/release/app-release.apk"
-          APK_CERT_SHA256="$($ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner verify --print-certs "$APK_PATH" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]')"
-          if [[ "$APK_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
-            echo "::error::The APK is not signed with the established ShellPilot certificate."
-            exit 1
-          fi
-
-      - name: Upload branch release APK artifact
-        if: steps.signing.outputs.configured == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: shellpilot-release-apk-${{ github.run_number }}
-          path: app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Remove temporary signing key
-        if: always()
-        run: rm -f -- "$RUNNER_TEMP/shellpilot-branch-${GITHUB_RUN_ID}.jks"
-
-  build:
-    name: Test and build signed release APK
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    env:
-      SHELLPILOT_GITHUB_OAUTH_CLIENT_ID: ${{ vars.SHELLPILOT_GITHUB_OAUTH_CLIENT_ID }}
-      SHELLPILOT_BACKEND_URL: ${{ vars.SHELLPILOT_BACKEND_URL }}
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: platforms;android-36.1 build-tools;36.0.0
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Cache Robolectric runtime artifacts
-        uses: actions/cache@v4
-        with:
-          path: ~/.m2/repository/org/robolectric
-          key: ${{ runner.os }}-robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-robolectric-
-
-      - name: Run unit tests
-        run: >-
-          ./gradlew :app:testDebugUnitTest
-          --tests "com.shellpilot.app.ProotRuntimeAndProvisionerTest"
-          --tests "com.shellpilot.app.PathSanitizerTest"
-          --tests "com.shellpilot.app.WorkspacePersistenceAndEventsTest"
-          --tests "com.shellpilot.app.ThemesAndChatRedesignTest"
-          --tests "com.shellpilot.app.MainViewModelTest"
-          --tests "com.shellpilot.app.GitHubOAuthDeviceFlowTest"
-          --tests "com.shellpilot.app.ProviderRoutingAndModelsTest"
-          --tests "com.shellpilot.app.VercelAndBackendIntegrationTest"
-          --tests "com.shellpilot.app.OpenCodeAndKiloAdapterTest"
-          --tests "com.shellpilot.app.CliProviderRegistryAndGatingTest"
-          --tests "com.shellpilot.app.CliProvidersUiTest"
-
-      - name: Check signing secrets and decode keystore
-        id: signing
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set +x
-          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" ||
-                -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
-            echo "::notice::Android signing secrets are unavailable; unit tests will run, but the signed APK build and artifact upload are skipped."
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          KEYSTORE_PATH="$RUNNER_TEMP/shellpilot-release-${GITHUB_RUN_ID}.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
-          chmod 600 "$KEYSTORE_PATH"
-          if [[ ! -s "$KEYSTORE_PATH" ]]; then
-            echo "::error::The configured Android keystore could not be decoded."
-            exit 1
-          fi
-          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
           echo "configured=true" >> "$GITHUB_OUTPUT"
 
       - name: Check direct GitHub OAuth client ID
@@ -241,36 +153,101 @@ jobs:
 
       - name: Build signed release APK
         if: steps.signing.outputs.configured == 'true'
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: >-
           ./gradlew :app:assembleRelease
           -PappBuildCode=${{ steps.build_identity.outputs.app_build_code }}
 
       - name: Verify release signing certificate
         if: steps.signing.outputs.configured == 'true'
+        id: certificate
         env:
           EXPECTED_CERT_SHA256: 58f6642b54c000b09448ee0a918f8e75e0ed15ec5f4281aaa08b425a9f5e9210
         run: |
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
           APK_CERT_SHA256="$($ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner verify --print-certs "$APK_PATH" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]')"
           if [[ "$APK_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
-            echo "::error::The release APK is not signed with the established ShellPilot certificate."
+            echo "::error::The release APK is not signed with the established DevDeck certificate."
             exit 1
           fi
+          echo "apk_cert_sha256=$APK_CERT_SHA256" >> "$GITHUB_OUTPUT"
 
-      - name: Upload private APK artifact
+      - name: Prepare versioned APK and update manifest
+        id: release_metadata
         if: steps.signing.outputs.configured == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: shellpilot-release-apk-${{ github.run_number }}
-          path: app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Remove temporary signing keys
-        if: always()
+        env:
+          APK_CERT_SHA256: ${{ steps.certificate.outputs.apk_cert_sha256 }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          rm -f -- "$RUNNER_TEMP/shellpilot-release-${GITHUB_RUN_ID}.jks"
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          BADGING="$($ANDROID_SDK_ROOT/build-tools/36.0.0/aapt dump badging "$APK_PATH")"
+          VERSION_NAME="$(sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p" <<< "$BADGING" | head -n 1)"
+          VERSION_CODE="$(sed -n "s/^package:.*versionCode='\([^']*\)'.*/\1/p" <<< "$BADGING" | head -n 1)"
+          if [[ ! "$VERSION_NAME" =~ ^[0-9]+(\.[0-9]+){1,2}$ ||
+                ! "$VERSION_CODE" =~ ^[0-9]+$ ]]; then
+            echo "::error::Could not read a supported app version from the signed APK."
+            exit 1
+          fi
+          TAG="devdeck-beta-build-${GITHUB_RUN_NUMBER}"
+          APK_NAME="DevDeck-Beta-v${VERSION_NAME}-build-${GITHUB_RUN_NUMBER}.apk"
+          mv "$APK_PATH" "$RUNNER_TEMP/$APK_NAME"
+          APK_SHA256="$(sha256sum "$RUNNER_TEMP/$APK_NAME" | cut -d ' ' -f 1)"
+          RELEASE_NOTES_FILE="$RUNNER_TEMP/devdeck-release-notes.md"
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f "tag_name=$TAG" \
+            -F "target_commitish=$GITHUB_SHA" \
+            --jq .body > "$RELEASE_NOTES_FILE"
+
+          export APK_NAME APK_SHA256 APK_CERT_SHA256 GITHUB_RUN_NUMBER GITHUB_SHA GITHUB_REPOSITORY TAG VERSION_NAME VERSION_CODE RELEASE_NOTES_FILE
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          apk_name = os.environ["APK_NAME"]
+          manifest = {
+              "version_name": os.environ["VERSION_NAME"],
+              "version_code": int(os.environ["VERSION_CODE"]),
+              "build_number": int(os.environ["GITHUB_RUN_NUMBER"]),
+              "application_id": "com.shellpilot.app",
+              "release_tag": tag,
+              "source_commit": os.environ["GITHUB_SHA"],
+              "signing_cert_sha256": os.environ["APK_CERT_SHA256"],
+              "apk_name": apk_name,
+              "apk_url": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/{apk_name}",
+              "apk_sha256": os.environ["APK_SHA256"],
+              "release_notes": Path(os.environ["RELEASE_NOTES_FILE"]).read_text(),
+          }
+          Path(os.environ["RUNNER_TEMP"], "app-update.json").write_text(
+              json.dumps(manifest, indent=2) + "\n"
+          )
+          PY
+
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release_title=DevDeck Beta v${VERSION_NAME} (Build ${GITHUB_RUN_NUMBER})" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Create draft DevDeck Beta release
+        if: steps.signing.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.release_metadata.outputs.release_tag }}" \
+            "$RUNNER_TEMP/${{ steps.release_metadata.outputs.apk_name }}#${{ steps.release_metadata.outputs.apk_name }}" \
+            "$RUNNER_TEMP/app-update.json" \
+            --target "$GITHUB_SHA" \
+            --draft \
+            --title "${{ steps.release_metadata.outputs.release_title }}" \
+            --notes-file "$RUNNER_TEMP/devdeck-release-notes.md"
+
+      - name: Publish DevDeck Beta release
+        if: steps.signing.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RELEASE_ID="$(gh release view "${{ steps.release_metadata.outputs.release_tag }}" --json databaseId --jq .databaseId)"
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -F draft=false > /dev/null
+
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/devdeck-release-${GITHUB_RUN_ID}.jks"

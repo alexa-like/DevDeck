@@ -46,16 +46,18 @@ signed with the previous certificate.
 - `debugConfig` and the ignored local `debug.keystore` are for local
   development only. Do not commit the keystore, change its credentials, or
   distribute a debug-signed APK as an upgrade for an installed release.
-- APKs distributed as install-compatible artifacts must remain signed with the
+- APKs distributed as install-compatible updates must remain signed with the
   established release certificate and pass the workflow's `apksigner`
   fingerprint check. When signing secrets are missing, unit tests still run but
-  the APK build and artifact upload are skipped; do not treat that run as
-  producing an install-compatible APK.
+  the APK build and release publication are skipped; do not treat that run as
+  producing an install-compatible update.
 - Preserve the monotonic GitHub build code policy:
   `2_000_000_000 + GITHUB_RUN_NUMBER`, within the Android-supported range.
   Do not lower an APK's `versionCode`; Android rejects downgrades.
-- Keep all branch and main APK builds as private, short-lived Actions artifacts.
-  Do not publish APKs or update manifests to a separate public repository.
+- Branch builds run focused tests only. Successful `main` builds publish the
+  signed DevDeck Beta APK and update manifest as a GitHub Release in this
+  repository. Do not upload private Actions APK artifacts or publish to a
+  separate download repository.
 - Existing installs signed with the old certificate cannot be updated in place
   using the new certificate. Before uninstalling an old install, warn that
   uninstalling can erase its local app data and have the user back up anything
@@ -64,19 +66,20 @@ signed with the previous certificate.
 ## 3. GitHub Actions and Release Requirements
 
 - **Do not build APKs locally (`assembleDebug`, `assembleRelease`, or any APK-packaging task) unless explicitly requested by the user.** ShellPilot APKs are built exclusively on GitHub Actions (`.github/workflows/build-apk.yml`) and must remain cleanly buildable there. For local verification, use `:app:compileDebugKotlin` and `:app:testDebugUnitTest` without producing APK outputs.
-- `.github/workflows/build-apk.yml` is part of the app's build contract. Keep
-  its branch/main job separation, signing-secret checks, certificate
-  verification, version metadata checks, temporary-key cleanup, and private
-  artifact retention behavior intact. It does not publish APKs externally.
+- `.github/workflows/build-apk.yml` is part of the app's build contract. Branch
+  builds run tests only; only successful `main` builds may publish a DevDeck
+  Beta GitHub Release. Preserve signing-secret checks, certificate
+  verification, version metadata checks, temporary-key cleanup, generated
+  release notes, and the update manifest. Do not create private APK artifacts.
 - The release build uses Java 17, Android SDK 36.1/build-tools 36.0.0, the
   Gradle wrapper, `:app:testDebugUnitTest`, and a minified
   `:app:assembleRelease`. Preserve compatible toolchain settings unless the
   user explicitly requests a toolchain upgrade and both debug and release
   builds are verified in GitHub Actions.
-- When signing secrets are configured, the `main` build job requires the
+- When signing secrets are configured, the `main` release job requires the
   repository Actions variable `SHELLPILOT_GITHUB_OAUTH_CLIENT_ID` and the
   Android signing secrets above. Missing signing secrets skip only APK
-  signing/build/upload; tests must still run and report failures normally.
+  signing/build/release publication; tests must still run and report failures normally.
   The OAuth client ID is a public client
   identifier, not a secret; configure it through repository Actions variables,
   never by hardcoding it. Do not weaken the workflow's checks when a setting is
@@ -86,7 +89,8 @@ signed with the previous certificate.
   privilege; do not expose release secrets to untrusted pull-request code.
 - Never run a release job in a way that publishes an unintended version. A
   branch build must not create or modify a public release or upload source
-  archives.
+  archives. Keep the release job's `contents: write` permission scoped to that
+  job; ordinary branch verification must remain read-only.
 
 ## 4. Safe Android and Kotlin Changes
 
@@ -140,8 +144,8 @@ Do not claim a check passed unless it actually completed successfully.
   `MainViewModelTest`, `GitHubOAuthDeviceFlowTest`,
   `ProviderRoutingAndModelsTest`, `VercelAndBackendIntegrationTest`,
   `OpenCodeAndKiloAdapterTest`, `CliProviderRegistryAndGatingTest`, and
-  `CliProvidersUiTest`. Keep the workflow's selectors synchronized with tests
-  that are added or renamed.
+  `CliProvidersUiTest`, and `AppUpdateClientTest`. Keep the workflow's selectors
+  synchronized with tests that are added or renamed.
 - Before declaring a change ready for CI APK builds, run the same focused
   selector set as the workflow (or verify the corresponding GitHub Actions job
   passed):
@@ -158,7 +162,8 @@ Do not claim a check passed unless it actually completed successfully.
     --tests "com.shellpilot.app.VercelAndBackendIntegrationTest" \
     --tests "com.shellpilot.app.OpenCodeAndKiloAdapterTest" \
     --tests "com.shellpilot.app.CliProviderRegistryAndGatingTest" \
-    --tests "com.shellpilot.app.CliProvidersUiTest"
+    --tests "com.shellpilot.app.CliProvidersUiTest" \
+    --tests "com.shellpilot.app.AppUpdateClientTest"
   ```
 
   On Windows, invoke the same arguments through `.\gradlew.bat`.

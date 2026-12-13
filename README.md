@@ -36,7 +36,7 @@ Some integrations require credentials or a compatible sandbox configured by the 
 
 ## Deployment
 
-The Android APK is built and verified by GitHub Actions. Builds are retained as private, short-lived workflow artifacts and are not published to a separate download repository. The Vercel deployment hosts the optional backend API and does not distribute APKs.
+The Android APK is built and verified by GitHub Actions. Successful builds from `main` are published as versioned **DevDeck Beta** GitHub Releases in this repository; the release includes generated change notes and an update manifest. Users can check, download, review the changes, and install a verified update from **Settings → Updates**. Branch builds run the focused tests only and do not publish APKs. The Vercel deployment hosts the optional backend API.
 
 ### Ubuntu / Termux-style Linux runtime
 
@@ -58,20 +58,20 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Automated builds
 
-`.github/workflows/build-apk.yml` runs for pushes to branches and manual dispatches. It runs focused unit tests, builds an R8-minified/resource-shrunk APK signed with the current DevDeck release certificate, verifies the certificate, and uploads a private seven-day Actions artifact. It does not publish APKs or manifests to a separate repository.
+`.github/workflows/build-apk.yml` runs focused unit tests for branch pushes and manual dispatches. After those tests pass on `main`, it builds an R8-minified/resource-shrunk APK, verifies the established DevDeck signing certificate, then publishes a versioned **DevDeck Beta** GitHub Release with generated release notes, the APK, and its update manifest. Download names use `DevDeck-Beta-v<version>-build-<number>.apk`. Branch builds do not create APK artifacts. The release job uses the built-in GitHub token with `contents: write`; no separate download-repository token is needed.
 
-In the private source repository, open **Settings → Secrets and variables → Actions**. The workflow expects these exact signing secret names; it reuses the already-configured `ANDROID_DEBUG_KEYSTORE_BASE64` secret for the signing file, so you do not need to copy or recreate that key. Keep these signing secrets configured without documenting or committing their values:
+In the repository, open **Settings → Secrets and variables → Actions**. The workflow expects these exact signing secret names; it reuses the already-configured `ANDROID_DEBUG_KEYSTORE_BASE64` secret for the signing file, so you do not need to copy or recreate that key. Keep these signing secrets configured without documenting or committing their values:
 
 - `ANDROID_DEBUG_KEYSTORE_BASE64` — base64-encoded established signing keystore.
 - `ANDROID_KEYSTORE_PASSWORD` — password for the established signing key.
 - `ANDROID_KEY_ALIAS` — alias for the established signing key.
 - `ANDROID_KEY_PASSWORD` — key password for the established signing key.
 
-Unit tests still run when signing secrets are unavailable, but the signed APK build and artifact upload are skipped with a notice. When configured, the workflow removes the temporary decoded keystore after the run and verifies the APK uses the current certificate fingerprint `58f6642b54c000b09448ee0a918f8e75e0ed15ec5f4281aaa08b425a9f5e9210`. This is a new signing identity: Android will not install its APK as an update over an existing app signed with the old certificate. Back up important app data before uninstalling an old installation; uninstalling may erase local data. APKs must be downloaded from the private Actions artifact and installed manually; the app no longer has an in-app updater.
+Unit tests still run when signing secrets are unavailable, but no signed update is published. When configured, the workflow removes the temporary decoded keystore after the run and verifies the APK uses the current certificate fingerprint `58f6642b54c000b09448ee0a918f8e75e0ed15ec5f4281aaa08b425a9f5e9210`. This is a new signing identity: Android will not install its APK as an update over an existing app signed with the old certificate. Back up important app data before uninstalling an old installation; uninstalling may erase local data. In Settings, check for updates, review the release notes, download the verified APK, and confirm installation in Android. The first install may require allowing DevDeck to install apps from this source in Android settings.
 
 ## Direct GitHub sign-in
 
-GitHub sign-in uses GitHub's OAuth device flow directly; it does not depend on Firebase. Create a GitHub OAuth App under **GitHub → Settings → Developer settings → OAuth Apps**, enable **Device flow**, and add its client ID as the repository Actions variable `SHELLPILOT_GITHUB_OAUTH_CLIENT_ID` in the private source repository (**Settings → Secrets and variables → Actions → Variables**). The client ID is public app configuration, not a secret. For local builds, set the `SHELLPILOT_GITHUB_OAUTH_CLIENT_ID` environment variable or the Gradle property `githubOAuthClientId`.
+GitHub sign-in uses GitHub's OAuth device flow directly; it does not depend on Firebase. Create a GitHub OAuth App under **GitHub → Settings → Developer settings → OAuth Apps**, enable **Device flow**, and add its client ID as the repository Actions variable `SHELLPILOT_GITHUB_OAUTH_CLIENT_ID` (**Settings → Secrets and variables → Actions → Variables**). The client ID is public app configuration, not a secret. For local builds, set the `SHELLPILOT_GITHUB_OAUTH_CLIENT_ID` environment variable or the Gradle property `githubOAuthClientId`.
 
 The app shows a one-time code and opens GitHub's device authorization page. After the user approves, the access and rotating refresh tokens are stored in the encrypted Android key vault. DevDeck requests `repo`, `read:user`, and `offline_access` to read and update private repositories, identify the user, and refresh expiring access tokens. GitHub OAuth Apps do not offer per-repository token restrictions: a user's approval grants this scope for repositories available to that account, even though the app lets them select which repository to work on. For strict selected-repository-only access, use a GitHub App with a backend token broker instead.
 
