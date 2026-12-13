@@ -1,23 +1,42 @@
+<div align="center">
+
 # DevDeck
 
-**DevDeck** is an Android workspace for working on software projects from your phone. It brings an AI-assisted agent, project files, a terminal, GitHub access, and live previews together in one app.
+### Your development workspace, in your pocket.
 
-> **Version 1.0 · Android Developer Workspace**
+Build and manage software projects from Android with an AI agent, project files, a Linux terminal, GitHub tools, and previews in one workspace.
+
+<br />
+
+<img src="docs/images/devdeck-agent-workspace.jpg" alt="DevDeck Android workspace showing an AI agent working through project tasks" width="320" />
+
+<br />
+
+**An AI-powered workspace for taking your projects further, wherever you are.**
+
+</div>
+
+<div align="center">
+
+[Features](#designed-for-building) · [Getting started](#build-locally) · [Automated builds](#automated-builds) · [GitHub sign-in](#direct-github-sign-in)
+
+</div>
+
+## Designed for building
+
+| <div align="center">🤖<br /><strong>AI agent</strong></div> | <div align="center">📁<br /><strong>Project workspace</strong></div> | <div align="center">⌘<br /><strong>Linux terminal</strong></div> |
+| --- | --- | --- |
+| Work through tasks with an agent, review changes, and control approvals. | Browse and edit your project files right from your phone. | Use an app-private Ubuntu environment with familiar developer tools. |
+
+| <div align="center">🐙<br /><strong>GitHub</strong></div> | <div align="center">◉<br /><strong>Live previews</strong></div> | <div align="center">🔐<br /><strong>Private by design</strong></div> |
+| --- | --- | --- |
+| Connect repositories and manage branches and pull requests. | Preview supported projects as you work. | Provider keys are stored in the Android Keystore. |
+
+Some integrations require credentials or a compatible sandbox configured by the user.
 
 ## Deployment
 
 The Android APK is built and verified by GitHub Actions. Builds are retained as private, short-lived workflow artifacts and are not published to a separate download repository. The Vercel deployment hosts the optional backend API and does not distribute APKs.
-
-## Features
-
-- Browse and edit files in a project workspace.
-- Use an AI agent with reviewable file changes and approval controls.
-- Work in a terminal and configure supported sandbox environments.
-- Connect to GitHub and manage project branches and pull requests.
-- Preview supported projects locally.
-- Store provider keys in the Android Keystore.
-
-Some integrations require credentials or a compatible sandbox configured by the user.
 
 ### Ubuntu / Termux-style Linux runtime
 
