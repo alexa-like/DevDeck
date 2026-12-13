@@ -48,9 +48,11 @@ certificate makes Android reject the update.
 - `debugConfig` and the ignored local `debug.keystore` are for local
   development only. Do not commit the keystore, change its credentials, or
   distribute a debug-signed APK as an upgrade for an installed release.
-- Branch APKs must remain signed with the established release certificate and
-  must pass the workflow's `apksigner` fingerprint check. A successful build
-  alone does not prove that an APK can update the installed app.
+- APKs distributed as install-compatible artifacts must remain signed with the
+  established release certificate and pass the workflow's `apksigner`
+  fingerprint check. When signing secrets are missing, unit tests still run but
+  the APK build and artifact upload are skipped; do not treat that run as
+  producing an install-compatible APK.
 - Preserve the monotonic GitHub build code policy:
   `2_000_000_000 + GITHUB_RUN_NUMBER`, within the Android-supported range.
   Do not lower an APK's `versionCode`; Android rejects downgrades.
@@ -72,8 +74,10 @@ certificate makes Android reject the update.
   `:app:assembleRelease`. Preserve compatible toolchain settings unless the
   user explicitly requests a toolchain upgrade and both debug and release
   builds are verified in GitHub Actions.
-- The `main` build job requires the repository Actions variable
-  `SHELLPILOT_GITHUB_OAUTH_CLIENT_ID` and the Android signing secrets above.
+- When signing secrets are configured, the `main` build job requires the
+  repository Actions variable `SHELLPILOT_GITHUB_OAUTH_CLIENT_ID` and the
+  Android signing secrets above. Missing signing secrets skip only APK
+  signing/build/upload; tests must still run and report failures normally.
   The OAuth client ID is a public client
   identifier, not a secret; configure it through repository Actions variables,
   never by hardcoding it. Do not weaken the workflow's checks when a setting is

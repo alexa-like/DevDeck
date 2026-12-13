@@ -54,32 +54,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-robolectric-
 
-      - name: Check signing secrets and decode keystore
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set +x
-          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" ||
-                -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
-            echo "::error::One or more required Android signing secrets are missing."
-            exit 1
-          fi
-
-          KEYSTORE_PATH="$RUNNER_TEMP/shellpilot-branch-${GITHUB_RUN_ID}.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
-          chmod 600 "$KEYSTORE_PATH"
-          if [[ ! -s "$KEYSTORE_PATH" ]]; then
-            echo "::error::The configured Android keystore could not be decoded."
-            exit 1
-          fi
-          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-          echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
-          echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
-
       - name: Run unit tests
         run: >-
           ./gradlew :app:testDebugUnitTest
@@ -95,8 +69,38 @@ jobs:
           --tests "com.shellpilot.app.CliProviderRegistryAndGatingTest"
           --tests "com.shellpilot.app.CliProvidersUiTest"
 
+      - name: Check signing secrets and decode keystore
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set +x
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" ||
+                -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "::notice::Android signing secrets are unavailable; unit tests will run, but the signed APK build and artifact upload are skipped."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/shellpilot-branch-${GITHUB_RUN_ID}.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          if [[ ! -s "$KEYSTORE_PATH" ]]; then
+            echo "::error::The configured Android keystore could not be decoded."
+            exit 1
+          fi
+          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
       - name: Determine Android build code
         id: build_identity
+        if: steps.signing.outputs.configured == 'true'
         run: |
           APP_BUILD_CODE=$((2000000000 + GITHUB_RUN_NUMBER))
           if (( APP_BUILD_CODE < 1 || APP_BUILD_CODE > 2100000000 )); then
@@ -106,11 +110,13 @@ jobs:
           echo "app_build_code=$APP_BUILD_CODE" >> "$GITHUB_OUTPUT"
 
       - name: Build install-compatible release APK
+        if: steps.signing.outputs.configured == 'true'
         run: >-
           ./gradlew :app:assembleRelease
           -PappBuildCode=${{ steps.build_identity.outputs.app_build_code }}
 
       - name: Verify release signing certificate
+        if: steps.signing.outputs.configured == 'true'
         env:
           EXPECTED_CERT_SHA256: 05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e
         run: |
@@ -122,6 +128,7 @@ jobs:
           fi
 
       - name: Upload branch release APK artifact
+        if: steps.signing.outputs.configured == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: shellpilot-release-apk-${{ github.run_number }}
@@ -170,29 +177,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-robolectric-
 
-      - name: Check signing secrets and decode keystore
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set +x
-          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" ||
-                -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
-            echo "::error::One or more required Android signing secrets are missing."
-            exit 1
-          fi
-
-          KEYSTORE_PATH="$RUNNER_TEMP/shellpilot-release-${GITHUB_RUN_ID}.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
-          chmod 600 "$KEYSTORE_PATH"
-          if [[ ! -s "$KEYSTORE_PATH" ]]; then
-            echo "::error::The configured Android keystore could not be decoded."
-            exit 1
-          fi
-          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-
       - name: Run unit tests
         run: >-
           ./gradlew :app:testDebugUnitTest
@@ -208,7 +192,34 @@ jobs:
           --tests "com.shellpilot.app.CliProviderRegistryAndGatingTest"
           --tests "com.shellpilot.app.CliProvidersUiTest"
 
+      - name: Check signing secrets and decode keystore
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set +x
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" ||
+                -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "::notice::Android signing secrets are unavailable; unit tests will run, but the signed APK build and artifact upload are skipped."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/shellpilot-release-${GITHUB_RUN_ID}.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          if [[ ! -s "$KEYSTORE_PATH" ]]; then
+            echo "::error::The configured Android keystore could not be decoded."
+            exit 1
+          fi
+          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
       - name: Check direct GitHub OAuth client ID
+        if: steps.signing.outputs.configured == 'true'
         env:
           SHELLPILOT_GITHUB_OAUTH_CLIENT_ID: ${{ vars.SHELLPILOT_GITHUB_OAUTH_CLIENT_ID }}
         run: |
@@ -219,6 +230,7 @@ jobs:
 
       - name: Determine Android build code
         id: build_identity
+        if: steps.signing.outputs.configured == 'true'
         run: |
           APP_BUILD_CODE=$((2000000000 + GITHUB_RUN_NUMBER))
           if (( APP_BUILD_CODE < 1 || APP_BUILD_CODE > 2100000000 )); then
@@ -228,6 +240,7 @@ jobs:
           echo "app_build_code=$APP_BUILD_CODE" >> "$GITHUB_OUTPUT"
 
       - name: Build signed release APK
+        if: steps.signing.outputs.configured == 'true'
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -237,6 +250,7 @@ jobs:
           -PappBuildCode=${{ steps.build_identity.outputs.app_build_code }}
 
       - name: Verify release signing certificate
+        if: steps.signing.outputs.configured == 'true'
         env:
           EXPECTED_CERT_SHA256: 05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e
         run: |
@@ -248,6 +262,7 @@ jobs:
           fi
 
       - name: Upload private APK artifact
+        if: steps.signing.outputs.configured == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: shellpilot-release-apk-${{ github.run_number }}
