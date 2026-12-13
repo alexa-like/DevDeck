@@ -212,7 +212,6 @@ All work across Milestones 1–6 must preserve the repository's release and safe
      ```sh
      ./gradlew --no-daemon :app:testDebugUnitTest \
        --tests "com.shellpilot.app.ProotRuntimeAndProvisionerTest" \
-       --tests "com.shellpilot.app.AppUpdateClientTest" \
        --tests "com.shellpilot.app.PathSanitizerTest" \
        --tests "com.shellpilot.app.WorkspacePersistenceAndEventsTest" \
        --tests "com.shellpilot.app.ThemesAndChatRedesignTest" \

@@ -54,9 +54,8 @@ certificate makes Android reject the update.
 - Preserve the monotonic GitHub build code policy:
   `2_000_000_000 + GITHUB_RUN_NUMBER`, within the Android-supported range.
   Do not lower an APK's `versionCode`; Android rejects downgrades.
-- Keep branch builds as private, short-lived Actions artifacts. Only the
-  intentional `main` release job may publish to the public download repository.
-  Do not broaden public publishing to feature branches.
+- Keep all branch and main APK builds as private, short-lived Actions artifacts.
+  Do not publish APKs or update manifests to a separate public repository.
 - If an install reports a signature conflict, verify the APK certificate and
   package ID. Do not advise replacing or uninstalling the user's current app
   until the signing mismatch is understood; uninstalling can erase app data.
@@ -64,18 +63,18 @@ certificate makes Android reject the update.
 ## 3. GitHub Actions and Release Requirements
 
 - **Do not build APKs locally (`assembleDebug`, `assembleRelease`, or any APK-packaging task) unless explicitly requested by the user.** ShellPilot APKs are built exclusively on GitHub Actions (`.github/workflows/build-apk.yml`) and must remain cleanly buildable there. For local verification, use `:app:compileDebugKotlin` and `:app:testDebugUnitTest` without producing APK outputs.
-- `.github/workflows/build-apk.yml` is part of the app's release contract. Keep
+- `.github/workflows/build-apk.yml` is part of the app's build contract. Keep
   its branch/main job separation, signing-secret checks, certificate
-  verification, version metadata checks, temporary-key cleanup, and artifact
-  retention behavior intact.
+  verification, version metadata checks, temporary-key cleanup, and private
+  artifact retention behavior intact. It does not publish APKs externally.
 - The release build uses Java 17, Android SDK 36.1/build-tools 36.0.0, the
   Gradle wrapper, `:app:testDebugUnitTest`, and a minified
   `:app:assembleRelease`. Preserve compatible toolchain settings unless the
   user explicitly requests a toolchain upgrade and both debug and release
   builds are verified in GitHub Actions.
-- The `main` release job requires the repository Actions variable
-  `SHELLPILOT_GITHUB_OAUTH_CLIENT_ID`, the Android signing secrets above, and
-  `SHELLPILOT_DOWNLOAD_TOKEN`. The OAuth client ID is a public client
+- The `main` build job requires the repository Actions variable
+  `SHELLPILOT_GITHUB_OAUTH_CLIENT_ID` and the Android signing secrets above.
+  The OAuth client ID is a public client
   identifier, not a secret; configure it through repository Actions variables,
   never by hardcoding it. Do not weaken the workflow's checks when a setting is
   missing—report the missing configuration.
@@ -132,11 +131,14 @@ Do not claim a check passed unless it actually completed successfully.
   `./gradlew --no-daemon :app:compileDebugKotlin` (use `.\gradlew.bat` on
   Windows) without building an APK locally. Do not run or claim the entire
   unit suite as a substitute for the relevant tests.
-- GitHub Actions currently gates APK builds with these test classes:
-  `ProotRuntimeAndProvisionerTest`, `AppUpdateClientTest`, `PathSanitizerTest`,
+- GitHub Actions gates APK builds with these focused test classes:
+  `ProotRuntimeAndProvisionerTest`, `PathSanitizerTest`,
   `WorkspacePersistenceAndEventsTest`, `ThemesAndChatRedesignTest`,
-  `MainViewModelTest`, and `GitHubOAuthDeviceFlowTest`. Keep the workflow's
-  selectors synchronized with tests that are added or renamed.
+  `MainViewModelTest`, `GitHubOAuthDeviceFlowTest`,
+  `ProviderRoutingAndModelsTest`, `VercelAndBackendIntegrationTest`,
+  `OpenCodeAndKiloAdapterTest`, `CliProviderRegistryAndGatingTest`, and
+  `CliProvidersUiTest`. Keep the workflow's selectors synchronized with tests
+  that are added or renamed.
 - Before declaring a change ready for CI APK builds, run the same focused
   selector set as the workflow (or verify the corresponding GitHub Actions job
   passed):
@@ -144,12 +146,16 @@ Do not claim a check passed unless it actually completed successfully.
   ```sh
   ./gradlew --no-daemon :app:testDebugUnitTest \
     --tests "com.shellpilot.app.ProotRuntimeAndProvisionerTest" \
-    --tests "com.shellpilot.app.AppUpdateClientTest" \
     --tests "com.shellpilot.app.PathSanitizerTest" \
     --tests "com.shellpilot.app.WorkspacePersistenceAndEventsTest" \
     --tests "com.shellpilot.app.ThemesAndChatRedesignTest" \
     --tests "com.shellpilot.app.MainViewModelTest" \
-    --tests "com.shellpilot.app.GitHubOAuthDeviceFlowTest"
+    --tests "com.shellpilot.app.GitHubOAuthDeviceFlowTest" \
+    --tests "com.shellpilot.app.ProviderRoutingAndModelsTest" \
+    --tests "com.shellpilot.app.VercelAndBackendIntegrationTest" \
+    --tests "com.shellpilot.app.OpenCodeAndKiloAdapterTest" \
+    --tests "com.shellpilot.app.CliProviderRegistryAndGatingTest" \
+    --tests "com.shellpilot.app.CliProvidersUiTest"
   ```
 
   On Windows, invoke the same arguments through `.\gradlew.bat`.

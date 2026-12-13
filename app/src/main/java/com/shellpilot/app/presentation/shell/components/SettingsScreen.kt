@@ -43,7 +43,6 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Security
-import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
@@ -82,7 +81,6 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.shellpilot.app.R
 import com.shellpilot.app.data.security.BiometricUnlockHelper
-import com.shellpilot.app.domain.model.AppUpdateState
 import com.shellpilot.app.domain.model.AccountProfile
 import com.shellpilot.app.domain.model.ChatBubbleStyle
 import com.shellpilot.app.domain.model.CliProviderCatalog
@@ -433,9 +431,6 @@ private fun SettingsMenuList(
             } else {
               "STANDARD"
             }
-          SettingsSection.UPDATES ->
-            if (uiState.appUpdateState.isUpdateAvailable) "UPDATE READY"
-            else "v${uiState.appUpdateState.currentVersionName}"
         }
 
       Surface(
@@ -522,7 +517,6 @@ private fun sectionIcon(section: SettingsSection): ImageVector =
     SettingsSection.ENVIRONMENT_VARIABLES -> Icons.Outlined.Tune
     SettingsSection.CONNECTORS -> Icons.Outlined.Extension
     SettingsSection.SECURITY -> Icons.Outlined.Security
-    SettingsSection.UPDATES -> Icons.Outlined.SystemUpdate
   }
 
 @Composable
@@ -900,12 +894,5 @@ private fun SettingsSectionContent(
         onEvent = onEvent,
       )
 
-    SettingsSection.UPDATES ->
-      AppUpdatesPane(
-        state = uiState.appUpdateState,
-        onCheckForUpdates = { onEvent(MainUiEvent.CheckForAppUpdates) },
-        onDownloadUpdate = { onEvent(MainUiEvent.DownloadAppUpdate) },
-      )
   }
 }
-

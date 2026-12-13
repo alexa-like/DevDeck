@@ -13,11 +13,8 @@ import com.shellpilot.app.domain.agent.AgentOrchestrator
 import com.shellpilot.app.domain.agent.FileToolExecutor
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentToolCall
-import com.shellpilot.app.domain.model.AppUpdateRelease
-import com.shellpilot.app.domain.model.AppUpdateState
 import com.shellpilot.app.domain.model.JarvisConfig
 import com.shellpilot.app.domain.model.ProjectContext
-import com.shellpilot.app.domain.model.SettingsSection
 import com.shellpilot.app.presentation.shell.MainUiEvent
 import com.shellpilot.app.presentation.shell.MainViewModel
 import java.io.File
@@ -91,7 +88,6 @@ class BackgroundAgentAndOverlayTest {
         onDeclineTool = {},
         onApproveConnector = { _, _, _ -> },
         onDeclineConnector = { _, _ -> },
-        onRequestUpdateDownload = {},
         onPersistHudPosition = { _, _ -> },
         onOpenJarvisInApp = {},
       )
@@ -139,36 +135,6 @@ class BackgroundAgentAndOverlayTest {
     }
 
   @Test
-  fun `bridge surfaces new app update alert and suppresses it once dismissed`() {
-    val app = ApplicationProvider.getApplicationContext<Application>()
-    AgentBackgroundBridge.updateAppUpdateState(
-      AppUpdateState(
-        currentVersionName = "1.0.6",
-        currentVersionCode = 1_006L,
-        isUpdateAvailable = true,
-        latestRelease =
-          AppUpdateRelease(
-            versionName = "1.0.7",
-            versionCode = 1_007L,
-            releaseNotes = "New features",
-            releaseUrl = "https://github.com/example/release",
-            apkUrl = "https://github.com/example/release.apk",
-            apkSha256 = null,
-          ),
-        message = "Version 1.0.7 is ready to download.",
-      ),
-      app,
-    )
-
-    val alert = AgentBackgroundBridge.activeAlert.value
-    assertTrue(alert is BackgroundAlertState.AppUpdateAvailable)
-    assertEquals("1.0.7", (alert as BackgroundAlertState.AppUpdateAvailable).versionName)
-
-    AgentBackgroundBridge.dismissCurrentAlert()
-    assertNull(AgentBackgroundBridge.activeAlert.value)
-  }
-
-  @Test
   fun `user preferences persist jarvis overlay, background execution, and draggable HUD position`() =
     runBlocking {
       val app = ApplicationProvider.getApplicationContext<Application>()
@@ -191,7 +157,7 @@ class BackgroundAgentAndOverlayTest {
     }
 
   @Test
-  fun `view model handles HUD drag persistence, JARVIS launch action, and update launch action`() {
+  fun `view model handles HUD drag persistence and JARVIS launch action`() {
     val app = ApplicationProvider.getApplicationContext<Application>()
     val vm = MainViewModel(app)
 
@@ -205,14 +171,6 @@ class BackgroundAgentAndOverlayTest {
       )
     )
     assertTrue(vm.uiState.value.isJarvisChatOpen)
-
-    vm.onEvent(
-      MainUiEvent.HandleBackgroundLaunchAction(
-        PendingAppLaunchAction(openUpdates = true)
-      )
-    )
-    assertTrue(vm.uiState.value.isSettingsOpen)
-    assertEquals(SettingsSection.UPDATES, vm.uiState.value.activeSettingsSection)
 
     val assistantIntent = DefaultAssistantHelper.createRequestDefaultAssistantIntent(app)
     assertTrue(assistantIntent.action != null || assistantIntent.component != null || assistantIntent.`package` != null)

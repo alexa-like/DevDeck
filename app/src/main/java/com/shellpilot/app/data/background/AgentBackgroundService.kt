@@ -309,7 +309,6 @@ class AgentBackgroundService : Service() {
       when (alert) {
         is BackgroundAlertState.PendingApproval -> "${alert.id}:${alert.detail}"
         is BackgroundAlertState.AgentCompleted -> alert.id
-        is BackgroundAlertState.AppUpdateAvailable -> "${alert.id}:${alert.downloadedApkPath != null}"
       }
     if (alertKey == lastPostedAlertKey) return
     lastPostedAlertKey = alertKey
@@ -395,23 +394,6 @@ class AgentBackgroundService : Service() {
           .setStyle(NotificationCompat.BigTextStyle().bigText(alert.summary))
           .setContentIntent(openPending)
           .addAction(0, getString(R.string.action_dismiss), dismissPending)
-      }
-
-      is BackgroundAlertState.AppUpdateAvailable -> {
-        val openPending =
-          PendingIntent.getActivity(
-            this,
-            26,
-            Intent(this, MainActivity::class.java).apply {
-              flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-              putExtra(AgentBackgroundBridge.EXTRA_OPEN_UPDATES, true)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-          )
-        builder
-          .setContentTitle("DevDeck Update Available · v${alert.versionName}")
-          .setContentText(alert.summary)
-          .setContentIntent(openPending)
       }
     }
 

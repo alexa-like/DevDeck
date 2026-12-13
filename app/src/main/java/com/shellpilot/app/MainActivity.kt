@@ -77,16 +77,10 @@ class MainActivity : FragmentActivity() {
     val startVoice =
       isAssistAction || intent.getBooleanExtra(AgentBackgroundBridge.EXTRA_START_JARVIS_VOICE, false)
     val openApprovals = intent.getBooleanExtra(AgentBackgroundBridge.EXTRA_OPEN_APPROVALS, false)
-    val openUpdates = intent.getBooleanExtra(AgentBackgroundBridge.EXTRA_OPEN_UPDATES, false)
-    val triggerUpdateDownload =
-      intent.getBooleanExtra(AgentBackgroundBridge.EXTRA_TRIGGER_UPDATE_DOWNLOAD, false)
-
-    if (openJarvis || openApprovals || openUpdates) {
+    if (openJarvis || openApprovals) {
       intent.removeExtra(AgentBackgroundBridge.EXTRA_OPEN_JARVIS)
       intent.removeExtra(AgentBackgroundBridge.EXTRA_START_JARVIS_VOICE)
       intent.removeExtra(AgentBackgroundBridge.EXTRA_OPEN_APPROVALS)
-      intent.removeExtra(AgentBackgroundBridge.EXTRA_OPEN_UPDATES)
-      intent.removeExtra(AgentBackgroundBridge.EXTRA_TRIGGER_UPDATE_DOWNLOAD)
       AgentBackgroundBridge.consumePendingLaunchAction()
       mainViewModel.onEvent(
         MainUiEvent.HandleBackgroundLaunchAction(
@@ -95,9 +89,7 @@ class MainActivity : FragmentActivity() {
               openJarvis = openJarvis,
               startJarvisVoice = startVoice,
               openApprovals = openApprovals,
-              openUpdates = openUpdates,
             ),
-          triggerUpdateDownload = triggerUpdateDownload,
         )
       )
     }

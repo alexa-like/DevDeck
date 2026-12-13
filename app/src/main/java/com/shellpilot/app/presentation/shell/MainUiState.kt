@@ -6,7 +6,6 @@ import com.shellpilot.app.data.llm.ProviderUsageSnapshot
 import com.shellpilot.app.domain.agent.AgentCheckpointSummary
 import com.shellpilot.app.domain.agent.HitlDecision
 import com.shellpilot.app.domain.model.AccountProfile
-import com.shellpilot.app.domain.model.AppUpdateState
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
 import com.shellpilot.app.domain.model.AgentToolCall
@@ -172,7 +171,6 @@ data class MainUiState(
   val jarvisVoiceError: String? = null,
   val prootDiagnosticReport: ProotDiagnosticReport = ProotDiagnosticReport(),
   val isRuntimeDiagnosticOpen: Boolean = false,
-  val appUpdateState: AppUpdateState = AppUpdateState(),
   val floatingSwitcherXFraction: Float = 1.0f,
   val floatingSwitcherYFraction: Float = 0.5f,
   val themeId: String = com.shellpilot.app.ui.theme.DEFAULT_THEME_ID,
@@ -502,8 +500,6 @@ sealed interface MainUiEvent {
   ) : MainUiEvent
   data class InstallToolchainPackage(val toolName: String) : MainUiEvent
   data object ResetRuntimePreservingProjects : MainUiEvent
-  data object CheckForAppUpdates : MainUiEvent
-  data object DownloadAppUpdate : MainUiEvent
   data class UpdateFloatingButtonPosition(val xFraction: Float, val yFraction: Float) : MainUiEvent
   data object OpenThemesPicker : MainUiEvent
   data class PreviewTheme(val themeId: String) : MainUiEvent
@@ -616,7 +612,6 @@ sealed interface MainUiEvent {
   data class UpdateJarvisHudPosition(val xFraction: Float, val yFraction: Float) : MainUiEvent
   data class HandleBackgroundLaunchAction(
     val action: com.shellpilot.app.data.background.PendingAppLaunchAction,
-    val triggerUpdateDownload: Boolean = false,
   ) : MainUiEvent
   data object RefreshCliProviders : MainUiEvent
   data class RefreshCliProvider(val cliId: String) : MainUiEvent

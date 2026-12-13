@@ -727,8 +727,7 @@ fun MainScreen(
         if (uiState.jarvisConfig.isEnabled && !isPagesSwitcherOpen && !uiState.isJarvisChatOpen) {
           val hasJarvisBadge =
             uiState.pendingApprovalCount > 0 ||
-              uiState.loopState is AgentLoopState.AwaitingConnectorApproval ||
-              uiState.appUpdateState.isUpdateAvailable
+              uiState.loopState is AgentLoopState.AwaitingConnectorApproval
           DraggableJarvisFloatingHud(
             jarvisState = uiState.jarvisState,
             xFraction = uiState.jarvisConfig.hudXFraction,

@@ -256,10 +256,6 @@ class JarvisSystemOverlayController(private val context: Context) {
           else intArrayOf(Color.parseColor("#059669"), Color.parseColor("#10B981"))
         strokeColor = if (isErr) Color.parseColor("#FCA5A5") else Color.parseColor("#A7F3D0")
       }
-      latestAlert is BackgroundAlertState.AppUpdateAvailable -> {
-        ringColors = intArrayOf(Color.parseColor("#6D28D9"), Color.parseColor("#8B5CF6"))
-        strokeColor = Color.parseColor("#DDD6FE")
-      }
       latestLoopState.isActiveExecution() || latestJarvisState != JarvisState.IDLE -> {
         ringColors = intArrayOf(Color.parseColor("#0284C7"), Color.parseColor("#06B6D4"))
         strokeColor = Color.parseColor("#BAE6FD")
@@ -284,10 +280,6 @@ class JarvisSystemOverlayController(private val context: Context) {
         }
         is BackgroundAlertState.AgentCompleted -> {
           text = if ((latestAlert as BackgroundAlertState.AgentCompleted).isError) "!" else "✓"
-          visibility = View.VISIBLE
-        }
-        is BackgroundAlertState.AppUpdateAvailable -> {
-          text = "↑"
           visibility = View.VISIBLE
         }
         null -> visibility = View.GONE
@@ -547,60 +539,6 @@ class JarvisSystemOverlayController(private val context: Context) {
           root.addView(actionsRow)
         }
 
-        is BackgroundAlertState.AppUpdateAvailable -> {
-          root.addView(
-            TextView(context).apply {
-              text = "Update Ready · v${alert.versionName}"
-              setTextColor(Color.parseColor("#C4B5FD"))
-              setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-              typeface = Typeface.DEFAULT_BOLD
-            }
-          )
-          root.addView(
-            TextView(context).apply {
-              text = alert.summary
-              setTextColor(Color.parseColor("#E2E8F0"))
-              setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-              maxLines = 3
-              ellipsize = TextUtils.TruncateAt.END
-              layoutParams =
-                LinearLayout.LayoutParams(
-                  LinearLayout.LayoutParams.MATCH_PARENT,
-                  LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                  topMargin = (4 * density).roundToInt()
-                  bottomMargin = (10 * density).roundToInt()
-                }
-            }
-          )
-          val actionsRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-          actionsRow.addView(
-            pillButton(
-              label = if (alert.downloadedApkPath != null) "Install Update" else "Update Now",
-              bgHex = "#7C3AED",
-              textHex = "#FFFFFF",
-              weight = 1f,
-            ) {
-              isCardExpanded = false
-              removeCardView()
-              AgentBackgroundBridge.requestUpdateFromOverlay(context)
-            }
-          )
-          actionsRow.addView(horizontalGap(8))
-          actionsRow.addView(
-            pillButton(
-              label = context.getString(R.string.action_dismiss),
-              bgHex = "#1E293B",
-              textHex = "#CBD5E1",
-              weight = 1f,
-            ) {
-              AgentBackgroundBridge.dismissCurrentAlert()
-              isCardExpanded = false
-              removeCardView()
-            }
-          )
-          root.addView(actionsRow)
-        }
       }
     } else {
       // Quick JARVIS & App shortcuts when no urgent alert is open

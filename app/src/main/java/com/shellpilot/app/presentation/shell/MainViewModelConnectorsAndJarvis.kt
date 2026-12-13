@@ -976,12 +976,6 @@ internal fun MainViewModel.handleConnectorsBrowserJarvisEvent(event: MainUiEvent
     is MainUiEvent.HandleBackgroundLaunchAction -> {
       val action = event.action
       when {
-        action.openUpdates -> {
-          onEvent(MainUiEvent.OpenSettings(com.shellpilot.app.domain.model.SettingsSection.UPDATES))
-          if (event.triggerUpdateDownload) {
-            onEvent(MainUiEvent.DownloadAppUpdate)
-          }
-        }
         action.openApprovals -> {
           onEvent(MainUiEvent.SelectTab(com.shellpilot.app.domain.model.WorkspaceTab.AGENT))
           val pending =
@@ -1232,9 +1226,6 @@ internal fun MainViewModel.attachBackgroundBridgeSession() {
           scope = com.shellpilot.app.domain.model.ConnectorApprovalScope.DENY,
         )
       )
-    },
-    onRequestUpdateDownload = {
-      onEvent(MainUiEvent.DownloadAppUpdate)
     },
     onPersistHudPosition = { xFrac, yFrac ->
       onEvent(MainUiEvent.UpdateJarvisHudPosition(xFrac, yFrac))

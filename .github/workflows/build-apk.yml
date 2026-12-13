@@ -1,4 +1,4 @@
-name: Build and distribute ShellPilot APK
+name: Build and verify DevDeck APK
 
 on:
   push:
@@ -84,7 +84,6 @@ jobs:
         run: >-
           ./gradlew :app:testDebugUnitTest
           --tests "com.shellpilot.app.ProotRuntimeAndProvisionerTest"
-          --tests "com.shellpilot.app.AppUpdateClientTest"
           --tests "com.shellpilot.app.PathSanitizerTest"
           --tests "com.shellpilot.app.WorkspacePersistenceAndEventsTest"
           --tests "com.shellpilot.app.ThemesAndChatRedesignTest"
@@ -194,20 +193,10 @@ jobs:
           fi
           echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
 
-      - name: Check download repository token
-        env:
-          SHELLPILOT_DOWNLOAD_TOKEN: ${{ secrets.SHELLPILOT_DOWNLOAD_TOKEN }}
-        run: |
-          if [[ -z "$SHELLPILOT_DOWNLOAD_TOKEN" ]]; then
-            echo "::error::Configure SHELLPILOT_DOWNLOAD_TOKEN with contents write access to alexa-like/ShellPilot-Download."
-            exit 1
-          fi
-
       - name: Run unit tests
         run: >-
           ./gradlew :app:testDebugUnitTest
           --tests "com.shellpilot.app.ProotRuntimeAndProvisionerTest"
-          --tests "com.shellpilot.app.AppUpdateClientTest"
           --tests "com.shellpilot.app.PathSanitizerTest"
           --tests "com.shellpilot.app.WorkspacePersistenceAndEventsTest"
           --tests "com.shellpilot.app.ThemesAndChatRedesignTest"
@@ -265,61 +254,6 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 7
-
-      - name: Prepare public release manifest
-        id: release_manifest
-        env:
-          APP_BUILD_CODE: ${{ steps.build_identity.outputs.app_build_code }}
-          APK_SIGNING_CERT_SHA256: 05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e
-        run: |
-          APK_PATH="app/build/outputs/apk/release/app-release.apk"
-          APK_METADATA="app/build/outputs/apk/release/output-metadata.json"
-          APP_VERSION_NAME="$(jq -r '.elements[0].versionName // empty' "$APK_METADATA")"
-          APK_BUILD_CODE="$(jq -r '.elements[0].versionCode // empty' "$APK_METADATA")"
-          if [[ -z "$APP_VERSION_NAME" || "$APK_BUILD_CODE" != "$APP_BUILD_CODE" ]]; then
-            echo "::error::APK version metadata does not match the generated build identity."
-            exit 1
-          fi
-          APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
-          BUILD_RELEASE_TAG="app-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
-          APK_URL="https://github.com/alexa-like/ShellPilot-Download/releases/download/${BUILD_RELEASE_TAG}/app-release.apk"
-          RELEASE_NOTES="ShellPilot Android ${APP_VERSION_NAME} build ${GITHUB_RUN_NUMBER}."
-          echo "app_version_name=$APP_VERSION_NAME" >> "$GITHUB_OUTPUT"
-
-          jq -n \
-            --arg version_name "$APP_VERSION_NAME" \
-            --argjson version_code "$APP_BUILD_CODE" \
-            --argjson build_number "$GITHUB_RUN_NUMBER" \
-            --arg release_tag "$BUILD_RELEASE_TAG" \
-            --arg application_id "com.shellpilot.app" \
-            --arg signing_cert_sha256 "$APK_SIGNING_CERT_SHA256" \
-            --arg apk_url "$APK_URL" \
-            --arg apk_sha256 "$APK_SHA256" \
-            --arg release_notes "$RELEASE_NOTES" \
-            '{
-              version_name: $version_name,
-              version_code: $version_code,
-              build_number: $build_number,
-              release_tag: $release_tag,
-              application_id: $application_id,
-              signing_cert_sha256: $signing_cert_sha256,
-              apk_url: $apk_url,
-              apk_sha256: $apk_sha256,
-              release_notes: $release_notes
-            }' > app-update.json
-
-      - name: Publish to public download repository
-        env:
-          GH_TOKEN: ${{ secrets.SHELLPILOT_DOWNLOAD_TOKEN }}
-        run: |
-          BUILD_RELEASE_TAG="app-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
-          RELEASE_NOTES="ShellPilot Android ${{ steps.release_manifest.outputs.app_version_name }} build ${GITHUB_RUN_NUMBER}."
-          gh release create "$BUILD_RELEASE_TAG" \
-            app/build/outputs/apk/release/app-release.apk \
-            app-update.json \
-            --repo alexa-like/ShellPilot-Download \
-            --title "ShellPilot ${{ steps.release_manifest.outputs.app_version_name }} build ${GITHUB_RUN_NUMBER}" \
-            --notes "$RELEASE_NOTES"
 
       - name: Remove temporary signing keys
         if: always()

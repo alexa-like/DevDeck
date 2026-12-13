@@ -4,9 +4,9 @@
 
 > **Version 1.0 · Android Developer Workspace**
 
-## Download
+## Deployment
 
-Download the latest signed APK from the public [ShellPilot-Download repository](https://github.com/alexa-like/ShellPilot-Download). That repository contains release binaries, notes, and licensing information only; the application source remains private.
+The Android APK is built and verified by GitHub Actions. Builds are retained as private, short-lived workflow artifacts and are not published to a separate download repository. The Vercel deployment hosts the optional backend API and does not distribute APKs.
 
 ## Features
 
@@ -39,18 +39,15 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Automated builds
 
-`.github/workflows/build-apk.yml` runs for pushes to `main` (ignoring Markdown and `docs/**`) and manual dispatches on `main`. It runs unit tests, builds an R8-minified/resource-shrunk release APK, uploads a private seven-day Actions artifact, and publishes the APK plus update manifest to the separate public download repository. The source repository does not publish GitHub Releases or GitHub Pages. Gradle dependencies are cached.
+`.github/workflows/build-apk.yml` runs for pushes to branches and manual dispatches. It runs focused unit tests, builds an R8-minified/resource-shrunk APK signed with the established release certificate, verifies the certificate, and uploads a private seven-day Actions artifact. It does not publish APKs or manifests to a separate repository.
 
-In the private source repository, open **Settings → Secrets and variables → Actions**. The workflow reuses the already-configured `ANDROID_DEBUG_KEYSTORE_BASE64` secret for the signing file, so you do not need to copy or recreate that key. Add these four secrets:
+In the private source repository, open **Settings → Secrets and variables → Actions**. The workflow reuses the already-configured `ANDROID_DEBUG_KEYSTORE_BASE64` secret for the signing file, so you do not need to copy or recreate that key. Keep these signing secrets configured without documenting or committing their values:
 
-- `ANDROID_KEYSTORE_PASSWORD` — `android` for the established key.
-- `ANDROID_KEY_ALIAS` — `androiddebugkey`.
-- `ANDROID_KEY_PASSWORD` — `android` for the established key.
-- `SHELLPILOT_DOWNLOAD_TOKEN` — fine-grained token or GitHub App token with **Contents: read and write** access only to `alexa-like/ShellPilot-Download`.
+- `ANDROID_KEYSTORE_PASSWORD` — password for the established signing key.
+- `ANDROID_KEY_ALIAS` — alias for the established signing key.
+- `ANDROID_KEY_PASSWORD` — key password for the established signing key.
 
-The workflow fails if a signing secret or the distribution token is missing, removes the temporary decoded keystore after the run, and verifies the APK uses the established certificate fingerprint `05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e`. Use the same signing key as existing installs to allow in-place updates; a different certificate will fail verification.
-
-The in-app updater checks releases in `ShellPilot-Download`. Do not add source links, private commit identifiers, or signing secrets to public release notes or manifests.
+The workflow fails if a signing secret is missing, removes the temporary decoded keystore after the run, and verifies the APK uses the established certificate fingerprint `05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e`. Keep this signing key for compatibility with existing installs. APKs must be downloaded from the private Actions artifact and installed manually; the app no longer has an in-app updater.
 
 ## Direct GitHub sign-in
 

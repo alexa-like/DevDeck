@@ -9,7 +9,6 @@ import com.shellpilot.app.domain.agent.AgentOrchestrator
 import com.shellpilot.app.domain.agent.HitlDecision
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentToolCall
-import com.shellpilot.app.domain.model.AppUpdateState
 import com.shellpilot.app.domain.model.ConnectorApprovalScope
 import com.shellpilot.app.domain.model.JarvisConfig
 import com.shellpilot.app.domain.model.JarvisState
@@ -42,24 +41,12 @@ sealed interface BackgroundAlertState {
     val isError: Boolean,
     override val timestampMs: Long = System.currentTimeMillis(),
   ) : BackgroundAlertState
-
-  data class AppUpdateAvailable(
-    override val id: String,
-    val versionName: String,
-    val versionCode: Long,
-    val summary: String,
-    val isDownloading: Boolean,
-    val downloadProgress: Float,
-    val downloadedApkPath: String?,
-    override val timestampMs: Long = System.currentTimeMillis(),
-  ) : BackgroundAlertState
 }
 
 data class PendingAppLaunchAction(
   val openJarvis: Boolean = false,
   val startJarvisVoice: Boolean = false,
   val openApprovals: Boolean = false,
-  val openUpdates: Boolean = false,
 )
 
 /**
@@ -71,8 +58,6 @@ object AgentBackgroundBridge {
   const val EXTRA_OPEN_JARVIS = "com.shellpilot.app.extra.OPEN_JARVIS"
   const val EXTRA_START_JARVIS_VOICE = "com.shellpilot.app.extra.START_JARVIS_VOICE"
   const val EXTRA_OPEN_APPROVALS = "com.shellpilot.app.extra.OPEN_APPROVALS"
-  const val EXTRA_OPEN_UPDATES = "com.shellpilot.app.extra.OPEN_UPDATES"
-  const val EXTRA_TRIGGER_UPDATE_DOWNLOAD = "com.shellpilot.app.extra.TRIGGER_UPDATE_DOWNLOAD"
 
   private val completionSeq = AtomicInteger(0)
 
@@ -91,10 +76,7 @@ object AgentBackgroundBridge {
   private val _jarvisConfig = MutableStateFlow(JarvisConfig())
   val jarvisConfig: StateFlow<JarvisConfig> = _jarvisConfig.asStateFlow()
 
-  private val _appUpdateState = MutableStateFlow(AppUpdateState())
-  val appUpdateState: StateFlow<AppUpdateState> = _appUpdateState.asStateFlow()
-
-    private val _activeProjectName = MutableStateFlow("DevDeck")
+  private val _activeProjectName = MutableStateFlow("DevDeck")
   val activeProjectName: StateFlow<String> = _activeProjectName.asStateFlow()
 
   private val _activeAlert = MutableStateFlow<BackgroundAlertState?>(null)
@@ -111,7 +93,6 @@ object AgentBackgroundBridge {
   @Volatile private var onDeclineTool: ((toolCallId: String) -> Unit)? = null
   @Volatile private var onApproveConnector: ((requestId: String, toolCallId: String, allowSession: Boolean) -> Unit)? = null
   @Volatile private var onDeclineConnector: ((requestId: String, toolCallId: String) -> Unit)? = null
-  @Volatile private var onRequestUpdateDownload: (() -> Unit)? = null
   @Volatile private var onPersistHudPosition: ((xFraction: Float, yFraction: Float) -> Unit)? = null
   @Volatile private var onOpenJarvisInApp: ((startVoice: Boolean) -> Unit)? = null
 
@@ -125,7 +106,6 @@ object AgentBackgroundBridge {
     onDeclineTool: (toolCallId: String) -> Unit,
     onApproveConnector: (requestId: String, toolCallId: String, allowSession: Boolean) -> Unit,
     onDeclineConnector: (requestId: String, toolCallId: String) -> Unit,
-    onRequestUpdateDownload: () -> Unit,
     onPersistHudPosition: (xFraction: Float, yFraction: Float) -> Unit,
     onOpenJarvisInApp: (startVoice: Boolean) -> Unit,
   ) {
@@ -134,7 +114,6 @@ object AgentBackgroundBridge {
     this.onDeclineTool = onDeclineTool
     this.onApproveConnector = onApproveConnector
     this.onDeclineConnector = onDeclineConnector
-    this.onRequestUpdateDownload = onRequestUpdateDownload
     this.onPersistHudPosition = onPersistHudPosition
     this.onOpenJarvisInApp = onOpenJarvisInApp
   }
@@ -146,7 +125,6 @@ object AgentBackgroundBridge {
       onDeclineTool = null
       onApproveConnector = null
       onDeclineConnector = null
-      onRequestUpdateDownload = null
       onPersistHudPosition = null
       onOpenJarvisInApp = null
     }
@@ -211,14 +189,6 @@ object AgentBackgroundBridge {
         runObservedInBackground = false
       }
     }
-    recomputeActiveAlert()
-    if (context != null) {
-      syncBackgroundService(context)
-    }
-  }
-
-  fun updateAppUpdateState(state: AppUpdateState, context: Context? = null) {
-    _appUpdateState.value = state
     recomputeActiveAlert()
     if (context != null) {
       syncBackgroundService(context)
@@ -308,14 +278,6 @@ object AgentBackgroundBridge {
     }
   }
 
-  fun requestUpdateFromOverlay(context: Context) {
-    val updateState = _appUpdateState.value
-    if (updateState.downloadedApkPath.isNullOrBlank()) {
-      onRequestUpdateDownload?.invoke()
-    }
-    openApp(context, openUpdates = true, triggerUpdateDownload = updateState.downloadedApkPath.isNullOrBlank())
-  }
-
   fun requestOpenJarvis(context: Context, startVoice: Boolean = false) {
     if (_isAppInForeground.value) {
       onOpenJarvisInApp?.invoke(startVoice)
@@ -329,15 +291,12 @@ object AgentBackgroundBridge {
     openJarvis: Boolean = false,
     startJarvisVoice: Boolean = false,
     openApprovals: Boolean = false,
-    openUpdates: Boolean = false,
-    triggerUpdateDownload: Boolean = false,
   ) {
     _pendingLaunchAction.value =
       PendingAppLaunchAction(
         openJarvis = openJarvis,
         startJarvisVoice = startJarvisVoice,
         openApprovals = openApprovals,
-        openUpdates = openUpdates,
       )
     val intent =
       Intent(context.applicationContext, MainActivity::class.java).apply {
@@ -345,8 +304,6 @@ object AgentBackgroundBridge {
         putExtra(EXTRA_OPEN_JARVIS, openJarvis)
         putExtra(EXTRA_START_JARVIS_VOICE, startJarvisVoice)
         putExtra(EXTRA_OPEN_APPROVALS, openApprovals)
-        putExtra(EXTRA_OPEN_UPDATES, openUpdates)
-        putExtra(EXTRA_TRIGGER_UPDATE_DOWNLOAD, triggerUpdateDownload)
       }
     runCatching { context.applicationContext.startActivity(intent) }
   }
@@ -396,7 +353,6 @@ object AgentBackgroundBridge {
     _loopState.value = AgentLoopState.Idle
     _jarvisState.value = JarvisState.IDLE
     _jarvisConfig.value = JarvisConfig()
-    _appUpdateState.value = AppUpdateState()
     _activeProjectName.value = "DevDeck"
     _activeAlert.value = null
     _pendingLaunchAction.value = null
@@ -406,7 +362,6 @@ object AgentBackgroundBridge {
     onDeclineTool = null
     onApproveConnector = null
     onDeclineConnector = null
-    onRequestUpdateDownload = null
     onPersistHudPosition = null
     onOpenJarvisInApp = null
     runObservedInBackground = false
@@ -416,7 +371,6 @@ object AgentBackgroundBridge {
 
   private fun recomputeActiveAlert() {
     val loop = _loopState.value
-    val update = _appUpdateState.value
     val resolved: BackgroundAlertState? =
       when (loop) {
         is AgentLoopState.AwaitingApproval -> {
@@ -474,23 +428,6 @@ object AgentBackgroundBridge {
     if (resolved != null) {
       _activeAlert.value = resolved
       return
-    }
-
-    if (update.isUpdateAvailable && update.latestRelease != null) {
-      val updateAlertId = "update_${update.latestRelease.versionCode}"
-      if (updateAlertId !in dismissedAlertIds) {
-        _activeAlert.value =
-          BackgroundAlertState.AppUpdateAvailable(
-            id = updateAlertId,
-            versionName = update.latestRelease.versionName,
-            versionCode = update.latestRelease.versionCode,
-            summary = update.message ?: "New version ${update.latestRelease.versionName} is ready.",
-            isDownloading = update.isDownloading,
-            downloadProgress = update.downloadProgress,
-            downloadedApkPath = update.downloadedApkPath,
-          )
-        return
-      }
     }
 
     _activeAlert.value = null

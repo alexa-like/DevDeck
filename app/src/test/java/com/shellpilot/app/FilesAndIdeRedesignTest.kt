@@ -57,10 +57,6 @@ class FilesAndIdeRedesignTest {
 
   private fun createHarness(name: String): Pair<MainViewModel, LocalWorkspaceFileRepository> {
     val app = ApplicationProvider.getApplicationContext<Application>()
-    app.getSharedPreferences(com.shellpilot.app.data.update.AppUpdateClient.AUTO_CHECK_PREFERENCES, Context.MODE_PRIVATE)
-      .edit()
-      .putLong(com.shellpilot.app.data.update.AppUpdateClient.AUTO_CHECK_LAST_TIME_KEY, System.currentTimeMillis())
-      .commit()
     val prefs = app.getSharedPreferences("files_redesign_vault_$name", Context.MODE_PRIVATE)
     prefs.edit().clear().commit()
     val vault = SecureKeyVault(app, ioDispatcher = Dispatchers.Unconfined, preferencesOverride = prefs)

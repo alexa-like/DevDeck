@@ -37,7 +37,6 @@ import com.shellpilot.app.data.sandbox.ProotClaudeBridgeTransport
 import com.shellpilot.app.data.sandbox.SandboxProviderClient
 import com.shellpilot.app.data.sandbox.SandboxTerminalClient
 import com.shellpilot.app.data.security.SecureKeyVault
-import com.shellpilot.app.data.update.AppUpdateClient
 import com.shellpilot.app.data.web.BraveWebSearchClient
 import com.shellpilot.app.data.web.KeylessWebSearchClient
 import com.shellpilot.app.domain.agent.AgentOrchestrator
@@ -53,7 +52,6 @@ import com.shellpilot.app.domain.agent.PermissionGateManager
 import com.shellpilot.app.domain.agent.VercelToolPlugins
 import com.shellpilot.app.domain.model.AgentLoopState
 import com.shellpilot.app.domain.model.AgentMessage
-import com.shellpilot.app.domain.model.AppUpdateState
 import com.shellpilot.app.domain.model.BrowserState
 import com.shellpilot.app.domain.model.ExternalConnectorState
 import com.shellpilot.app.domain.model.ExternalConnectorType
@@ -119,7 +117,6 @@ class MainViewModel(
       sandboxTransport = sandboxTransport,
       sandboxProviderClient = sandboxProviderClient,
     ),
-  private val appUpdateClient: AppUpdateClient = AppUpdateClient(application),
   val browserControllerService: BrowserControllerService = BrowserControllerService(application),
   internal val connectorRepository: ConnectorRepository =
     ConnectorRepository(application, keyVaultRepository),
@@ -413,11 +410,6 @@ class MainViewModel(
         activeProject = initialProjects.first(),
         projects = initialProjects,
         messages = workspaceRepository.getInitialMessages(),
-        appUpdateState =
-          AppUpdateState(
-            currentVersionName = BuildConfig.VERSION_NAME,
-            currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
-          ),
       )
     )
   val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -497,7 +489,6 @@ class MainViewModel(
         )
       }
     }
-    checkForAppUpdates(automatic = true)
     viewModelScopeLaunch {
       try {
         val prefs =
@@ -1247,10 +1238,6 @@ class MainViewModel(
         viewModelScopeLaunch { userPreferencesRepository.setAccountProfile(event.profile) }
       }
 
-      is MainUiEvent.CheckForAppUpdates -> checkForAppUpdates(automatic = false)
-
-      is MainUiEvent.DownloadAppUpdate -> downloadAppUpdate()
-
       is MainUiEvent.UpdateFloatingButtonPosition -> {
         hasUserMovedFloatingSwitcher = true
         val clampedX = event.xFraction.coerceIn(0f, 1f)
@@ -1353,118 +1340,6 @@ class MainViewModel(
       }
 
       else -> Unit
-    }
-  }
-
-  private fun checkForAppUpdates(automatic: Boolean) {
-    val app = getApplication<Application>()
-    val preferences =
-      app.getSharedPreferences(
-        AppUpdateClient.AUTO_CHECK_PREFERENCES,
-        Application.MODE_PRIVATE,
-      )
-    val now = System.currentTimeMillis()
-    val lastCheck = preferences.getLong(AppUpdateClient.AUTO_CHECK_LAST_TIME_KEY, 0L)
-    if (automatic && now - lastCheck < AppUpdateClient.AUTO_CHECK_INTERVAL_MS) return
-    if (_uiState.value.appUpdateState.isChecking) return
-
-    _uiState.update {
-      it.copy(
-        appUpdateState =
-          it.appUpdateState.copy(isChecking = true, message = null),
-      )
-    }
-    viewModelScope.launch {
-      try {
-        val release = appUpdateClient.fetchLatestRelease()
-        val isAvailable = release.versionCode > _uiState.value.appUpdateState.currentVersionCode
-        preferences.edit().putLong(AppUpdateClient.AUTO_CHECK_LAST_TIME_KEY, now).apply()
-        _uiState.update {
-          it.copy(
-            appUpdateState =
-              it.appUpdateState.copy(
-                latestRelease = release,
-                isUpdateAvailable = isAvailable,
-                isChecking = false,
-                downloadedApkPath = null,
-                downloadProgress = 0f,
-                message =
-                  if (isAvailable && release.versionName == it.appUpdateState.currentVersionName) {
-                    "A newer build of version ${release.versionName} is ready to download."
-                  } else if (isAvailable) {
-                    "Version ${release.versionName} is ready to download."
-                  }
-                  else "You’re using the latest version.",
-              ),
-          )
-        }
-        AgentBackgroundBridge.updateAppUpdateState(_uiState.value.appUpdateState, getApplication())
-      } catch (error: CancellationException) {
-        throw error
-      } catch (error: Exception) {
-        _uiState.update {
-          it.copy(
-            appUpdateState =
-              it.appUpdateState.copy(
-                isChecking = false,
-                message = error.message ?: "Could not check for updates.",
-              ),
-          )
-        }
-      }
-    }
-  }
-
-  private fun downloadAppUpdate() {
-    val release = _uiState.value.appUpdateState.latestRelease ?: return
-    if (!_uiState.value.appUpdateState.isUpdateAvailable ||
-      _uiState.value.appUpdateState.isDownloading
-    ) return
-
-    _uiState.update {
-      it.copy(
-        appUpdateState =
-          it.appUpdateState.copy(
-            isDownloading = true,
-            downloadProgress = 0f,
-            downloadedApkPath = null,
-            message = "Downloading version ${release.versionName}…",
-          ),
-      )
-    }
-    viewModelScope.launch {
-      try {
-        val apk =
-          appUpdateClient.downloadReleaseApk(release) { progress ->
-            _uiState.update {
-              it.copy(appUpdateState = it.appUpdateState.copy(downloadProgress = progress))
-            }
-          }
-        _uiState.update {
-          it.copy(
-            appUpdateState =
-              it.appUpdateState.copy(
-                isDownloading = false,
-                downloadProgress = 1f,
-                downloadedApkPath = apk.absolutePath,
-                message = "Download complete. Tap Install update to continue.",
-              ),
-          )
-        }
-        AgentBackgroundBridge.updateAppUpdateState(_uiState.value.appUpdateState, getApplication())
-      } catch (error: CancellationException) {
-        throw error
-      } catch (error: Exception) {
-        _uiState.update {
-          it.copy(
-            appUpdateState =
-              it.appUpdateState.copy(
-                isDownloading = false,
-                message = error.message ?: "Could not download the update.",
-              ),
-          )
-        }
-      }
     }
   }
 
