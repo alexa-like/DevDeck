@@ -876,7 +876,6 @@ class AgentOrchestrator(
     webSearchEnabled: Boolean = false,
   ) {
     val client = llmClient ?: return
-    val maxSteps = maxStepsForEffort(effort)
     var step = 1
     var executedCount = 0
     var activePlan: ExecutionPlan? = null
@@ -963,7 +962,7 @@ class AgentOrchestrator(
       )
     }
 
-    while (step <= maxSteps) {
+    while (true) {
       try {
         currentCoroutineContext().ensureActive()
       } catch (error: CancellationException) {
@@ -1066,7 +1065,7 @@ class AgentOrchestrator(
           markPlanAborted()
           throw error
         }
-        if (error is IllegalArgumentException && step < maxSteps) {
+        if (error is IllegalArgumentException) {
           if (hasCreatedBubble) removeMessageById(streamingMsgId)
           schemaOrHallucinationFailures++
           if (schemaOrHallucinationFailures >= 2) {
@@ -1198,7 +1197,7 @@ class AgentOrchestrator(
         }
 
       if (turnResponse.toolCalls.isEmpty()) {
-        if (mode == AgentMode.BUILD && hasUnverifiedMutations && step < maxSteps && verificationNudgesSent < 3) {
+        if (mode == AgentMode.BUILD && hasUnverifiedMutations && verificationNudgesSent < 3) {
           if (hasCreatedBubble) {
             if (completeAssistantBody.isNotBlank()) {
               upsertStreamingMessage(streamingMsgId, turnResponse.providerUsed.name, completeAssistantBody)
@@ -1479,25 +1478,6 @@ class AgentOrchestrator(
       }
       step++
     }
-
-    val capSummary = "Reached max autonomous live-LLM turn limit ($executedCount tool executions)."
-    activePlan?.let { plan ->
-      activePlan = plan.copy(status = ExecutionPlanStatus.FAILED, updatedAtMs = System.currentTimeMillis())
-      activePlanMessageId?.let { updateExecutionPlanMessage(it, requireNotNull(activePlan)) }
-    }
-    val (tokens, ctxPct, latency) = estimateStats(_messages.value, capSummary, turnStartMs)
-    _loopState.value = AgentLoopState.Completed(capSummary, executedCount)
-    appendMessage(
-      AgentMessage(
-        id = nextId("done"),
-        isAgent = true,
-        timestamp = "DONE",
-        body = capSummary,
-        totalTokens = tokens,
-        contextPercent = ctxPct,
-        latencyMs = latency,
-      )
-    )
   }
 
   private fun isToolAllowedInPlanMode(toolCall: AgentToolCall): Boolean =
@@ -2296,14 +2276,6 @@ class AgentOrchestrator(
       }
     }
   }
-
-  private fun maxStepsForEffort(effort: AgentEffort): Int =
-    when (effort) {
-      AgentEffort.LOW -> 15
-      AgentEffort.MEDIUM -> 20
-      AgentEffort.HIGH -> 25
-      AgentEffort.EXTRA_HIGH -> 30
-    }
 
   private fun requiresHitlForCall(
     toolCall: AgentToolCall,

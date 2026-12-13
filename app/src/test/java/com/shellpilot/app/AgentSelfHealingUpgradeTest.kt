@@ -285,6 +285,86 @@ class AgentSelfHealingUpgradeTest {
     }
 
   @Test
+  fun `extra high live agent continues past thirty turns until the model finishes`() =
+    runTest {
+      val dispatcher = UnconfinedTestDispatcher(testScheduler)
+      val repo = LocalWorkspaceFileRepository(tempFolder.newFolder("ws_long_live_run"), dispatcher)
+      repo.ensureProjectInitialized(project.id)
+      repo.writeFile(project.id, "src/index.ts", "export const ready = true;\n").getOrThrow()
+
+      var turnCount = 0
+      val scriptedClient =
+        object : AgentLlmClient {
+          override suspend fun isConfigured(): Boolean = true
+          override suspend fun testConnection(): Result<String> = Result.success("ok")
+          override suspend fun planNextTurn(
+            project: ProjectContext,
+            conversation: List<AgentMessage>,
+            workspaceFiles: List<String>,
+            mode: AgentMode,
+            effort: AgentEffort,
+            onTokenDelta: (String) -> Unit,
+          ): Result<LlmTurnResponse> = Result.failure(UnsupportedOperationException())
+
+          override suspend fun planNextTurnStream(
+            project: ProjectContext,
+            conversation: List<AgentMessage>,
+            workspaceFiles: List<String>,
+            mode: AgentMode,
+            effort: AgentEffort,
+            thinkingEnabled: Boolean,
+            routingPreference: RoutingPreference,
+            pinnedCandidateKey: String?,
+            excludedCandidateKeys: Set<String>,
+            allowCrossProviderEscalation: Boolean,
+            onEvent: (LlmStreamEvent) -> Unit,
+          ): Result<LlmTurnResponse> {
+            turnCount++
+            return Result.success(
+              LlmTurnResponse(
+                assistantMessage = if (turnCount <= 31) "Checking project state $turnCount" else "Work is complete.",
+                toolCalls =
+                  if (turnCount <= 31) {
+                    listOf(
+                      AgentToolCall.ReadFile(
+                        id = "read-$turnCount",
+                        path = "src/index.ts",
+                        approvalStatus = ApprovalStatus.AUTO_PERMITTED,
+                      )
+                    )
+                  } else {
+                    emptyList()
+                  },
+                providerUsed = LlmProviderType.OPENAI_COMPATIBLE,
+                modelUsed = "gpt-4o",
+              )
+            )
+          }
+        }
+
+      val orchestrator =
+        AgentOrchestrator(
+          fileRepository = repo,
+          toolExecutor = FileToolExecutor(repo),
+          stepDelayMs = 0L,
+          dispatcher = dispatcher,
+          llmClient = scriptedClient,
+        )
+
+      orchestrator.startTask(project, "Inspect project repeatedly", effort = AgentEffort.EXTRA_HIGH)
+
+      val completed =
+        withTimeout(10_000) {
+          orchestrator.loopState.first { it is AgentLoopState.Completed } as AgentLoopState.Completed
+        }
+
+      assertEquals(32, turnCount)
+      assertEquals(31, completed.stepsExecuted)
+      assertEquals("Work is complete.", completed.summary)
+      assertFalse(completed.summary.contains("turn limit"))
+    }
+
+  @Test
   fun `routing task classifier locks vision and tools when screenshot artifact exists and drops non-vision pinned candidate`() =
     runTest {
       val app = ApplicationProvider.getApplicationContext<Application>()
