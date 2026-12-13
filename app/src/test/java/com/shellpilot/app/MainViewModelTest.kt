@@ -131,7 +131,7 @@ class MainViewModelTest {
       assertEquals(1, results.size)
       assertEquals("Kotlin docs", results.single().title)
       assertEquals("Official Kotlin documentation", results.single().description)
-      assertEquals("ShellPilot Android", request.getHeader("X-Keenable-Title"))
+      assertEquals("DevDeck Android", request.getHeader("X-Keenable-Title"))
       assertEquals(null, request.getHeader("Authorization"))
       assertEquals("Kotlin documentation", JSONObject(request.body.readUtf8()).getString("query"))
       assertEquals(1, server.requestCount)
@@ -178,7 +178,7 @@ class MainViewModelTest {
       val searchRequest = server.takeRequest()
       val searchCall = JSONObject(searchRequest.body.readUtf8())
 
-      assertEquals("ShellPilot Android", keenableRequest.getHeader("X-Keenable-Title"))
+      assertEquals("DevDeck Android", keenableRequest.getHeader("X-Keenable-Title"))
       assertEquals("initialize", JSONObject(initializeRequest.body.readUtf8()).getString("method"))
       assertEquals("test-session", initializedNotification.getHeader("Mcp-Session-Id"))
       assertEquals("notifications/initialized", JSONObject(initializedNotification.body.readUtf8()).getString("method"))
