@@ -1,10 +1,5 @@
 package com.shellpilot.app.presentation.shell.components
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -56,7 +51,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,6 +83,7 @@ import com.shellpilot.app.presentation.shell.MainUiEvent
 import com.shellpilot.app.presentation.shell.MainUiState
 import com.shellpilot.app.ui.theme.ShellCodeTextStyles
 import com.shellpilot.app.ui.theme.ShellTheme
+import java.util.Locale
 
 private enum class ModelCatalogFilter {
   UNRESPONSIVE,
@@ -101,40 +96,19 @@ fun AnimatedAgentIndicator(
   loopState: AgentLoopState,
   modifier: Modifier = Modifier,
 ) {
-  val isRunning =
-    loopState is AgentLoopState.Thinking ||
-      loopState is AgentLoopState.ExecutingTool ||
-      loopState is AgentLoopState.Observing
-
-  val pulseAnim = remember { Animatable(1f) }
-  LaunchedEffect(isRunning) {
-    if (isRunning) {
-      pulseAnim.animateTo(
-        targetValue = 1.35f,
-        animationSpec =
-          infiniteRepeatable(
-            animation = tween(650, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-          ),
-      )
-    } else {
-      pulseAnim.snapTo(1f)
-    }
-  }
-
   val activeTheme = ShellTheme.appTheme
   val healthyColor = ShellTheme.colors.diffAddedText
   val (dotColor, label) =
     when (loopState) {
-      is AgentLoopState.Idle -> activeTheme.textSecondary to "Idle"
-      is AgentLoopState.Thinking -> activeTheme.accent to "Thinking..."
-      is AgentLoopState.ExecutingTool -> healthyColor to "Executing Tool..."
-      is AgentLoopState.Observing -> MaterialTheme.colorScheme.tertiary to "Observing..."
-      is AgentLoopState.AwaitingApproval,
-      is AgentLoopState.AwaitingConnectorApproval -> activeTheme.unsaved to "Awaiting Approval"
+      is AgentLoopState.Idle -> activeTheme.textSecondary to "Ready"
+      is AgentLoopState.Thinking -> activeTheme.accent to thinkingActivityLabel(loopState.detail)
+      is AgentLoopState.ExecutingTool -> healthyColor to executingActivityLabel(loopState.toolName)
+      is AgentLoopState.Observing -> MaterialTheme.colorScheme.tertiary to "Checking results"
+      is AgentLoopState.AwaitingApproval -> activeTheme.unsaved to "Needs your approval"
+      is AgentLoopState.AwaitingConnectorApproval -> activeTheme.unsaved to "Connector approval"
       is AgentLoopState.Completed -> healthyColor to "Completed"
-      is AgentLoopState.Aborted -> activeTheme.textMuted to "Aborted"
-      is AgentLoopState.Error -> activeTheme.danger to "Error"
+      is AgentLoopState.Aborted -> activeTheme.textMuted to "Stopped"
+      is AgentLoopState.Error -> activeTheme.danger to "Needs attention"
     }
 
   Surface(
@@ -159,10 +133,52 @@ fun AnimatedAgentIndicator(
         style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.Medium,
         color = dotColor,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.widthIn(max = 148.dp).testTag("agent_activity_label"),
       )
     }
   }
 }
+
+internal fun thinkingActivityLabel(detail: String): String {
+  val normalizedDetail = detail.trim().lowercase(Locale.ROOT)
+  return when {
+    "web search unavailable" in normalizedDetail -> "Continuing without web sources"
+    "searching the web" in normalizedDetail -> "Searching the web"
+    "scanning project tree" in normalizedDetail || "inspecting " in normalizedDetail ->
+      "Inspecting workspace"
+    "streaming plan" in normalizedDetail -> "Planning response"
+    "preparing" in normalizedDetail &&
+      ("schema" in normalizedDetail || "approval" in normalizedDetail) ->
+      "Preparing tool approval"
+    "revising patch" in normalizedDetail -> "Updating changes"
+    "connected to " in normalizedDetail -> "Connecting to AI provider"
+    "routing agent request" in normalizedDetail -> "Preparing your request"
+    else -> "Thinking"
+  }
+}
+
+internal fun executingActivityLabel(toolName: String): String {
+  val normalizedName = toolName.substringAfterLast("__").trim().lowercase(Locale.ROOT)
+  return when (normalizedName) {
+    "read_file", "list_dir", "search_files", "glob", "grep" -> "Inspecting workspace"
+    "write_file", "patch_file", "delete_file", "create_dir" -> "Updating files"
+    "run_command", "bash" -> "Running command"
+    "web_search" -> "Searching the web"
+    "git_sync" -> "Working with Git"
+    else -> conciseActivityLabel("Using ${normalizedName.replace('_', ' ').ifBlank { "tool" }}")
+  }
+}
+
+private fun conciseActivityLabel(label: String): String =
+  if (label.length <= MAX_ACTIVITY_LABEL_LENGTH) {
+    label
+  } else {
+    "${label.take(MAX_ACTIVITY_LABEL_LENGTH - 1).trimEnd()}…"
+  }
+
+private const val MAX_ACTIVITY_LABEL_LENGTH = 36
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -900,4 +916,3 @@ fun AgentMetricsDashboardScreen(
     }
   }
 }
-

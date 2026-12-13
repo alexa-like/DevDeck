@@ -1,8 +1,10 @@
 package com.shellpilot.app
 
 import android.app.Application
-import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -23,7 +25,10 @@ import com.shellpilot.app.domain.model.WebSearchResult
 import com.shellpilot.app.presentation.shell.MainScreen
 import com.shellpilot.app.presentation.shell.MainUiEvent
 import com.shellpilot.app.presentation.shell.MainUiState
+import com.shellpilot.app.presentation.shell.components.AnimatedAgentIndicator
 import com.shellpilot.app.presentation.shell.components.ThemesScreen
+import com.shellpilot.app.presentation.shell.components.executingActivityLabel
+import com.shellpilot.app.presentation.shell.components.thinkingActivityLabel
 import com.shellpilot.app.ui.theme.DEFAULT_THEME_ID
 import com.shellpilot.app.ui.theme.ShellPilotTheme
 import com.shellpilot.app.ui.theme.THEMES
@@ -275,5 +280,32 @@ class ThemesAndChatRedesignTest {
     composeRule.onNodeWithTag("sidebar_section_Yesterday").assertDoesNotExist()
     composeRule.onNodeWithTag("sidebar_themes_button").assertIsDisplayed().performClick()
     assertTrue(captured.contains(MainUiEvent.OpenThemesPicker))
+  }
+
+  @Test
+  fun `agent activity indicator shows concise safe progress labels`() {
+    val loopState =
+      mutableStateOf<AgentLoopState>(
+        AgentLoopState.ExecutingTool(
+          toolName = "run_command",
+          target = "private-command-arguments",
+        )
+      )
+
+    composeRule.setContent {
+      ShellPilotTheme(darkTheme = true) {
+        AnimatedAgentIndicator(loopState = loopState.value)
+      }
+    }
+
+    composeRule.onNodeWithTag("agent_activity_label").assertTextEquals("Running command")
+    composeRule.onNodeWithText("private-command-arguments").assertDoesNotExist()
+
+    composeRule.runOnIdle {
+      loopState.value = AgentLoopState.Thinking(1, "Searching the web...")
+    }
+    composeRule.onNodeWithTag("agent_activity_label").assertTextEquals("Searching the web")
+    assertEquals("Thinking", thinkingActivityLabel("A".repeat(80)))
+    assertEquals(36, executingActivityLabel("x".repeat(80)).length)
   }
 }
