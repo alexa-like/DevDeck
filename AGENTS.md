@@ -22,29 +22,27 @@ the established Android release identity.
 
 ## 2. Android Package and Signing Identity — Do Not Change
 
-This identity is required for Android to install a new APK as an update to an
-existing ShellPilot installation. A different application ID or signing
-certificate makes Android reject the update.
+The application ID remains stable. The release signing certificate has been
+rotated for the user's explicitly requested migration. Android will not install
+an APK signed with the new certificate as an update over an existing install
+signed with the previous certificate.
 
 - Keep `applicationId = "com.shellpilot.app"` in `app/build.gradle.kts`.
   Changing it creates a different app; do not do so unless the user explicitly
   requests an application migration and its consequences are documented.
-- **Never generate, replace, rotate, rename, commit, or disclose the established
-  release keystore or its credentials.** Never change the release signing
-  configuration, release key aliases/passwords, the GitHub Actions signing
-  secret references, or the certificate-verification check to make a build
-  pass.
-- The established release certificate SHA-256 fingerprint is
-  `05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e`.
+- **Never generate, replace, rotate, rename, commit, or disclose a release
+  keystore or its credentials without the user's explicit direction.** Never
+  change signing configuration or secret references to make a build pass.
+- The new DevDeck release certificate SHA-256 fingerprint is
+  `58f6642b54c000b09448ee0a918f8e75e0ed15ec5f4281aaa08b425a9f5e9210`.
   Preserve the matching fingerprint checks in
-  `.github/workflows/build-apk.yml`. If a proposed change would alter it, stop
-  and ask the user; do not silently ship a new signing identity.
-- The release key is supplied to GitHub Actions through repository secrets.
-  `ANDROID_DEBUG_KEYSTORE_BASE64` is a legacy secret name used by this repo for
-  the established release keystore; **do not rename it or substitute a debug
-  keystore**. `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and
-  `ANDROID_KEY_PASSWORD` are also required. Never print or retrieve their
-  values.
+  `.github/workflows/build-apk.yml`; changing it requires explicit user
+  approval.
+- The new release key is supplied to GitHub Actions through repository secrets.
+  `ANDROID_DEBUG_KEYSTORE_BASE64` remains a legacy secret name; it must contain
+  the new release keystore, **not a debug keystore**.
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`
+  must match that keystore. Never print or retrieve their values.
 - `debugConfig` and the ignored local `debug.keystore` are for local
   development only. Do not commit the keystore, change its credentials, or
   distribute a debug-signed APK as an upgrade for an installed release.
@@ -58,9 +56,10 @@ certificate makes Android reject the update.
   Do not lower an APK's `versionCode`; Android rejects downgrades.
 - Keep all branch and main APK builds as private, short-lived Actions artifacts.
   Do not publish APKs or update manifests to a separate public repository.
-- If an install reports a signature conflict, verify the APK certificate and
-  package ID. Do not advise replacing or uninstalling the user's current app
-  until the signing mismatch is understood; uninstalling can erase app data.
+- Existing installs signed with the old certificate cannot be updated in place
+  using the new certificate. Before uninstalling an old install, warn that
+  uninstalling can erase its local app data and have the user back up anything
+  important.
 
 ## 3. GitHub Actions and Release Requirements
 

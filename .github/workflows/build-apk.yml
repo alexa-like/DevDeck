@@ -118,7 +118,7 @@ jobs:
       - name: Verify release signing certificate
         if: steps.signing.outputs.configured == 'true'
         env:
-          EXPECTED_CERT_SHA256: 05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e
+          EXPECTED_CERT_SHA256: 58f6642b54c000b09448ee0a918f8e75e0ed15ec5f4281aaa08b425a9f5e9210
         run: |
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
           APK_CERT_SHA256="$($ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner verify --print-certs "$APK_PATH" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]')"
@@ -252,7 +252,7 @@ jobs:
       - name: Verify release signing certificate
         if: steps.signing.outputs.configured == 'true'
         env:
-          EXPECTED_CERT_SHA256: 05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e
+          EXPECTED_CERT_SHA256: 58f6642b54c000b09448ee0a918f8e75e0ed15ec5f4281aaa08b425a9f5e9210
         run: |
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
           APK_CERT_SHA256="$($ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner verify --print-certs "$APK_PATH" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]')"

@@ -39,7 +39,7 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Automated builds
 
-`.github/workflows/build-apk.yml` runs for pushes to branches and manual dispatches. It runs focused unit tests, builds an R8-minified/resource-shrunk APK signed with the established release certificate, verifies the certificate, and uploads a private seven-day Actions artifact. It does not publish APKs or manifests to a separate repository.
+`.github/workflows/build-apk.yml` runs for pushes to branches and manual dispatches. It runs focused unit tests, builds an R8-minified/resource-shrunk APK signed with the current DevDeck release certificate, verifies the certificate, and uploads a private seven-day Actions artifact. It does not publish APKs or manifests to a separate repository.
 
 In the private source repository, open **Settings → Secrets and variables → Actions**. The workflow expects these exact signing secret names; it reuses the already-configured `ANDROID_DEBUG_KEYSTORE_BASE64` secret for the signing file, so you do not need to copy or recreate that key. Keep these signing secrets configured without documenting or committing their values:
 
@@ -48,7 +48,7 @@ In the private source repository, open **Settings → Secrets and variables → 
 - `ANDROID_KEY_ALIAS` — alias for the established signing key.
 - `ANDROID_KEY_PASSWORD` — key password for the established signing key.
 
-Unit tests still run when signing secrets are unavailable, but the signed install-compatible APK build and artifact upload are skipped with a notice. When configured, the workflow removes the temporary decoded keystore after the run and verifies the APK uses the established certificate fingerprint `05e71382b9369f1cb717ce9ebff05465c9476d567f1e3fc6fc418a81767a325e`. Keep this signing key for compatibility with existing installs. APKs must be downloaded from the private Actions artifact and installed manually; the app no longer has an in-app updater.
+Unit tests still run when signing secrets are unavailable, but the signed APK build and artifact upload are skipped with a notice. When configured, the workflow removes the temporary decoded keystore after the run and verifies the APK uses the current certificate fingerprint `58f6642b54c000b09448ee0a918f8e75e0ed15ec5f4281aaa08b425a9f5e9210`. This is a new signing identity: Android will not install its APK as an update over an existing app signed with the old certificate. Back up important app data before uninstalling an old installation; uninstalling may erase local data. APKs must be downloaded from the private Actions artifact and installed manually; the app no longer has an in-app updater.
 
 ## Direct GitHub sign-in
 
