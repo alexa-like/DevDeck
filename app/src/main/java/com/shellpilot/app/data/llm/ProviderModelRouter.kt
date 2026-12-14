@@ -726,7 +726,8 @@ internal object ProviderModelRouter {
     val fast = isFastModel(lower)
     val info = modelInfo(provider, modelId)
     val isFree = provider.isAlwaysFreeModel(modelId)
-    return when (preference) {
+    val isHorde = provider.providerId == "ai-horde"
+    val base = when (preference) {
       RoutingPreference.FAST -> if (fast) 0 else if (heavy) 2 else 1
       RoutingPreference.ALWAYS_FREE ->
         when {
@@ -749,6 +750,7 @@ internal object ProviderModelRouter {
           if (fast) 0 else if (heavy) 2 else 1
         }
     }
+    return base + if (isHorde) 50 else 0
   }
 
   private fun probeLatencyPenalty(provider: SavedProviderConfig, modelId: String): Int {
@@ -814,7 +816,7 @@ internal object ProviderModelRouter {
   }
 
   internal fun supportsToolCalling(provider: SavedProviderConfig, modelId: String): Boolean {
-    if (provider.protocol == LlmProviderType.CLI_BACKED) return false
+    if (provider.protocol == LlmProviderType.CLI_BACKED || provider.providerId == "ai-horde") return false
     modelInfo(provider, modelId)?.supportsToolCalling?.let { return it }
     val lower = modelId.lowercase(Locale.US)
     if (listOf("embedding", "embed-", "whisper", "moderation", "rerank", "tts", "image-").any(lower::contains)) {

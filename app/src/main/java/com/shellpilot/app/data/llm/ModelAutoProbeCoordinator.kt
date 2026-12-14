@@ -226,8 +226,8 @@ class ModelAutoProbeCoordinator(
 
   companion object {
     const val MAX_CONCURRENCY = 4
-    const val MAX_TARGETS_PER_PROVIDER = 3
-    const val MAX_TARGETS_PER_SWEEP = 18
+    const val MAX_TARGETS_PER_PROVIDER = 6
+    const val MAX_TARGETS_PER_SWEEP = 36
     const val DEFAULT_PROBE_TTL_MS = 10 * 60 * 1_000L
   }
 }
